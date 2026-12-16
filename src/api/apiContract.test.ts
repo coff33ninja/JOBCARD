@@ -275,6 +275,14 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
         return true;
       }
     );
+    await assert.rejects(
+      () => api.addPayment(issued.id, { ...payment, idempotencyKey: '        ' }),
+      (err: unknown) => {
+        const apiErr = err as ApiError;
+        assert.equal(apiErr.status, 400);
+        return true;
+      }
+    );
     assert.equal((await api.getDocument(issued.id)).payments.length, 1);
   });
 

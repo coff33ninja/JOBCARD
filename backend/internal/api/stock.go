@@ -22,6 +22,7 @@ func (s *Server) createStockIntake(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	items, err := s.Svc.CreateStockIntake(in)
 	if err != nil {
 		writeErr(w, err)

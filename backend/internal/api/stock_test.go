@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"jobcard/internal/core"
@@ -70,5 +71,66 @@ func TestStockAssignmentRejectsInvalidRequest(t *testing.T) {
 		`{"clientId":"missing","quantity":0}`, jsonHdr)
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid assignment: status %d", response.StatusCode)
+	}
+}
+
+func TestStockIntakeAPIIdempotencyHeaderPreventsDuplicateInventory(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1"
+	body := `{"source":"purchase","supplier":"Parts Shop","couriered":false,"courierCostCents":0,"items":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":9}]}`
+	send := func(payload string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+"/stock/intakes", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "stock-api-intake-001")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	first := send(body)
+	if first.StatusCode != http.StatusCreated {
+		t.Fatalf("first intake status = %d", first.StatusCode)
+	}
+	var firstItems []core.StockItem
+	if err := json.NewDecoder(first.Body).Decode(&firstItems); err != nil {
+		t.Fatal(err)
+	}
+	first.Body.Close()
+
+	replay := send(body)
+	if replay.StatusCode != http.StatusCreated {
+		t.Fatalf("identical retry status = %d", replay.StatusCode)
+	}
+	var replayItems []core.StockItem
+	if err := json.NewDecoder(replay.Body).Decode(&replayItems); err != nil {
+		t.Fatal(err)
+	}
+	replay.Body.Close()
+	if len(firstItems) != 1 || len(replayItems) != 1 || firstItems[0].ID != replayItems[0].ID {
+		t.Fatalf("retry returned different stock item records: first=%+v replay=%+v", firstItems, replayItems)
+	}
+
+	changed := send(`{"source":"purchase","supplier":"Parts Shop","couriered":false,"courierCostCents":0,"items":[{"description":"RAM","quantity":2,"unitCostCents":10000,"markupPercent":9}]}`)
+	if changed.StatusCode != http.StatusConflict {
+		t.Fatalf("changed intake with reused key status = %d, want %d", changed.StatusCode, http.StatusConflict)
+	}
+	changed.Body.Close()
+
+	inventory := do(t, http.MethodGet, base+"/stock", "", nil)
+	if inventory.StatusCode != http.StatusOK {
+		t.Fatalf("list inventory status = %d", inventory.StatusCode)
+	}
+	var items []core.StockItem
+	if err := json.NewDecoder(inventory.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Description != "SSD" || items[0].QuantityReceived != 2 {
+		t.Fatalf("idempotent retry duplicated or changed inventory: %+v", items)
 	}
 }

@@ -37,13 +37,17 @@ Record a purchase or stock that was already on hand.
 
 Use `source: "on_hand"` for stock being entered from existing inventory; supplier and courier details are omitted or empty.
 
+Optional header:
+- `Idempotency-Key`: 8-128 ASCII letters, digits, or `._:-` characters. Reuse the same key only when retrying the exact same intake after an uncertain network result. Keys are globally unique across stock intakes.
+
 ## Response
 
 `201 Created` with the stock entries created by the intake.
 
 ## Errors
 
-- `400 VALIDATION_FAILED` — invalid source, missing purchase supplier, invalid quantity/cost/markup, or courier details inconsistent with the source.
+- `400 VALIDATION_FAILED` — invalid source, missing purchase supplier, invalid quantity/cost/markup, courier details inconsistent with the source, or invalid idempotency key.
+- `409 IDEMPOTENCY_KEY_REUSED` — the key was already used for a different intake payload.
 - `500 INTERNAL_ERROR` — the intake could not be stored.
 
 ## Rules and side effects
@@ -52,12 +56,14 @@ Use `source: "on_hand"` for stock being entered from existing inventory; supplie
 - Purchased stock must include its supplier. Existing stock on hand cannot include a courier charge.
 - When a purchase is couriered, the courier cost is split between its items in proportion to each item's purchase value. Rounding cents are fully distributed.
 - The intake and all its item entries are saved atomically.
+- An identical retry with the same `Idempotency-Key` returns the existing stock items without increasing inventory again. A different payload or item set using the same key is rejected. The key and request fingerprint are stored in SQLite and survive application restarts.
 
 ## Example
 
 ```http
 POST /api/v1/stock/intakes
 Content-Type: application/json
+Idempotency-Key: stock-intake-request-001
 
 {"source":"purchase","supplier":"Parts Shop","couriered":false,"courierCostCents":0,"items":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":9}]}
 ```

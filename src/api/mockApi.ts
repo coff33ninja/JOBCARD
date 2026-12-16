@@ -37,6 +37,7 @@ export class MockApi implements ApiClient {
   private readonly allocatedCourierCents = new Map<string, number>();
   private quotationRevisions: DocumentRevision[] = [];
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
+  private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
   private settings: Settings;
   private storage: Storage;
   private capabilities: Capabilities;
@@ -129,6 +130,30 @@ export class MockApi implements ApiClient {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Stock intake value is outside the supported range');
     }
 
+    const normalizedItems = input.items.map((line) => ({ ...line, description: line.description.trim() }));
+    const normalizedSupplier = supplier;
+    const fingerprint = JSON.stringify({
+      source: input.source,
+      supplier: normalizedSupplier,
+      couriered: input.couriered,
+      courierCostCents: input.courierCostCents,
+      items: normalizedItems,
+    });
+    const rawIdempotencyKey = input.idempotencyKey || '';
+    const idempotencyKey = rawIdempotencyKey.trim();
+    if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid stock intake idempotency key');
+    }
+    if (idempotencyKey) {
+      const previous = this.stockIntakeIdempotency.get(idempotencyKey);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) {
+          throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different stock intake');
+        }
+        return JSON.parse(JSON.stringify(this.stockItems.filter((item) => item.intakeId === previous.intakeId)));
+      }
+    }
+
     const courierShares = weights.map(() => 0);
     if (input.courierCostCents > 0) {
       const total = BigInt(totalCost);
@@ -149,7 +174,7 @@ export class MockApi implements ApiClient {
 
     const intakeId = `stock-intake-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const createdAt = new Date().toISOString();
-    const created = input.items.map((line, index): StockItem => ({
+    const created = normalizedItems.map((line, index): StockItem => ({
       id: `stock-item-${Date.now()}-${index}-${Math.floor(Math.random() * 1000)}`,
       intakeId,
       source: input.source,
@@ -165,6 +190,9 @@ export class MockApi implements ApiClient {
       createdAt,
     }));
     this.stockItems.push(...created);
+    if (idempotencyKey) {
+      this.stockIntakeIdempotency.set(idempotencyKey, { intakeId, fingerprint });
+    }
     return JSON.parse(JSON.stringify(created));
   }
 
@@ -717,14 +745,15 @@ export class MockApi implements ApiClient {
       throw new ApiError(404, 'NOT_FOUND', `Document ${id} not found`);
     }
     const doc = this.documents[idx];
-    const idempotencyKey = input.idempotencyKey?.trim() || '';
+    const rawIdempotencyKey = input.idempotencyKey || '';
+    const idempotencyKey = rawIdempotencyKey.trim();
     const method = input.method?.trim() || 'EFT';
     const reference = input.reference || '';
     const fingerprint = JSON.stringify({ date: input.date, amountCents: input.amountCents, method, reference });
+    if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid payment idempotency key');
+    }
     if (idempotencyKey) {
-      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
-        throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid payment idempotency key');
-      }
       const previous = this.paymentIdempotency.get(idempotencyKey);
       if (previous) {
         if (previous.documentId !== id || previous.fingerprint !== fingerprint) {

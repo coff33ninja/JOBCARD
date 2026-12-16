@@ -2,7 +2,10 @@
 package core
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -28,6 +31,7 @@ type StockIntakeInput struct {
 	Couriered        bool                   `json:"couriered"`
 	CourierCostCents int64                  `json:"courierCostCents"`
 	Items            []StockIntakeLineInput `json:"items"`
+	IdempotencyKey   string                 `json:"-"`
 }
 
 // StockItem describes an inventory line and its remaining available quantity.
@@ -130,6 +134,20 @@ func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
+		return nil, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	for i := range in.Items {
+		in.Items[i].Description = strings.TrimSpace(in.Items[i].Description)
+	}
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("encode stock intake request fingerprint: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	fingerprint := hex.EncodeToString(sum[:])
 
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -137,10 +155,46 @@ func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
 	}
 	defer tx.Rollback()
 
+	if key != "" {
+		var existingIntakeID, existingFingerprint string
+		err := tx.QueryRow("SELECT id,request_fingerprint FROM stock_intakes WHERE idempotency_key=?", key).
+			Scan(&existingIntakeID, &existingFingerprint)
+		if err == nil {
+			if existingFingerprint != fingerprint {
+				return nil, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different stock intake")
+			}
+			allItems, err := listStockItems(tx)
+			if err != nil {
+				return nil, err
+			}
+			items := make([]StockItem, 0, len(in.Items))
+			for _, item := range allItems {
+				if item.IntakeID == existingIntakeID {
+					items = append(items, item)
+				}
+			}
+			if len(items) != len(in.Items) {
+				return nil, fmt.Errorf("stock intake %s has %d items; retry expected %d", existingIntakeID, len(items), len(in.Items))
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return items, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+
 	intakeID := newID("stock-intake")
 	createdAt := nowISO()
-	if _, err := tx.Exec(`INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES(?,?,?,?,?,?)`,
-		intakeID, in.Source, in.Supplier, in.Couriered, in.CourierCostCents, createdAt); err != nil {
+	var storedKey, storedFingerprint any
+	if key != "" {
+		storedKey = key
+		storedFingerprint = fingerprint
+	}
+	if _, err := tx.Exec(`INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at,idempotency_key,request_fingerprint) VALUES(?,?,?,?,?,?,?,?)`,
+		intakeID, in.Source, in.Supplier, in.Couriered, in.CourierCostCents, createdAt, storedKey, storedFingerprint); err != nil {
 		return nil, err
 	}
 
@@ -153,7 +207,7 @@ func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
 			Supplier:              in.Supplier,
 			Couriered:             in.Couriered,
 			CourierCostCents:      in.CourierCostCents,
-			Description:           strings.TrimSpace(line.Description),
+			Description:           line.Description,
 			QuantityReceived:      line.Quantity,
 			QuantityAvailable:     line.Quantity,
 			UnitCostCents:         line.UnitCostCents,

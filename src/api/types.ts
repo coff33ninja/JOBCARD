@@ -153,6 +153,8 @@ export interface StockIntakeInput {
   couriered: boolean;
   courierCostCents: Cents;
   items: StockIntakeLineInput[];
+  /** Reuse this key when retrying the same intake after an uncertain network result. */
+  idempotencyKey?: string;
 }
 
 export interface StockItem {

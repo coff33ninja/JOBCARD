@@ -1279,6 +1279,10 @@ func TestAddPaymentIdempotencyReplaysAndRejectsKeyReuse(t *testing.T) {
 	if _, err := s.AddPayment(issued.ID, invalidKey); err == nil {
 		t.Fatal("invalid idempotency key was accepted")
 	}
+	invalidKey.IdempotencyKey = "        "
+	if _, err := s.AddPayment(issued.ID, invalidKey); err == nil {
+		t.Fatal("whitespace-only idempotency key was silently treated as absent")
+	}
 }
 
 func TestConcurrentAddPaymentWithSameIdempotencyKeyCreatesOnePayment(t *testing.T) {

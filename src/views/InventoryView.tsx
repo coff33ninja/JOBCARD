@@ -22,6 +22,13 @@ function messageFromError(error: unknown): string {
   return error instanceof Error ? error.message : 'The stock operation failed.';
 }
 
+function createIntakeIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `stock-intake-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export const InventoryView: React.FC = () => {
   const api = getApiClient();
   const [items, setItems] = useState<StockItem[]>([]);
@@ -37,6 +44,7 @@ export const InventoryView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [intakeRetry, setIntakeRetry] = useState<{ fingerprint: string; key: string } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -97,15 +105,23 @@ export const InventoryView: React.FC = () => {
       return;
     }
 
+    const intakePayload = {
+      source,
+      supplier: supplier.trim(),
+      couriered: source === 'purchase' && couriered,
+      courierCostCents: source === 'purchase' ? courierCostCents : 0,
+      items: intakeItems,
+    };
+    const fingerprint = JSON.stringify(intakePayload);
+    const idempotencyKey = intakeRetry?.fingerprint === fingerprint ? intakeRetry.key : createIntakeIdempotencyKey();
+    if (intakeRetry?.fingerprint !== fingerprint) {
+      setIntakeRetry({ fingerprint, key: idempotencyKey });
+    }
+
     setSaving(true);
     try {
-      const created = await api.createStockIntake({
-        source,
-        supplier: supplier.trim(),
-        couriered: source === 'purchase' && couriered,
-        courierCostCents: source === 'purchase' ? courierCostCents : 0,
-        items: intakeItems,
-      });
+      const created = await api.createStockIntake({ ...intakePayload, idempotencyKey });
+      setIntakeRetry(null);
       setRows([newIntakeRow()]);
       setSupplier('');
       setCouriered(false);

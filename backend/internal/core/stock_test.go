@@ -1,6 +1,10 @@
 package core
 
 import (
+	"errors"
+	"net/http"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"jobcard/internal/domain"
@@ -305,5 +309,142 @@ func TestAllocateStockRollsBackExistingDraftInvoiceChangesWhenAllocationInsertFa
 	}
 	if len(inventory) != 1 || inventory[0].QuantityAvailable != 1 {
 		t.Fatalf("allocation failure changed available inventory: %+v", inventory)
+	}
+}
+
+func TestCreateStockIntakeIdempotencyReplaysAndRejectsKeyReuse(t *testing.T) {
+	s := newTestService(t)
+	input := StockIntakeInput{
+		Source: "purchase", Supplier: "Parts Shop", Couriered: true, CourierCostCents: 500,
+		Items:          []StockIntakeLineInput{{Description: "  SSD  ", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 9}},
+		IdempotencyKey: "stock-intake-request-001",
+	}
+	first, err := s.CreateStockIntake(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.CreateStockIntake(input)
+	if err != nil {
+		t.Fatalf("identical intake retry failed: %v", err)
+	}
+	if len(first) != 1 || len(replayed) != 1 || first[0].ID != replayed[0].ID || first[0].IntakeID != replayed[0].IntakeID {
+		t.Fatalf("retry created another stock intake: first=%+v replay=%+v", first, replayed)
+	}
+
+	changed := input
+	changed.Items = []StockIntakeLineInput{{Description: "RAM", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 9}}
+	if _, err := s.CreateStockIntake(changed); err == nil {
+		t.Fatal("reusing an intake idempotency key with a different payload was accepted")
+	} else {
+		var appError *AppError
+		if !errors.As(err, &appError) || appError.Status != http.StatusConflict || appError.Code != "IDEMPOTENCY_KEY_REUSED" {
+			t.Fatalf("key reuse error = %v, want IDEMPOTENCY_KEY_REUSED conflict", err)
+		}
+	}
+
+	invalid := input
+	invalid.IdempotencyKey = "bad key"
+	if _, err := s.CreateStockIntake(invalid); err == nil {
+		t.Fatal("invalid stock intake idempotency key was accepted")
+	}
+	invalid.IdempotencyKey = "        "
+	if _, err := s.CreateStockIntake(invalid); err == nil {
+		t.Fatal("whitespace-only stock intake idempotency key was silently treated as absent")
+	}
+
+	var intakes, items int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_intakes").Scan(&intakes); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_items").Scan(&items); err != nil {
+		t.Fatal(err)
+	}
+	if intakes != 1 || items != 1 {
+		t.Fatalf("idempotent intake changed inventory counts: intakes=%d items=%d", intakes, items)
+	}
+}
+
+func TestConcurrentCreateStockIntakeWithSameIdempotencyKeyCreatesOneIntake(t *testing.T) {
+	s := newTestService(t)
+	input := StockIntakeInput{
+		Source: "on_hand", Items: []StockIntakeLineInput{{Description: "Mouse", Quantity: 3, UnitCostCents: 1000, MarkupPercent: 8}},
+		IdempotencyKey: "stock-intake-concurrent-001",
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	results := make(chan []StockItem, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			items, err := s.CreateStockIntake(input)
+			results <- items
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var firstID string
+	for items := range results {
+		if len(items) != 1 {
+			t.Fatalf("concurrent intake returned %d items, want 1", len(items))
+		}
+		if firstID == "" {
+			firstID = items[0].ID
+		} else if items[0].ID != firstID {
+			t.Fatalf("concurrent retry returned different stock item IDs: %s and %s", firstID, items[0].ID)
+		}
+	}
+	var intakes, items int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_intakes").Scan(&intakes); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_items").Scan(&items); err != nil {
+		t.Fatal(err)
+	}
+	if intakes != 1 || items != 1 {
+		t.Fatalf("concurrent retry duplicated inventory: intakes=%d items=%d", intakes, items)
+	}
+}
+
+func TestStockIntakeIdempotencySurvivesServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := StockIntakeInput{
+		Source: "on_hand", Items: []StockIntakeLineInput{{Description: "Keyboard", Quantity: 2, UnitCostCents: 1500, MarkupPercent: 8}},
+		IdempotencyKey: "stock-intake-restart-001",
+	}
+	first, err := s.CreateStockIntake(input)
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	replayed, err := reopened.CreateStockIntake(input)
+	if err != nil {
+		t.Fatalf("retry after service restart failed: %v", err)
+	}
+	if len(first) != 1 || len(replayed) != 1 || replayed[0].ID != first[0].ID {
+		t.Fatalf("idempotency did not survive service restart: first=%+v replay=%+v", first, replayed)
 	}
 }

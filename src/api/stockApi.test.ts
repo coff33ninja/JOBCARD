@@ -53,3 +53,31 @@ test('MockApi accepts existing stock without courier details and validates marku
     items: [{ description: 'Bad markup', quantity: 1, unitCostCents: 1000, markupPercent: 11 }],
   }), /markup/i);
 });
+
+test('MockApi prevents duplicate stock intake retries and rejects idempotency key reuse', async () => {
+  const api = new MockApi(undefined, '2026-11-08');
+  const intake = {
+    source: 'purchase' as const,
+    supplier: 'Parts Shop',
+    couriered: false,
+    courierCostCents: 0,
+    items: [{ description: ' SSD ', quantity: 2, unitCostCents: 10000, markupPercent: 9 }],
+    idempotencyKey: 'stock-intake-mock-001',
+  };
+  const first = await api.createStockIntake(intake);
+  const replay = await api.createStockIntake(intake);
+  assert.equal(first.length, 1);
+  assert.equal(replay.length, 1);
+  assert.equal(replay[0].id, first[0].id);
+  assert.equal(replay[0].intakeId, first[0].intakeId);
+
+  await assert.rejects(
+    api.createStockIntake({ ...intake, items: [{ ...intake.items[0], description: 'RAM' }] }),
+    (error: unknown) => error instanceof Error && /different stock intake/i.test(error.message),
+  );
+  await assert.rejects(
+    api.createStockIntake({ ...intake, idempotencyKey: '        ' }),
+    (error: unknown) => error instanceof Error && /invalid stock intake idempotency key/i.test(error.message),
+  );
+  assert.equal((await api.listStockItems()).length, 1);
+});

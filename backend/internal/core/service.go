@@ -1542,7 +1542,7 @@ type PaymentInput struct {
 	IdempotencyKey string `json:"-"`
 }
 
-func validPaymentIdempotencyKey(key string) bool {
+func validIdempotencyKey(key string) bool {
 	if len(key) < 8 || len(key) > 128 {
 		return false
 	}
@@ -1562,8 +1562,9 @@ func (s *Service) AddPayment(id string, in PaymentInput) (domain.Doc, error) {
 	}
 	defer tx.Rollback()
 
-	key := strings.TrimSpace(in.IdempotencyKey)
-	if key != "" && !validPaymentIdempotencyKey(key) {
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
 		return domain.Doc{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
 	}
 	method := strings.TrimSpace(in.Method)

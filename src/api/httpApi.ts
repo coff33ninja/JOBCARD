@@ -284,9 +284,11 @@ export class HttpApi implements ApiClient {
   }
 
   async createStockIntake(input: StockIntakeInput): Promise<StockItem[]> {
+    const { idempotencyKey, ...intake } = input;
     return this.request('/stock/intakes', {
       method: 'POST',
-      body: JSON.stringify(input),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+      body: JSON.stringify(intake),
     }, z.array(StockItemSchema));
   }
 

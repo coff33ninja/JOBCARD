@@ -20,7 +20,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 || name != "payment_idempotency_keys" {
+	if version != 4 || name != "stock_intake_idempotency" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 
@@ -38,7 +38,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 3 || clients != 1 {
+	if ledgerRows != 4 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -89,7 +89,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -311,7 +311,48 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 3 {
+	if migrationCount != 4 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
+	}
+}
+
+func TestStockIntakeIdempotencyMigrationPreservesLegacyRows(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if _, err := db.Exec(`CREATE TABLE stock_intakes(
+		id TEXT PRIMARY KEY,
+		source TEXT NOT NULL CHECK(source IN ('purchase','on_hand')),
+		supplier TEXT NOT NULL DEFAULT '',
+		couriered INTEGER NOT NULL CHECK(couriered IN (0,1)),
+		courier_cost_cents INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES('legacy-intake','purchase','Legacy Supplier',1,500,'2026-11-08T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateDatabase(db); err != nil {
+		t.Fatalf("migrate legacy stock intake table: %v", err)
+	}
+
+	var source, supplier, createdAt string
+	var couriered int
+	var courierCost int64
+	var key, fingerprint sql.NullString
+	if err := db.QueryRow("SELECT source,supplier,couriered,courier_cost_cents,created_at,idempotency_key,request_fingerprint FROM stock_intakes WHERE id='legacy-intake'").
+		Scan(&source, &supplier, &couriered, &courierCost, &createdAt, &key, &fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if source != "purchase" || supplier != "Legacy Supplier" || couriered != 1 || courierCost != 500 ||
+		createdAt != "2026-11-08T00:00:00Z" || key.Valid || fingerprint.Valid {
+		t.Fatalf("legacy stock intake changed during migration: source=%q supplier=%q couriered=%d courierCost=%d createdAt=%q key=%+v fingerprint=%+v",
+			source, supplier, couriered, courierCost, createdAt, key, fingerprint)
+	}
+	var indexCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_stock_intakes_idempotency_key'").Scan(&indexCount); err != nil {
+		t.Fatal(err)
+	}
+	if indexCount != 1 {
+		t.Fatalf("stock intake idempotency index count = %d, want 1", indexCount)
 	}
 }

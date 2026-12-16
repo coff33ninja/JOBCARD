@@ -1999,3 +1999,20 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - The first full-suite run exposed a reproducible pre-existing backup-manager test cleanup race: the scheduled goroutine could still write into a `t.TempDir()` after the test returned. Added `Manager.Wait()` and use it after context cancellation in both the test and application shutdown, so backup work is joined before temporary or service resources are released. The affected test passed 10 repetitions and the full backend suite passed afterward.
 - Frontend typecheck and all 65 frontend/API/documentation tests passed. Vite browser and embedded desktop asset builds were run after the final UI changes.
 - No configured/live customer database was modified. This is payment idempotency, not a blanket idempotency guarantee for every write endpoint.
+### Stock-intake retry safety checkpoint
+
+- Added SQLite migration version 4 with nullable `stock_intakes.idempotency_key` and `request_fingerprint` columns plus a partial unique index. Existing intake rows remain unchanged and keep null retry metadata.
+- `POST /api/v1/stock/intakes` accepts an optional `Idempotency-Key` header. The service fingerprints the normalized intake payload, stores it atomically with the intake, and returns the existing stock items for an identical retry. Reusing the key for a different item set or intake payload returns HTTP 409 `IDEMPOTENCY_KEY_REUSED`.
+- The Inventory view keeps the same key while retrying an unchanged payload after a failed/uncertain request, and creates a new key when the payload changes. The HTTP client sends the key as a header, not in the JSON body. MockApi follows the same duplicate-prevention contract.
+- Added core tests for identical replay, changed-payload rejection, concurrent requests and service restart. The HTTP API test verifies the header path and confirms inventory contains one item set after retry. A migration fixture starts with an older stock_intakes table and verifies supplier/courier/date data survives while the new retry fields remain null.
+- Focused core tests passed 10 repetitions; HTTP API tests passed 5 repetitions; migration and legacy-row preservation tests passed.
+- Frontend typecheck and all 66 tests passed. Vite browser build and embedded desktop asset build passed.
+- Full `go test -count=1 ./...`, `go vet ./...`, and Windows executable build passed. Build SHA-256: `BCF1C4DED72CA15A8C14151F01FC83D8214C9A939906BBD714EB0A9FC42BE31D`.
+- No configured/live database was modified. Stock intake HTTP retries are protected; MCP tool invocations and other write endpoints still need their own idempotency assessment.
+### Final strict-key validation and embedded-build retest
+
+- Tightened payment and stock-intake key validation: a supplied key containing whitespace, or leading/trailing whitespace, is rejected instead of being trimmed into a different key or silently treated as absent. MockApi follows the same rule.
+- Added regression assertions for whitespace-only keys. `npm run typecheck` and all 66 frontend tests passed; the focused payment/stock key tests passed five repetitions.
+- Final full backend validation after the strict-key change: `go test -count=1 ./...` PASS, `go vet ./...` PASS, Windows Go executable build PASS.
+- Final Vite browser build and embedded desktop asset build PASS. Rebuilt the Go executable after the final embedded assets were generated: 25,603,584 bytes, SHA-256 `F407107D130005623A7EE25ABB0962FC40C80D519D40DABC3924F9FCCAE298E7`.
+- The backup-worker cleanup race fix remains covered by the full suite. No configured/live database was migrated or changed.
