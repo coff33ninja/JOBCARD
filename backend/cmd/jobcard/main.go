@@ -36,7 +36,7 @@ var bundledUI embed.FS
 
 func main() {
 	var (
-		addr             = flag.String("addr", "127.0.0.1:8080", "listen address (keep it on localhost: there is no authentication)")
+		addr             = flag.String("addr", "127.0.0.1:8080", "listen address (non-loopback requires a bearer token and TLS)")
 		dataDir          = flag.String("data-dir", "", "override the remembered data folder")
 		clientsDir       = flag.String("clients-dir", "", "override the remembered client files folder")
 		templatesDir     = flag.String("templates-dir", "", "override the remembered editable templates folder")
@@ -52,7 +52,10 @@ func main() {
 		static           = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
 		showTray         = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
 		openBrowser      = flag.Bool("open", true, "open the frontend in the default browser after startup")
-		token            = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN); mandatory when --addr is not localhost")
+		token            = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN)")
+		tlsCert          = flag.String("tls-cert", "", "TLS certificate PEM file (required for non-loopback listeners)")
+		tlsKey           = flag.String("tls-key", "", "TLS private key PEM file (required for non-loopback listeners)")
+		apiOnly          = flag.Bool("api-only", false, "disable the browser UI; required for non-loopback API access")
 	)
 	flag.Parse()
 	if *restorePath != "" && *restoreTo == "" {
@@ -205,41 +208,48 @@ func main() {
 		*token = os.Getenv("JOBCARD_TOKEN")
 	}
 	loopback := api.IsLoopbackAddr(*addr)
-	if !loopback && *token == "" {
-		fatalStartup(fmt.Sprintf("Refusing to listen on %s without authentication. Set --token/JOBCARD_TOKEN or use localhost.", *addr))
+	tlsEnabled := *tlsCert != "" || *tlsKey != ""
+	if err := validateNetworkConfig(*addr, *token, *tlsCert, *tlsKey, *apiOnly); err != nil {
+		fatalStartup(err.Error())
 	}
-	if *static == "" {
+	if !loopback && *token == "" {
+		fatalStartup(fmt.Sprintf("Refusing to listen on %s without authentication. Set --token/JOBCARD_TOKEN.", *addr))
+	}
+	if !loopback && !tlsEnabled {
+		fatalStartup(fmt.Sprintf("Refusing to expose JobCard over plain HTTP on %s. Supply --tls-cert and --tls-key, or bind to localhost and use a TLS reverse proxy.", *addr))
+	}
+	if *static == "" && !*apiOnly {
 		if extracted, err := extractBundledUI(); err == nil {
 			*static = extracted
 			log.Printf("using embedded frontend bundle from %s", *static)
 		} else {
 			*static = findStaticDir()
-			if *static == "" {
+			if *static == "" && !*apiOnly {
 				log.Printf("no bundled frontend found: %v", err)
 			}
 		}
 	}
-	uiURL := appURL(*addr)
+	uiURL := appURL(*addr, tlsEnabled)
 	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Templates: tpls, Static: *static, Loopback: loopback, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("JobCard API on %s | data: %s | clients: %s | templates: %s", apiURL(*addr), *dataDir, *clientsDir, *templatesDir)
+	log.Printf("JobCard API on %s | data: %s | clients: %s | templates: %s", apiURL(*addr, tlsEnabled), *dataDir, *clientsDir, *templatesDir)
 	if *static != "" {
 		log.Printf("JobCard UI served from %s at %s", *static, uiURL)
 	} else {
-		log.Printf("JobCard UI: no bundled dist folder found; run `npm run build` then restart with `--static` or a dist folder next to the binary")
+		log.Printf("JobCard has no browser UI to serve")
 	}
 
 	listener, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		fatalStartup(fmt.Sprintf("Cannot start the local JobCard server on %s: %v", srv.Addr, err))
 	}
-	go serveHTTP(srv, listener)
+	go serveHTTP(srv, listener, *tlsCert, *tlsKey)
 	if *openBrowser && *static != "" {
 		if err := openBrowserURL(uiURL); err != nil {
 			log.Printf("open browser: %v", err)
 			showTrayError("JobCard", fmt.Sprintf("Could not open the web UI. You can still open it from the tray menu.\n\n%s", err))
 		}
 	}
-	if *showTray && runtime.GOOS == "windows" {
+	if *showTray && runtime.GOOS == "windows" && !*apiOnly {
 		action, exiting := runTray(uiURL, config)
 		if exiting {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -272,14 +282,38 @@ func main() {
 	}
 }
 
+func validateNetworkConfig(addr, token, certFile, keyFile string, apiOnly bool) error {
+	loopback := api.IsLoopbackAddr(addr)
+	tlsEnabled := certFile != "" || keyFile != ""
+	if tlsEnabled && (certFile == "" || keyFile == "") {
+		return errors.New("both --tls-cert and --tls-key are required when enabling TLS")
+	}
+	if !loopback && !apiOnly {
+		return errors.New("non-loopback access requires --api-only until browser login is implemented")
+	}
+	if !loopback && token == "" {
+		return errors.New("non-loopback access requires --token or JOBCARD_TOKEN")
+	}
+	if !loopback && !tlsEnabled {
+		return errors.New("non-loopback access requires TLS; supply --tls-cert and --tls-key or use a TLS reverse proxy with a loopback listener")
+	}
+	return nil
+}
+
 func fatalStartup(message string) {
 	log.Print(message)
 	showTrayError("JobCard could not start", message)
 	os.Exit(1)
 }
 
-func serveHTTP(srv *http.Server, listener net.Listener) {
-	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+func serveHTTP(srv *http.Server, listener net.Listener, certFile, keyFile string) {
+	var err error
+	if certFile != "" {
+		err = srv.ServeTLS(listener, certFile, keyFile)
+	} else {
+		err = srv.Serve(listener)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("http server: %v", err)
 	}
 }
@@ -296,14 +330,22 @@ func waitForShutdown(srv *http.Server) error {
 	return nil
 }
 
-func apiURL(addr string) string {
-	return "http://" + strings.TrimSpace(addr) + "/api/v1"
+func apiURL(addr string, secure bool) string {
+	scheme := "http"
+	if secure {
+		scheme = "https"
+	}
+	return scheme + "://" + strings.TrimSpace(addr) + "/api/v1"
 }
 
-func appURL(addr string) string {
+func appURL(addr string, secure bool) string {
+	scheme := "http"
+	if secure {
+		scheme = "https"
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return "http://127.0.0.1:8080"
+		return scheme + "://127.0.0.1:8080"
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
 		host = "127.0.0.1"
@@ -311,7 +353,7 @@ func appURL(addr string) string {
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"
 	}
-	return fmt.Sprintf("http://%s:%s", strings.Trim(host, "[]"), port)
+	return fmt.Sprintf("%s://%s:%s", scheme, strings.Trim(host, "[]"), port)
 }
 
 func findStaticDir() string {

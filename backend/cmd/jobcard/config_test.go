@@ -247,3 +247,40 @@ func TestEnsurePrivateDirectoryPermissions(t *testing.T) {
 		t.Fatalf("config directory permissions = %o, want 700", got)
 	}
 }
+
+func TestApplicationURLsUseHTTPSWhenTLSIsEnabled(t *testing.T) {
+	if got := appURL("127.0.0.1:8443", true); got != "https://127.0.0.1:8443" {
+		t.Fatalf("TLS app URL = %q", got)
+	}
+	if got := apiURL("127.0.0.1:8443", true); got != "https://127.0.0.1:8443/api/v1" {
+		t.Fatalf("TLS API URL = %q", got)
+	}
+	if got := appURL("0.0.0.0:8443", true); got != "https://127.0.0.1:8443" {
+		t.Fatalf("wildcard TLS app URL = %q", got)
+	}
+}
+
+func TestValidateNetworkConfigRequiresTLSAndAPIOnlyForRemoteListeners(t *testing.T) {
+	tests := []struct {
+		name, addr, token, cert, key string
+		apiOnly                      bool
+		wantErr                      bool
+	}{
+		{name: "local desktop default", addr: "127.0.0.1:8080"},
+		{name: "remote listener requires API-only", addr: "192.168.1.20:8443", token: "secret", cert: "cert.pem", key: "key.pem", wantErr: true},
+		{name: "remote listener requires token", addr: "192.168.1.20:8443", apiOnly: true, cert: "cert.pem", key: "key.pem", wantErr: true},
+		{name: "remote listener requires TLS", addr: "192.168.1.20:8443", token: "secret", apiOnly: true, wantErr: true},
+		{name: "remote listener requires both TLS files", addr: "192.168.1.20:8443", token: "secret", cert: "cert.pem", apiOnly: true, wantErr: true},
+		{name: "remote API-only TLS", addr: "192.168.1.20:8443", token: "secret", cert: "cert.pem", key: "key.pem", apiOnly: true},
+		{name: "loopback TLS optional", addr: "localhost:8080"},
+		{name: "partial TLS rejected even on loopback", addr: "127.0.0.1:8080", cert: "cert.pem", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateNetworkConfig(tt.addr, tt.token, tt.cert, tt.key, tt.apiOnly)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateNetworkConfig error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}

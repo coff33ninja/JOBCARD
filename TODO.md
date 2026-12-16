@@ -25,7 +25,8 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Add scheduled backup/retention and backup status in Settings; installed-app acceptance testing remains open.
 - [x] Apply owner-only Unix permissions to data/client directories, SQLite database, client exports, register spreadsheets, config directory and application logs; permission regression tests added.
 - [ ] Validate Windows ACLs for default and custom data/client paths. Windows currently relies on inherited NTFS ACLs, which must be verified rather than assumed.
-- [ ] Review API authentication, token provisioning, network binding, CORS, and secret exposure in built frontend assets.
+- [x] Enforce localhost-first binding, Host/Origin checks, bearer-token validation, TLS for non-loopback listeners, and API-only remote mode so build-time frontend tokens cannot expose the remote API.
+- [ ] Complete token provisioning/storage review and verify TLS/API-only access with real remote clients and certificates.
 
 ## Stage 2: Business workflow completeness
 

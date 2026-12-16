@@ -1,4 +1,4 @@
-# JobCard
+﻿# JobCard
 
 JobCard is a single-user job card, quotation, and invoice manager for a sole-proprietor IT repair business in South Africa. It is designed to run locally on one machine and can use either:
 
@@ -46,11 +46,12 @@ This starts Vite on port 3000 and uses `MockApi`, which loads `seed/seed.json` i
 
    On Linux/macOS use `export` instead of `set`.
 
-4. Optional: include a bearer token if you expose the API beyond localhost:
+4. Remote API access is an advanced, API-only mode. It requires a bearer token and TLS certificate/key; the browser UI is deliberately disabled because build-time frontend tokens are visible to browser users:
 
-   ```bash
-   set VITE_API_TOKEN=your-token-here
-   ```
+       set JOBCARD_TOKEN=YOUR-STRONG-TOKEN
+       JobCard.exe --addr 192.168.1.20:8443 --api-only --tls-cert "C:\certs\jobcard.pem" --tls-key "C:\certs\jobcard-key.pem"
+
+   Do not set VITE_API_TOKEN for remote access. Build-time frontend variables are public to anyone who can load the UI.
 
 ---
 
@@ -140,19 +141,21 @@ The Windows build script embeds the frontend and marks the EXE as a GUI applicat
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--addr` | `127.0.0.1:8080` | Advanced listen-address override. Keep it on localhost unless you explicitly want to secure it with a token. |
+| --addr | 127.0.0.1:8080 | Non-loopback listeners require API-only mode, a bearer token, and TLS. |
 | `--data-dir` | Remembered folder; initially `%APPDATA%\JobCard` | Advanced override. In desktop use, choose/move the data folder from the tray. |
 | `--clients-dir` | Remembered folder; initially `<data-dir>\Clients` | Advanced override. In desktop use, choose the client files folder from the tray. |
 | `--templates-dir` | Remembered folder; initially `<data-dir>\Templates` | Advanced override. In desktop use, choose the editable templates folder from the tray. |
 | `--seed` | none | Loads `seed/seed.json` into an empty database. Development only. |
 | `--today` | system date | Fixed date for deterministic testing. |
 | `--static` | embedded UI | Development override for serving a UI directory from disk. |
-| `--token` | none | Advanced override. Requires a valid bearer token in the Authorization header on every `/api/` request when the server is not localhost only. |
+| --token | none | Requires a valid bearer token on every API request when set; mandatory for non-loopback access. |
+| --tls-cert / --tls-key | none | TLS certificate and private key PEM files. Both are required for non-loopback access. |
+| --api-only | off | Disables browser UI, browser launch and tray. Required for non-loopback API access until browser login/session support exists. |
 | `--mcp` | off | Runs the MCP server over stdio instead of the HTTP API; uses the remembered folders unless overridden. |
 | `--tray` | on for Windows builds | Advanced override for tray mode. |
 | `--open` | on | Opens the web UI at startup; the tray menu can open it again later. |
 
-The tray replaces everyday folder switches with remembered settings. `--seed`, `--today`, and `--mcp` remain command-line-only development/integration modes; `--addr` and `--token` stay advanced security-sensitive overrides, and `--static` is for frontend development.
+The tray replaces everyday folder switches with remembered settings. Security-sensitive network flags include addr, token, tls-cert, tls-key, and api-only. Seed, today, and mcp remain command-line-only development/integration modes.
 
 ### Running the app against the backend
 
@@ -192,7 +195,7 @@ Open a template in Word, update the layout, fonts, colours, logo, wording, and k
 
 ### Document branding and technician sign-off
 
-Upload a company logo and technician-signature image in **Application Settings → Client Document Branding**. PNG and JPEG files up to 256 KiB each are supported, with dimensions up to 4096 × 4096 pixels and 16 megapixels. The images are saved with local settings and included in job cards, quotations, invoices, previews, and DOCX exports. Remove an image in Settings and save to clear it. For custom Word templates, add `{{business.logo}}` and `{{authorization.technician_signature_image}}` where the images should appear.
+Upload a company logo and technician-signature image in **Application Settings â†’ Client Document Branding**. PNG and JPEG files up to 256 KiB each are supported, with dimensions up to 4096 Ã— 4096 pixels and 16 megapixels. The images are saved with local settings and included in job cards, quotations, invoices, previews, and DOCX exports. Remove an image in Settings and save to clear it. For custom Word templates, add `{{business.logo}}` and `{{authorization.technician_signature_image}}` where the images should appear.
 
 When a document is issued, an empty technician name is filled from the Settings person field and an empty technician date is filled from the issue date. Existing technician sign-off text and date are preserved.
 
@@ -207,9 +210,9 @@ The API is intentionally local-first and secure by default:
 - it only accepts localhost/127.0.0.1/::1 hosts when bound to loopback addresses,
 - it rejects cross-site browser requests that do not originate from a trusted local origin,
 - it requires JSON request bodies for write operations,
-- and, when the server is exposed beyond localhost, it requires a bearer token.
+- and, when the server is exposed beyond localhost, it requires API-only mode, a bearer token, and TLS.
 
-To listen on another address, set `--token` or `JOBCARD_TOKEN` and make every `/api/` request with a valid bearer token in the Authorization header. The UI sends that token automatically when it is built with `VITE_API_TOKEN` set.
+To listen beyond localhost, use API-only mode with a bearer token and TLS certificate/key. Every API request must include the bearer token. Do not embed a remote API token using VITE_API_TOKEN: frontend build variables are public to anyone who can load the UI. Remote browser access remains disabled until a proper login/session flow is implemented.
 
 ---
 
@@ -225,11 +228,11 @@ To listen on another address, set `--token` or `JOBCARD_TOKEN` and make every `/
 
 ## Project layout
 
-- [`src/`](src/) — React + TypeScript frontend and business logic
-- [`seed/`](seed/) — seed data for mock/development runs
-- [`docs/`](docs/) — documentation and API reference files
-- [`backend/`](backend/) — Go backend and SQLite persistence layer
-- [`public/`](public/) — public assets and onboarding briefs
+- [`src/`](src/) â€” React + TypeScript frontend and business logic
+- [`seed/`](seed/) â€” seed data for mock/development runs
+- [`docs/`](docs/) â€” documentation and API reference files
+- [`backend/`](backend/) â€” Go backend and SQLite persistence layer
+- [`public/`](public/) â€” public assets and onboarding briefs
 
 ---
 
@@ -255,3 +258,4 @@ npm run dev
 ```
 
 This gives you the UI, the real backend, SQLite storage, export templates, and the same API contract the frontend is built against.
+
