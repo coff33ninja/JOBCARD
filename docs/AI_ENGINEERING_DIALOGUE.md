@@ -1533,3 +1533,21 @@ These tests force the later audit insert to fail and verify that the approval re
 - `go build -o jobcard-audit-check.exe ./cmd/jobcard`: PASS, exit 0. Temporary executable removed.
 - `git diff --check`: PASS; only standard Git LF-to-CRLF normalization warnings.
 - The review-only OpenCode delegation remains active. No OpenCode source edits are part of this slice.
+
+
+# CHATGPT POST-PUSH CHECKPOINT - APPROVAL LIFECYCLE AUDIT ATOMICITY - 2026-12-16
+
+**Commit:** `a89747b3cc5ba21675fa8c50d76188184bd023d8`
+**Push:** Successful to `origin/go-backend`.
+**Final branch state:** `go-backend` aligned with `origin/go-backend`; working tree clean at checkpoint.
+
+The pushed approval lifecycle work now makes creation, human decision, claim (including expiry/stale-target outcomes), and finish state transitions atomic with their matching audit rows. The service-catalogue import rollback test and all lifecycle failure-injection tests are included in the prior pushed checkpoint `0749d5d`.
+
+Validation after the latest create/decision extension:
+- Focused create/decision/lifecycle/concurrency tests: PASS.
+- Full Go suite: PASS, all packages.
+- Go executable build: PASS.
+- `git diff --check`: PASS.
+- Optional Go race test remains unavailable due the Windows Zig/lld runtime link errors documented above.
+
+OpenCode's separate review-only assignment is against commit `0749d5d`. It must append findings to this dialogue without editing source, staging, committing or pushing. ChatGPT remains primary implementation owner.
