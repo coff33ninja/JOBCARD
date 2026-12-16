@@ -29,7 +29,10 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const updateField = (field: keyof CreateClientInput, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
     setDuplicateMatches([]);
+    if (field === 'name' && value.trim()) setError(null);
   };
+
+  const nameError = error === 'Client or Business Name is required';
 
   if (!isOpen) return null;
 
@@ -88,17 +91,25 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-sm">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="client-name" className="block text-xs font-semibold text-slate-700 mb-1">
               Business / Client Name <span className="text-rose-500">*</span>
             </label>
             <input
+              id="client-name"
               type="text"
-              required
+              aria-required={true}
+              aria-invalid={nameError}
+              aria-describedby={nameError ? 'client-name-error' : undefined}
               placeholder="e.g. Acme Corporation"
               value={fieldValue('name')}
               onChange={(e) => updateField('name', e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm"
+              className={`w-full px-3 py-2 border rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm ${nameError ? 'border-rose-400' : 'border-slate-300'}`}
             />
+            {nameError && (
+              <p id="client-name-error" role="alert" className="mt-1 text-xs text-rose-700">
+                {error}
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -185,8 +196,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
             </div>
           )}
 
-          {error && (
-            <div className="flex items-center gap-2 p-3 text-xs bg-rose-50 text-rose-800 border border-rose-200 rounded-md">
+          {error && !nameError && (
+            <div role="alert" className="flex items-center gap-2 p-3 text-xs bg-rose-50 text-rose-800 border border-rose-200 rounded-md">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>

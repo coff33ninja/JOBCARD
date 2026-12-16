@@ -79,6 +79,8 @@ test('stampFor quotation states', () => {
   const baseQuo = { ...baseDoc, type: 'quotation' as const, number: 'QUO-2026-001' };
   assert.deepEqual(stampFor({ ...baseQuo, status: 'accepted' }, today), { text: 'ACCEPTED', color: 'green' });
   assert.deepEqual(stampFor({ ...baseQuo, status: 'declined' }, today), { text: 'DECLINED', color: 'red' });
+  assert.deepEqual(stampFor({ ...baseQuo, status: 'converted' }, today), { text: 'CONVERTED', color: 'grey' });
+  assert.deepEqual(stampFor({ ...baseQuo, status: 'sent', validUntil: '2026-11-15' }, today), { text: 'SENT', color: 'amber' });
   assert.deepEqual(stampFor({ ...baseQuo, status: 'sent', validUntil: '2026-11-01' }, today), { text: 'EXPIRED', color: 'grey' });
   assert.deepEqual(stampFor({ ...baseQuo, number: null, status: 'draft' }, today), { text: 'DRAFT', color: 'grey' });
 });

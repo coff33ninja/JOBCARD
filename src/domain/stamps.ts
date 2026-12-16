@@ -52,9 +52,12 @@ export function stampFor(document: Doc, today: ISODate): Stamp | null {
       return { text: 'EXPIRED', color: 'grey' };
     }
     if (derived === 'converted') {
-      return { text: 'ACCEPTED', color: 'green' };
+      return { text: 'CONVERTED', color: 'grey' };
     }
-    return { text: 'DRAFT', color: 'grey' };
+    if (derived === 'sent') {
+      return { text: 'SENT', color: 'amber' };
+    }
+    return { text: derived.toUpperCase(), color: 'grey' };
   }
 
   return null;

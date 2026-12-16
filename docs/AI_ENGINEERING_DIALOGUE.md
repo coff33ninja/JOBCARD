@@ -1801,3 +1801,40 @@ Evidence and limitations are documented in `docs/security/database-migrations.md
 - This engineering dialogue (appended)
 
 No configured live database, customer data, real payments, or external actions were touched. No commit or push has been performed for this slice yet.
+
+
+# CHATGPT FRONTEND FIXES - QUOTATION STAMPS, RELATED DOCUMENT LABELS, CLIENT VALIDATION - 2026-12-16
+
+**Owner:** ChatGPT
+**Base commit:** `86a0770c473c035de5c2bc851038fc427487d045`
+**Scope:** Address three concrete UI defects previously observed during independent frontend validation.
+
+## Fixes
+
+1. **Quotation preview status:** sent quotations now show SENT rather than falling through to DRAFT; converted quotations show CONVERTED rather than ACCEPTED. Expired, accepted, declined and draft behaviour remains explicit. Added tests for sent and converted stamps.
+2. **Related document labels:** related-document panels and job-card previews now display the permanent document number, Draft (unissued), or Number unavailable. They no longer expose internal database IDs as customer-facing document references. Added unit tests for all three label cases and searched the source for remaining number-or-ID fallbacks; none remain.
+3. **Client name validation:** the required name field no longer relies on browser-native required-field blocking that prevented the component's own submit handler from displaying its message. Blank/whitespace names now reach the component validator and show an inline accessible alert, aria-invalid state and error styling. Entering a valid name clears the field error.
+
+## Validation
+
+- Frontend tests: `npm test -- --run` - PASS, 64 tests, 0 failures.
+- TypeScript: `npm run typecheck` - PASS.
+- Browser production build: `npm run build` - PASS.
+- Desktop embedded asset build: `npm run build:desktop` - PASS.
+- `git diff --check` - PASS.
+
+Interactive browser acceptance was not performed in this slice. The available remote desktop integration can inspect/edit files and run processes, but does not expose direct Ego Browser session navigation or DOM interaction. No browser acceptance claim is made. The installed desktop executable was not launched.
+
+## Files changed
+
+- `src/domain/stamps.ts`
+- `src/domain/stamps.test.ts`
+- `src/domain/documentLabels.ts` (new)
+- `src/domain/documentLabels.test.ts` (new)
+- `src/views/DocumentDetailView.tsx`
+- `src/components/DocumentPreview.tsx`
+- `src/components/ClientModal.tsx`
+- `TODO.md` (evidence notes; full UI review remains open)
+- This engineering dialogue (appended)
+
+No live database, client data, or external action was used. No commit or push has been performed for this slice yet.

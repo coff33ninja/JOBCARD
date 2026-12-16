@@ -4,6 +4,7 @@ import { StampBadge } from './StampBadge.tsx';
 import { stampFor } from '../domain/stamps.ts';
 import { formatCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
+import { relatedDocumentLabel } from '../domain/documentLabels.ts';
 
 export interface DocumentPreviewProps {
   doc: Doc;
@@ -327,13 +328,13 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
             {linkedQuote && (
               <div>
                 <span className="text-slate-500 block">Quotation:</span>
-                <span className="font-medium text-blue-700">{linkedQuote.number || linkedQuote.id}</span>
+                <span className="font-medium text-blue-700">{relatedDocumentLabel(linkedQuote)}</span>
               </div>
             )}
             {linkedInvoice && (
               <div>
                 <span className="text-slate-500 block">Invoice:</span>
-                <span className="font-medium text-emerald-700">{linkedInvoice.number || linkedInvoice.id}</span>
+                <span className="font-medium text-emerald-700">{relatedDocumentLabel(linkedInvoice)}</span>
               </div>
             )}
           </div>

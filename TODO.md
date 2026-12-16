@@ -46,10 +46,10 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 ## Stage 3: User experience and accessibility
 
 - [ ] Perform an end-to-end UI walkthrough at desktop, tablet, and narrow/mobile widths.
-- [ ] Ensure every visible control has a real action, useful validation, loading state, and failure feedback.
+- [ ] Ensure every visible control has a real action, useful validation, loading state, and failure feedback. Client name validation now visibly reports blank/whitespace input inline with an accessible alert; the broader control audit remains open.
 - [ ] Check keyboard navigation, focus handling, labels, contrast, and accessible status announcements.
 - [x] Verify the selected client is preserved when creating a new document from that client's view; the navigation callback now passes the client ID into the editor, and the rebuilt desktop executable passed exact-ID browser retests.
-- [ ] Review empty states, search/filter behaviour, destructive-action messaging, and recovery from interrupted editing.
+- [ ] Review empty states, search/filter behaviour, destructive-action messaging, and recovery from interrupted editing. This slice also corrected quotation preview stamps for sent/converted states and removed raw internal document IDs from related-document labels; the full review remains open.
 - [x] Verify synthetic quotation and invoice DOCX/PDF exports structurally: generated files, DOCX package/content and PDF signatures validated on 2026-12-16.
 - [ ] Review document templates and generated DOCX/PDF output visually with realistic sample data.
 

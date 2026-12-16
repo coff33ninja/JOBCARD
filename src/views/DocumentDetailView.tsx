@@ -22,6 +22,7 @@ import { FollowUpPanel } from '../components/FollowUpPanel.tsx';
 import { formatCents } from '../domain/money.ts';
 import { calculateDaysOverdue, getTodayISO } from '../domain/dates.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus } from '../domain/status.ts';
+import { relatedDocumentLabel } from '../domain/documentLabels.ts';
 import { getApiClient } from '../api/factory.ts';
 
 export interface DocumentDetailViewProps {
@@ -635,7 +636,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                     onClick={() => onNavigateToInvoice(linkedQuote.id)}
                     className="font-mono font-bold text-blue-600 hover:underline"
                   >
-                    {linkedQuote.number || linkedQuote.id}
+                    {relatedDocumentLabel(linkedQuote)}
                   </button>
                 </div>
               )}
@@ -646,7 +647,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                     onClick={() => onNavigateToInvoice(linkedInvoice.id)}
                     className="font-mono font-bold text-emerald-600 hover:underline"
                   >
-                    {linkedInvoice.number || linkedInvoice.id}
+                    {relatedDocumentLabel(linkedInvoice)}
                   </button>
                 </div>
               )}
@@ -657,7 +658,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                     onClick={() => onNavigateToInvoice(linkedJobCard.id)}
                     className="font-mono font-bold text-slate-800 hover:underline"
                   >
-                    {linkedJobCard.number || linkedJobCard.id}
+                    {relatedDocumentLabel(linkedJobCard)}
                   </button>
                 </div>
               )}
@@ -668,7 +669,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                     onClick={() => onNavigateToInvoice(revisionSource.id)}
                     className="font-mono font-bold text-indigo-600 hover:underline"
                   >
-                    {revisionSource.number || revisionSource.id}
+                    {relatedDocumentLabel(revisionSource)}
                   </button>
                 </div>
               )}
