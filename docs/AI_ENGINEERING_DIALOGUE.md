@@ -1665,3 +1665,46 @@ Browser history traversal was driven through CDP's `Page.navigateToHistoryEntry`
 - No production/customer data, real payments or external actions were used.
 
 **Result:** JOB-UI-002 implementation and synthetic browser validation are complete for the browser build. Desktop embedded assets and executable compilation also pass. Independent OpenCode validation and interactive desktop-WebView acceptance remain outstanding.
+
+
+# CHATGPT BACKEND IMPLEMENTATION - WINDOWS ACL VERIFICATION AND SQLITE WAL PROCESS-CRASH TEST - 2026-12-16
+
+**Owner:** ChatGPT
+**Base commit:** `9c18117f6c61e331c1be9cc42b7b3b3835026974`
+**Scope:** Complete the Windows ACL verification item with live read-only evidence and extend the SQLite crash-consistency audit with an isolated subprocess termination test.
+
+## Windows ACL verification
+
+A read-only inspection was performed on KUSANAGI against the configured JobCard storage locations. No ACLs or user files were changed.
+
+- The default config/data tree, SQLite database and WAL/SHM sidecars showed inherited allow entries for the current interactive account, BUILTIN Administrators and NT AUTHORITY SYSTEM. No BUILTIN Users or Authenticated Users allow entries appeared in the inspected objects. Ten data-tree objects were inspected.
+- The custom client-files tree contained 13 inspected filesystem objects and the custom templates tree contained 5. Each inspected object granted Full Control only to the current interactive account.
+- The config folder and config file were also inspected and showed only the current account, Administrators and SYSTEM.
+- The custom locations are on a mounted/synchronized drive. This is local ACL evidence only. Cloud-provider sharing permissions, remote collaborators and server-side access policy were not inspected and are explicitly excluded from the result.
+
+Evidence is recorded in `docs/security/filesystem-permissions.md`; the matching Windows ACL verification item in `TODO.md` is complete with the cloud-sharing limitation stated.
+
+## SQLite WAL process-termination test
+
+Added `backend/internal/core/sqlite_crash_test.go` with `TestSQLiteWALRecoversCommittedAndUncommittedTransactionsAfterProcessTermination`.
+
+The test uses an isolated temporary SQLite database with JobCard's WAL, synchronous=FULL, foreign-key, busy-timeout and immediate-lock settings. A child copy of the test process writes a parent and child row inside one transaction. In rollback mode, the parent kills the child before commit and verifies neither row survives while an earlier committed row remains. In commit mode, the child commits before signaling readiness; the parent kills it and verifies both related rows survive recovery.
+
+Validation:
+
+- Focused crash-recovery test: PASS on Windows.
+- Repetition: `go test -count=10 ./internal/core -run '^TestSQLiteWALRecoversCommittedAndUncommittedTransactionsAfterProcessTermination$'` - PASS, 10 runs.
+- Full backend suite: `go test -count=1 ./...` - PASS across cmd/jobcard, api, backup, core, domain, export and mcp; branding has no test files.
+- Static analysis: `go vet ./...` - PASS.
+
+The evidence and limits are documented in `docs/security/sqlite-crash-recovery.md`. This is process termination with the OS still running, not power-loss, storage-controller failure or hardware durability evidence. The broader SQLite audit remains open, including migration versioning/atomicity, legacy constraints, disk-full behavior and backup/restore interactions.
+
+## Files changed in this slice
+
+- `backend/internal/core/sqlite_crash_test.go` (new isolated subprocess test)
+- `docs/security/sqlite-crash-recovery.md` (new evidence and limitations)
+- `docs/security/filesystem-permissions.md` (live Windows ACL evidence)
+- `TODO.md` (ACL verification checked; crash-consistency evidence updated while audit remains open)
+- This engineering dialogue (appended)
+
+No configured database, customer/client files, ACLs, real payments or external actions were modified. No commit or push was performed in this slice yet.

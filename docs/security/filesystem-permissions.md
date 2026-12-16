@@ -19,4 +19,15 @@ Go's Unix permission bits do not establish a Windows DACL. On Windows, the curre
 - Do not place the data directory or client files in a broadly shared folder unless its ACLs are deliberately configured.
 - Protect backups at least as strongly as the source data. A backup archive contains the database and client records.
 - Recheck permissions after moving data directories, restoring backups, or changing configured storage locations.
-- Windows ACL verification and automated hardening for custom paths remain an open production-readiness task.
+- Local Windows ACL verification for the configured KUSANAGI paths is recorded below. Automated ACL hardening for arbitrary custom paths is not implemented, and cloud-provider sharing permissions remain outside this local inspection.
+
+
+## Windows ACL verification: KUSANAGI, 2026-12-16
+
+A read-only ACL inspection was performed against the configured JobCard paths on the Windows workstation. No permissions were changed.
+
+- The default configuration directory and config file, the default data directory, SQLite database and its WAL/SHM sidecars, and the inspected data descendants showed inherited access for the current interactive account, `BUILTIN\Administrators`, and `NT AUTHORITY\SYSTEM`. No `BUILTIN\Users` or `NT AUTHORITY\Authenticated Users` allow entries were present in the inspected objects. The data tree contained 10 inspected filesystem objects.
+- The configured custom client-files tree contained 13 inspected objects and the custom templates tree contained 5. Their inspected ACLs granted Full Control only to the current interactive account, with no broader inherited allow entries.
+- The config directory and file also showed only the current account, Administrators, and SYSTEM.
+
+This verifies the local Windows ACL view for the inspected paths at this date. The custom paths reside on a mounted/synchronized drive. This inspection did **not** inspect the provider's cloud-sharing permissions, remote collaborators, retention, or server-side access policy. Those controls are separate from the local NTFS ACL and must be checked with the storage provider before treating cloud-stored client files as private. A future path change or restore requires a new ACL check.
