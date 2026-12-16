@@ -140,12 +140,18 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 		}
 	}
 	dbPath := filepath.Join(dataDir, "jobcard.sqlite")
-	dsn := "file:" + filepath.ToSlash(dbPath) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	dsn := "file:" + filepath.ToSlash(dbPath) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // one writer; transactions serialise numbering
+	db.SetMaxOpenConns(1) // one connection per process; SQLite coordinates writers across processes.
+	initialized := false
+	defer func() {
+		if !initialized {
+			_ = db.Close()
+		}
+	}()
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
@@ -186,6 +192,7 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 	if _, err := db.Exec(`INSERT OR IGNORE INTO settings(id, json) VALUES(1, ?)`, string(def)); err != nil {
 		return nil, err
 	}
+	initialized = true
 	return s, nil
 }
 

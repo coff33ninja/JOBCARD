@@ -18,7 +18,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [x] Enforce same-client and type-safe links between job cards, quotations and invoices; prevent client changes that would break inbound/outbound links; revalidate before issue, conversion and replacement.
 - [x] Protect stock-linked invoices from losing their allocation charges: block line replacement, client reassignment, archiving, deletion and cancellation while stock allocations remain attached.
 - [ ] Complete a legacy-data relationship scan and add database-level constraints or repair guidance for any existing invalid links/orphaned stock allocations.
-- [ ] Review SQLite constraints, transaction boundaries, concurrent writes, and crash consistency.
+- [ ] Complete the SQLite constraints, transaction-boundary and crash-consistency audit. WAL mode, foreign-key enforcement, 5-second busy timeout, FULL synchronous durability, and cross-process concurrent invoice numbering now have regression coverage.
 - [x] Add a consistent SQLite snapshot backup with WAL-safe VACUUM INTO, configured data/client/template folders, SHA-256 manifest, archive verification, SQLite integrity checks, and a CLI backup/verify path. Focused tests pass.
 - [x] Implement verified restore into a separate, previously nonexistent destination: staged extraction, per-file SHA-256 rechecks, SQLite integrity and foreign-key checks, path-overlap refusal, and no modification of the original installation. Unit tests cover round-trip, existing/overlapping destinations, and corrupt archives.
 - [ ] Add scheduled backup/retention and backup status in Settings; installed-app acceptance testing remains open.
@@ -83,5 +83,3 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - Last published baseline: e9bfc54
 - Current focus: Stage 1, legacy relationship scan and SQLite transaction/concurrency/crash-consistency audit. Backup creation, verification and isolated restore are implemented; installed-app acceptance and retention remain open.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.
-
-

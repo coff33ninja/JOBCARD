@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"jobcard/internal/domain"
@@ -804,4 +805,84 @@ func TestReplacementQuotationCannotCrossClientBoundary(t *testing.T) {
 	}
 	_, err = s.IssueDocument(replacement.ID, "2026-11-08")
 	wantStatus(t, err, 409, "INVALID_STATE")
+}
+
+func TestNewServiceUsesDurableWALAndForeignKeyPragmas(t *testing.T) {
+	s := newTestService(t)
+	var journalMode string
+	var foreignKeys, busyTimeout, synchronous int
+	if err := s.DB.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("PRAGMA synchronous").Scan(&synchronous); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(journalMode, "wal") || foreignKeys != 1 || busyTimeout != 5000 || synchronous != 2 {
+		t.Fatalf("SQLite pragmas: journal=%s foreign_keys=%d busy_timeout=%d synchronous=%d; want WAL, 1, 5000, FULL(2)",
+			journalMode, foreignKeys, busyTimeout, synchronous)
+	}
+}
+
+func TestConcurrentDocumentIssuingAcrossServiceInstances(t *testing.T) {
+	dir := t.TempDir()
+	today := func() string { return "2026-11-08" }
+	first, err := NewService(dir, filepath.Join(dir, "Clients"), today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := NewService(dir, filepath.Join(dir, "Clients"), today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	client := mustClient(t, first)
+
+	const count = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, count)
+	numbers := make(chan string, count)
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			svc := first
+			if i%2 == 1 {
+				svc = second
+			}
+			doc := draft(t, svc, "invoice", client.ID, int64(1000+i))
+			issued, err := svc.IssueDocument(doc.ID, "2026-11-08")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if issued.Number == nil {
+				errs <- errors.New("issued invoice has no number")
+				return
+			}
+			numbers <- *issued.Number
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	close(numbers)
+	for err := range errs {
+		t.Errorf("concurrent issue failed: %v", err)
+	}
+	seen := map[string]bool{}
+	for number := range numbers {
+		if seen[number] {
+			t.Errorf("duplicate invoice number %s", number)
+		}
+		seen[number] = true
+	}
+	if len(seen) != count {
+		t.Fatalf("issued %d unique invoices, want %d", len(seen), count)
+	}
 }
