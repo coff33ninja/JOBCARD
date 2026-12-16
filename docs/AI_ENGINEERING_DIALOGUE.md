@@ -2102,4 +2102,30 @@ This closes replacement-quotation duplicate submission at the service/database b
 
 ## Remaining scope
 
-Quotation conversion is now retry-safe at service and database boundaries. This does not complete the full operation-specific idempotency audit; create-draft and issue-document retry semantics still need review.
+Quotation conversion is now retry-safe at service and database boundaries. This does not complete the full operation-specific idempotency audit; create-draft and the remaining write endpoints still need review.
+# CHATGPT IMPLEMENTATION TURN - 2026-12-16 - ISSUE DOCUMENT RETRY SAFETY
+
+## Scope completed
+
+- `IssueDocument` now treats an already-issued document as a successful retry when the caller omits `issueDate` or repeats the exact persisted issue date.
+- A retry with a different explicit issue date remains a `409 ALREADY_ISSUED`; cancelled, converted and declined documents are not reopened.
+- The retry returns the existing document and permanent number. It does not allocate a new sequence value or alter issue dates.
+- Updated MockApi and the API contract test to match the Go service semantics.
+- Added core coverage for same-date/omitted-date retry, different-date rejection, application restart, and concurrent retries. Added an HTTP API test for the same response behaviour.
+- Updated the issue endpoint contract documentation and TODO idempotency audit notes.
+
+## Verification
+
+- `go test -count=20 ./internal/core -run 'TestIssuedDocumentIsImmutableAndIssueRetriesReturnExistingDocument|TestIssueDocumentRetryAfterRestartAndConcurrentRequestsReturnSameNumber'`: PASS.
+- `go test -count=10 ./internal/api -run '^TestIssueDocumentAPIRetryReturnsOriginalNumber$'`: PASS.
+- Focused core and HTTP API retry suites: PASS (20 repeated core runs and 10 repeated API runs).
+- Full `go test -count=1 ./...`: PASS across all backend packages.
+- `go vet ./...`: PASS.
+- Final Windows Go executable build: PASS; SHA-256 `5AB85CB944DE6A92C45D5B6EBD25F83E5A4319012DE80E50FFD93151BE9390B1`.
+- `npm run typecheck`: PASS.
+- `npm test -- --run`: PASS, 67 tests, 67 passed, 0 failed.
+- `npm run build:all`: PASS; Vite desktop bundle and embedded Windows executable built successfully.
+
+## Remaining scope
+
+Issue retries are safe across same-request retries, restarts and concurrent calls. Create-draft retries and the remaining write endpoints still need operation-specific review.

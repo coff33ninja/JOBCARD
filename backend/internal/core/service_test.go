@@ -604,14 +604,27 @@ func TestFollowUpDatePersistsAndLegacyDatabaseMigrates(t *testing.T) {
 	}
 }
 
-func TestIssuedDocumentIsImmutable(t *testing.T) {
+func TestIssuedDocumentIsImmutableAndIssueRetriesReturnExistingDocument(t *testing.T) {
 	s := newTestService(t)
 	c := mustClient(t, s)
 	d := draft(t, s, "invoice", c.ID, 1000)
-	if _, err := s.IssueDocument(d.ID, ""); err != nil {
+	issued, err := s.IssueDocument(d.ID, "2026-11-08")
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.IssueDocument(d.ID, "")
+	retryWithSameDate, err := s.IssueDocument(d.ID, "2026-11-08")
+	if err != nil {
+		t.Fatalf("same-date issue retry failed: %v", err)
+	}
+	retryWithoutDate, err := s.IssueDocument(d.ID, "")
+	if err != nil {
+		t.Fatalf("issue retry without an explicit date failed: %v", err)
+	}
+	if retryWithSameDate.ID != issued.ID || retryWithSameDate.Number == nil || *retryWithSameDate.Number != *issued.Number ||
+		retryWithoutDate.ID != issued.ID || retryWithoutDate.Number == nil || *retryWithoutDate.Number != *issued.Number {
+		t.Fatalf("issue retry returned a different issued document: issued=%+v same-date=%+v no-date=%+v", issued, retryWithSameDate, retryWithoutDate)
+	}
+	_, err = s.IssueDocument(d.ID, "2026-11-09")
 	wantStatus(t, err, 409, "ALREADY_ISSUED")
 	_, err = s.UpdateDraft(d.ID, DraftInput{Scope: str("x")})
 	wantStatus(t, err, 409, "CANNOT_EDIT_ISSUED")
@@ -1732,5 +1745,71 @@ func TestQuotationConversionRetrySurvivesServiceRestart(t *testing.T) {
 	}
 	if retried.ID != first.ID || retried.QuotationID == nil || *retried.QuotationID != issued.ID {
 		t.Fatalf("conversion retry after restart returned a different invoice: first=%+v retry=%+v", first, retried)
+	}
+}
+
+func TestIssueDocumentRetryAfterRestartAndConcurrentRequestsReturnSameNumber(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Issue Retry Client")})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	invoice := draft(t, s, "invoice", client.ID, 12000)
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	start := make(chan struct{})
+	results := make(chan domain.Doc, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			retry, err := reopened.IssueDocument(invoice.ID, "2026-11-08")
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- retry
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent issue retry failed: %v", err)
+	}
+	for retry := range results {
+		if retry.ID != issued.ID || retry.Number == nil || issued.Number == nil || *retry.Number != *issued.Number {
+			t.Fatalf("issue retry changed document identity/number: original=%+v retry=%+v", issued, retry)
+		}
+	}
+	var numberCount int
+	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE number=?", *issued.Number).Scan(&numberCount); err != nil {
+		t.Fatal(err)
+	}
+	if numberCount != 1 {
+		t.Fatalf("issued number appears on %d documents, want 1", numberCount)
 	}
 }

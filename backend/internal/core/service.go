@@ -1463,7 +1463,20 @@ func (s *Service) IssueDocument(id, issueDate string) (domain.Doc, error) {
 		return d, err
 	}
 	if d.Number != nil {
-		return d, appErr(http.StatusConflict, "ALREADY_ISSUED", fmt.Sprintf("Document %s has already been issued with number %s", id, *d.Number))
+		if d.Status == "cancelled" || d.Status == "converted" || d.Status == "declined" {
+			return d, appErr(http.StatusConflict, "ALREADY_ISSUED", fmt.Sprintf("Document %s was already issued and is now %s", id, d.Status))
+		}
+		if issueDate != "" {
+			if !domain.ValidDate(issueDate) {
+				return d, invalid("issueDate must be YYYY-MM-DD", map[string]string{"issueDate": "Must be YYYY-MM-DD"})
+			}
+			if d.IssueDate == nil || *d.IssueDate != issueDate {
+				return d, appErr(http.StatusConflict, "ALREADY_ISSUED", fmt.Sprintf("Document %s has already been issued with number %s", id, *d.Number))
+			}
+		}
+		// A retry after an uncertain response returns the persisted issued
+		// document instead of reporting a false failure or allocating again.
+		return d, nil
 	}
 	if err := s.checkLink(tx, "jobCardId", d.JobCardID, "jobcard", d.ClientID); err != nil {
 		return d, err

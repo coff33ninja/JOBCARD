@@ -160,16 +160,14 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     assert.equal(issuedReport.authorization.technicianSignature, 'Tech');
     assert.equal(issuedReport.authorization.technicianDate, '2026-10-12');
 
-    // 4. Immutability of issued document: cannot re-issue or edit
+    // 4. An uncertain issue response can be retried without allocating another number.
+    const issueRetryWithDate = await api.issueDocument(draft.id, '2026-11-08');
+    const issueRetryWithoutDate = await api.issueDocument(draft.id);
+    assert.equal(issueRetryWithDate.number, issued.number);
+    assert.equal(issueRetryWithoutDate.number, issued.number);
     await assert.rejects(
-      async () => {
-        await api.issueDocument(draft.id);
-      },
-      (err: unknown) => {
-        const apiErr = err as ApiError;
-        assert.equal(apiErr.status, 409);
-        return true;
-      }
+      async () => api.issueDocument(draft.id, '2026-11-09'),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'ALREADY_ISSUED'
     );
 
     await assert.rejects(

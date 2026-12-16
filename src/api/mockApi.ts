@@ -705,7 +705,19 @@ export class MockApi implements ApiClient {
     }
     const doc = this.documents[idx];
     if (doc.number !== null) {
-      throw new ApiError(409, 'ALREADY_ISSUED', `Document ${id} has already been issued with number ${doc.number}`);
+      if (doc.status === 'cancelled' || doc.status === 'converted' || doc.status === 'declined') {
+        throw new ApiError(409, 'ALREADY_ISSUED', `Document ${id} was already issued and is now ${doc.status}`);
+      }
+      if (issueDate) {
+        const parsedIssueDate = parseISODate(issueDate);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(issueDate) || Number.isNaN(parsedIssueDate.getTime()) || parsedIssueDate.toISOString().slice(0, 10) !== issueDate) {
+          throw new ApiError(400, 'VALIDATION_FAILED', 'issueDate must be YYYY-MM-DD');
+        }
+        if (doc.issueDate !== issueDate) {
+          throw new ApiError(409, 'ALREADY_ISSUED', `Document ${id} has already been issued with number ${doc.number}`);
+        }
+      }
+      return JSON.parse(JSON.stringify(doc));
     }
     const replacementSourceIdx = doc.revisionOfQuotationId
       ? this.documents.findIndex((item) => item.id === doc.revisionOfQuotationId)

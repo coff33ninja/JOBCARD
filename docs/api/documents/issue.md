@@ -1,6 +1,6 @@
 # POST /documents/{id}/issue
 
-Issue a draft document, assigning permanent number and dates.
+Issue a draft document, assigning permanent number and dates. A retry after an uncertain response returns the already-issued document without allocating another number.
 
 ## ApiClient method
 `issueDocument`
@@ -18,13 +18,13 @@ Optional body:
 ## Response
 - Status: `200 OK`
 - Type: `Doc`
-- Returns issued document with assigned sequential `number`, calculated dates, and status set to `sent` (or `open` for job card).
+- Returns the issued document with its assigned sequential `number`, calculated dates, and status set to `sent` (or `open` for job card). An identical retry returns the same document and number.
 
 ## Errors
 | Status | Code | Condition |
 |---|---|---|
 | 404 | `NOT_FOUND` | Document ID not found |
-| 409 | `ALREADY_ISSUED` | Document has already been issued |
+| 409 | `ALREADY_ISSUED` | Document was already issued with a different explicit issue date, or its later state is cancelled, converted, or declined |
 | 400 | `VALIDATION_FAILED` | Invoice or quotation has no line items, or `issueDate` is not `YYYY-MM-DD` |
 | 409 | `INVALID_STATE` | Document is cancelled |
 
@@ -34,7 +34,7 @@ Optional body:
 - Computes `dueDate` (invoice) or `validUntil` (quotation) using settings terms.
 - Fills a blank technician name from the Settings `person` value and a blank technician date from the issue date; manually entered values are preserved.
 - Status transitions from `draft` to `sent` (or `open` for jobcard).
-- Number and issue date become permanently immutable.
+- Number and issue date become permanently immutable. Repeating the request with the same explicit issue date, or omitting the date, returns the persisted document. A different explicit date is rejected; no second number is allocated.
 
 ## Example
 Request: `POST /api/v1/documents/doc-draft-1/issue`
