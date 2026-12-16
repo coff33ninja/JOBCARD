@@ -1,19 +1,20 @@
-/**
+﻿/**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import { Navbar, ActiveTab } from './components/Navbar.tsx';
-import { DashboardView } from './views/DashboardView.tsx';
-import { RegisterView } from './views/RegisterView.tsx';
-import { DocumentEditorView } from './views/DocumentEditorView.tsx';
-import { DocumentDetailView } from './views/DocumentDetailView.tsx';
-import { ClientsView } from './views/ClientsView.tsx';
-import { InventoryView } from './views/InventoryView.tsx';
-import { SettingsView } from './views/SettingsView.tsx';
-import { ApprovalQueueView } from './views/ApprovalQueueView.tsx';
 import { DocType } from './api/types.ts';
+
+const DashboardView = lazy(() => import('./views/DashboardView.tsx').then((m) => ({ default: m.DashboardView })));
+const RegisterView = lazy(() => import('./views/RegisterView.tsx').then((m) => ({ default: m.RegisterView })));
+const DocumentEditorView = lazy(() => import('./views/DocumentEditorView.tsx').then((m) => ({ default: m.DocumentEditorView })));
+const DocumentDetailView = lazy(() => import('./views/DocumentDetailView.tsx').then((m) => ({ default: m.DocumentDetailView })));
+const ClientsView = lazy(() => import('./views/ClientsView.tsx').then((m) => ({ default: m.ClientsView })));
+const InventoryView = lazy(() => import('./views/InventoryView.tsx').then((m) => ({ default: m.InventoryView })));
+const SettingsView = lazy(() => import('./views/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
+const ApprovalQueueView = lazy(() => import('./views/ApprovalQueueView.tsx').then((m) => ({ default: m.ApprovalQueueView })));
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -60,63 +61,65 @@ export default function App() {
       />
 
       <main className="flex-1 pb-16">
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            onNavigateToRegister={handleDashboardNavigateToRegister}
-            onNavigateToNewDoc={handleNewDoc}
-          />
-        )}
+        <Suspense fallback={<div className="mx-auto max-w-7xl p-8 text-sm text-slate-500" role="status">Loading view...</div>}>
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              onNavigateToRegister={handleDashboardNavigateToRegister}
+              onNavigateToNewDoc={handleNewDoc}
+            />
+          )}
 
-        {activeTab === 'register' && (
-          <RegisterView
-            initialStatusFilter={registerStatusFilter}
-            onOpenDocument={handleOpenDoc}
-            onNewDocument={handleNewDoc}
-          />
-        )}
+          {activeTab === 'register' && (
+            <RegisterView
+              initialStatusFilter={registerStatusFilter}
+              onOpenDocument={handleOpenDoc}
+              onNewDocument={handleNewDoc}
+            />
+          )}
 
-        {activeTab === 'clients' && (
-          <ClientsView
-            onOpenDocument={handleOpenDoc}
-            onNewDocumentForClient={(clientId) => {
-              setCurrentDocId(null);
-              setEditorInitialClientId(clientId);
-              setEditorInitialType('invoice');
-              setActiveTab('editor');
-            }}
-          />
-        )}
+          {activeTab === 'clients' && (
+            <ClientsView
+              onOpenDocument={handleOpenDoc}
+              onNewDocumentForClient={(clientId) => {
+                setCurrentDocId(null);
+                setEditorInitialClientId(clientId);
+                setEditorInitialType('invoice');
+                setActiveTab('editor');
+              }}
+            />
+          )}
 
-        {activeTab === 'inventory' && <InventoryView />}
+          {activeTab === 'inventory' && <InventoryView />}
 
-        {activeTab === 'approvals' && <ApprovalQueueView />}
+          {activeTab === 'approvals' && <ApprovalQueueView />}
 
-        {activeTab === 'settings' && <SettingsView />}
+          {activeTab === 'settings' && <SettingsView />}
 
-        {activeTab === 'editor' && (
-          <DocumentEditorView
-            docId={currentDocId}
-            initialType={editorInitialType}
-            initialClientId={editorInitialClientId}
-            onBack={() => setActiveTab('register')}
-            onSaved={(savedId) => {
-              setCurrentDocId(savedId);
-              setActiveTab('detail');
-            }}
-          />
-        )}
+          {activeTab === 'editor' && (
+            <DocumentEditorView
+              docId={currentDocId}
+              initialType={editorInitialType}
+              initialClientId={editorInitialClientId}
+              onBack={() => setActiveTab('register')}
+              onSaved={(savedId) => {
+                setCurrentDocId(savedId);
+                setActiveTab('detail');
+              }}
+            />
+          )}
 
-        {activeTab === 'detail' && currentDocId && (
-          <DocumentDetailView
-            docId={currentDocId}
-            onBack={() => setActiveTab('register')}
-            onEdit={handleEditDoc}
-            onNavigateToInvoice={(invId) => {
-              setCurrentDocId(invId);
-              setActiveTab('detail');
-            }}
-          />
-        )}
+          {activeTab === 'detail' && currentDocId && (
+            <DocumentDetailView
+              docId={currentDocId}
+              onBack={() => setActiveTab('register')}
+              onEdit={handleEditDoc}
+              onNavigateToInvoice={(invId) => {
+                setCurrentDocId(invId);
+                setActiveTab('detail');
+              }}
+            />
+          )}
+        </Suspense>
       </main>
     </div>
   );
