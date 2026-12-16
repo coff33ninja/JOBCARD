@@ -64,6 +64,7 @@ func (s *Service) Seed(path string) (bool, error) {
 		v := domain.ResolveRelative(*p, today)
 		return &v
 	}
+	linkedDocs := make([]domain.Doc, 0, len(sf.Documents))
 	for _, d := range sf.Documents {
 		d.IssueDate, d.DueDate, d.ValidUntil, d.FollowUpDate = res(d.IssueDate), res(d.DueDate), res(d.ValidUntil), res(d.FollowUpDate)
 		if d.CreatedAt == "" {
@@ -82,9 +83,13 @@ func (s *Service) Seed(path string) (bool, error) {
 		}
 		t := domain.CalcTotals(d.Lines, settings.TaxRate, nil)
 		d.SubtotalCents, d.TaxCents, d.TotalCents = t.Subtotal, t.Tax, t.Total
+		linkedDoc := d
+		d.JobCardID, d.QuotationID, d.RevisionOfQuotationID = nil, nil, nil
 		if err := insertDoc(tx, &d); err != nil {
 			return false, fmt.Errorf("seed document %s: %w", d.ID, err)
 		}
+		d.JobCardID, d.QuotationID, d.RevisionOfQuotationID = linkedDoc.JobCardID, linkedDoc.QuotationID, linkedDoc.RevisionOfQuotationID
+		linkedDocs = append(linkedDocs, d)
 		for i, p := range d.Payments {
 			pid := p.ID
 			if pid == "" {
@@ -94,6 +99,17 @@ func (s *Service) Seed(path string) (bool, error) {
 				pid, d.ID, domain.ResolveRelative(p.Date, today), p.AmountCents, p.Method, p.Reference); err != nil {
 				return false, err
 			}
+		}
+	}
+	// All seed documents now exist, so validate and apply their cross-document
+	// relationships in a second pass. This keeps insertion order irrelevant.
+	for i := range linkedDocs {
+		d := &linkedDocs[i]
+		if d.JobCardID == nil && d.QuotationID == nil && d.RevisionOfQuotationID == nil {
+			continue
+		}
+		if err := updateDoc(tx, d); err != nil {
+			return false, fmt.Errorf("seed document relationships %s: %w", d.ID, err)
 		}
 	}
 	return true, tx.Commit()

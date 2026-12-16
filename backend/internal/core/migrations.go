@@ -44,6 +44,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "stock_integrity_triggers",
 		Apply:   migrateStockIntegrityTriggers,
 	},
+	{
+		Version: 7,
+		Name:    "document_relationship_integrity_triggers",
+		Apply:   migrateDocumentRelationshipIntegrityTriggers,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -423,6 +428,95 @@ END;
 `)
 	if err != nil {
 		return fmt.Errorf("create stock integrity triggers: %w", err)
+	}
+	return nil
+}
+
+func migrateDocumentRelationshipIntegrityTriggers(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS documents_validate_relationships_insert
+BEFORE INSERT ON documents
+WHEN (NEW.job_card_id IS NOT NULL AND (
+   NEW.type='jobcard' OR NOT EXISTS (
+     SELECT 1 FROM documents linked
+     WHERE linked.id=NEW.job_card_id AND linked.id<>NEW.id
+       AND linked.type='jobcard' AND linked.client_id=NEW.client_id
+   )
+))
+OR (NEW.quotation_id IS NOT NULL AND (
+   NEW.type<>'invoice' OR NOT EXISTS (
+     SELECT 1 FROM documents linked
+     WHERE linked.id=NEW.quotation_id AND linked.id<>NEW.id
+       AND linked.type='quotation' AND linked.client_id=NEW.client_id
+   )
+))
+OR (NEW.revision_of_quotation_id IS NOT NULL AND (
+   NEW.type<>'quotation' OR NOT EXISTS (
+     SELECT 1 FROM documents linked
+     WHERE linked.id=NEW.revision_of_quotation_id AND linked.id<>NEW.id
+       AND linked.type='quotation' AND linked.client_id=NEW.client_id
+   )
+))
+BEGIN
+ SELECT RAISE(ABORT, 'document relationship must reference the correct document type and same client');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_validate_relationships_update
+BEFORE UPDATE OF type,client_id,job_card_id,quotation_id,revision_of_quotation_id ON documents
+WHEN (NEW.job_card_id IS NOT NULL AND (
+   NEW.type='jobcard' OR NOT EXISTS (
+     SELECT 1 FROM documents linked
+     WHERE linked.id=NEW.job_card_id AND linked.id<>NEW.id
+       AND linked.type='jobcard' AND linked.client_id=NEW.client_id
+   )
+))
+OR (NEW.quotation_id IS NOT NULL AND (
+   NEW.type<>'invoice' OR NOT EXISTS (
+     SELECT 1 FROM documents linked
+     WHERE linked.id=NEW.quotation_id AND linked.id<>NEW.id
+       AND linked.type='quotation' AND linked.client_id=NEW.client_id
+   )
+))
+OR (NEW.revision_of_quotation_id IS NOT NULL AND (
+   NEW.type<>'quotation' OR NOT EXISTS (
+     SELECT 1 FROM documents linked
+     WHERE linked.id=NEW.revision_of_quotation_id AND linked.id<>NEW.id
+       AND linked.type='quotation' AND linked.client_id=NEW.client_id
+   )
+))
+BEGIN
+ SELECT RAISE(ABORT, 'document relationship must reference the correct document type and same client');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_protect_relationships_update
+BEFORE UPDATE OF type,client_id ON documents
+WHEN EXISTS (
+ SELECT 1 FROM documents linked
+ WHERE linked.job_card_id=OLD.id AND (NEW.type<>'jobcard' OR NEW.client_id<>linked.client_id)
+)
+OR EXISTS (
+ SELECT 1 FROM documents linked
+ WHERE linked.quotation_id=OLD.id AND (NEW.type<>'quotation' OR NEW.client_id<>linked.client_id)
+)
+OR EXISTS (
+ SELECT 1 FROM documents linked
+ WHERE linked.revision_of_quotation_id=OLD.id AND (NEW.type<>'quotation' OR NEW.client_id<>linked.client_id)
+)
+BEGIN
+ SELECT RAISE(ABORT, 'document is referenced by another document and cannot change type or client');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_protect_relationships_delete
+BEFORE DELETE ON documents
+WHEN EXISTS (SELECT 1 FROM documents WHERE job_card_id=OLD.id)
+ OR EXISTS (SELECT 1 FROM documents WHERE quotation_id=OLD.id)
+ OR EXISTS (SELECT 1 FROM documents WHERE revision_of_quotation_id=OLD.id)
+BEGIN
+ SELECT RAISE(ABORT, 'document is referenced by another document and cannot be deleted');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create document relationship integrity triggers: %w", err)
 	}
 	return nil
 }

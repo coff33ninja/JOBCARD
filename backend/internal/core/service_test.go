@@ -706,6 +706,13 @@ func TestSeedOnlyIntoEmptyDatabase(t *testing.T) {
 	if err != nil || again {
 		t.Fatalf("second seed must be skipped: %v %v", again, err)
 	}
+	integrity, err := s.InspectIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(integrity.Findings) != 0 {
+		t.Fatalf("seeded business data contains integrity findings: %+v", integrity.Findings)
+	}
 	d, err := s.Dashboard(2026)
 	if err != nil || len(d.Monthly) != 12 || d.Totals.InvoicedCents <= 0 {
 		t.Fatalf("dashboard %+v %v", d.Totals, err)
@@ -799,7 +806,11 @@ func TestReplacementQuotationCannotCrossClientBoundary(t *testing.T) {
 	_, err = s.UpdateIssuedQuotation(issued.ID, DraftInput{ClientID: str(clientB.ID)}, true)
 	wantStatus(t, err, 400, "VALIDATION_FAILED")
 	jobB := draft(t, s, "jobcard", clientB.ID, 10000)
-	// Defensive checks also reject legacy/corrupted cross-client links before conversion or replacement.
+	// Deliberately bypass the new database guard to simulate legacy corruption
+	// and verify the service checks still reject conversion/replacement/issue.
+	if _, err := s.DB.Exec("DROP TRIGGER documents_validate_relationships_update"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.DB.Exec(`UPDATE documents SET job_card_id=? WHERE id=?`, jobB.ID, issued.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -909,6 +920,11 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 	quote := draft(t, s, "quotation", clientB.ID, 2000)
 	invoice := draft(t, s, "invoice", clientA.ID, 3000)
 
+	// Bypass the new document-link guard to simulate corruption from an older
+	// application; the integrity scanner must still report the invalid links.
+	if _, err := s.DB.Exec("DROP TRIGGER documents_validate_relationships_update"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.DB.Exec("UPDATE documents SET job_card_id=?,quotation_id=?,revision_of_quotation_id=? WHERE id=?",
 		quote.ID, quote.ID, quote.ID, invoice.ID); err != nil {
 		t.Fatal(err)
@@ -1374,5 +1390,61 @@ func TestAddPaymentIdempotencySurvivesServiceRestart(t *testing.T) {
 	}
 	if len(replayed.Payments) != 1 || replayed.Payments[0].Reference != input.Reference {
 		t.Fatalf("idempotency key did not survive restart: %+v", replayed.Payments)
+	}
+}
+
+func TestDocumentRelationshipTriggersRejectInvalidLinksAndProtectReferences(t *testing.T) {
+	s := newTestService(t)
+	clientA := mustClient(t, s)
+	clientB := mustClient(t, s)
+	jobA := draft(t, s, "jobcard", clientA.ID, 1000)
+	quoteA := draft(t, s, "quotation", clientA.ID, 1000)
+	quoteBPrevious := draft(t, s, "quotation", clientB.ID, 1000)
+	quoteB := draft(t, s, "quotation", clientB.ID, 1000)
+	invoiceA := draft(t, s, "invoice", clientA.ID, 1000)
+
+	if _, err := s.DB.Exec("UPDATE documents SET job_card_id=?,quotation_id=? WHERE id=?", jobA.ID, quoteA.ID, invoiceA.ID); err != nil {
+		t.Fatalf("valid invoice links were rejected: %v", err)
+	}
+	if _, err := s.DB.Exec("UPDATE documents SET revision_of_quotation_id=? WHERE id=?", quoteBPrevious.ID, quoteB.ID); err != nil {
+		t.Fatalf("valid same-client quotation revision was rejected: %v", err)
+	}
+
+	assertRejected := func(name, query string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.Exec(query, args...); err == nil {
+			t.Errorf("%s: database accepted invalid relationship change", name)
+		}
+	}
+	assertRejected("job card link points to quotation", "UPDATE documents SET job_card_id=? WHERE id=?", quoteA.ID, invoiceA.ID)
+	assertRejected("invoice quotation belongs to another client", "UPDATE documents SET quotation_id=? WHERE id=?", quoteB.ID, invoiceA.ID)
+	assertRejected("quotation revision points to jobcard", "UPDATE documents SET revision_of_quotation_id=? WHERE id=?", jobA.ID, quoteA.ID)
+	assertRejected("quotation revision belongs to another client", "UPDATE documents SET revision_of_quotation_id=? WHERE id=?", quoteB.ID, quoteA.ID)
+	assertRejected("quotation cannot revise itself", "UPDATE documents SET revision_of_quotation_id=? WHERE id=?", quoteA.ID, quoteA.ID)
+	assertRejected("linked job card client reassignment", "UPDATE documents SET client_id=? WHERE id=?", clientB.ID, jobA.ID)
+	assertRejected("linked quotation type change", "UPDATE documents SET type='invoice' WHERE id=?", quoteA.ID)
+	assertRejected("delete linked job card", "DELETE FROM documents WHERE id=?", jobA.ID)
+	assertRejected("delete linked quotation", "DELETE FROM documents WHERE id=?", quoteA.ID)
+
+	_, err := s.DB.Exec(`INSERT INTO documents(id,type,client_id,job_card_id,reference,status,created_at,updated_at)
+		VALUES('invalid-linked-document','invoice',?,?, '','draft','2026-11-08T00:00:00Z','2026-11-08T00:00:00Z')`,
+		clientA.ID, quoteA.ID)
+	if err == nil {
+		t.Fatal("inserted invoice with a quotation as its job card")
+	}
+
+	invoice, err := s.GetDocument(invoiceA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if invoice.JobCardID == nil || *invoice.JobCardID != jobA.ID || invoice.QuotationID == nil || *invoice.QuotationID != quoteA.ID {
+		t.Fatalf("rejected relationship changes altered valid invoice links: %+v", invoice)
+	}
+	quote, err := s.GetDocument(quoteB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quote.RevisionOfQuotationID == nil || *quote.RevisionOfQuotationID != quoteBPrevious.ID {
+		t.Fatalf("rejected relationship changes altered valid revision link: %+v", quote)
 	}
 }
