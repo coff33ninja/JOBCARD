@@ -183,6 +183,7 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	c, err := s.Svc.CreateClient(in)
 	if err != nil {
 		writeErr(w, err)

@@ -31,6 +31,7 @@ import { deriveInvoiceStatus, deriveQuotationStatus, convertQuotationToInvoice }
 export class MockApi implements ApiClient {
   private clients: Client[] = [];
   private readonly archivedClientIds = new Set<string>();
+  private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
   private stockItems: StockItem[] = [];
   private readonly stockInvoiceIds = new Map<string, string>();
@@ -325,6 +326,26 @@ export class MockApi implements ApiClient {
   }
 
   async createClient(input: CreateClientInput): Promise<Client> {
+    const rawIdempotencyKey = input.idempotencyKey || '';
+    const idempotencyKey = rawIdempotencyKey.trim();
+    if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid client creation idempotency key');
+    }
+    const { idempotencyKey: _ignoredKey, ...clientRequest } = input;
+    const fingerprint = JSON.stringify(clientRequest);
+    if (idempotencyKey) {
+      const previous = this.clientCreationIdempotency.get(idempotencyKey);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) {
+          throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different client request');
+        }
+        const existing = this.clients.find((client) => client.id === previous.clientId);
+        if (!existing) {
+          throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The client created by this Idempotency-Key no longer exists; use a new key for a new client');
+        }
+        return { ...existing };
+      }
+    }
     if (!input.name || !input.name.trim()) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Client name is required', { name: 'Name is required' });
     }
@@ -338,6 +359,9 @@ export class MockApi implements ApiClient {
       notes: input.notes?.trim() || '',
     };
     this.clients.push(newClient);
+    if (idempotencyKey) {
+      this.clientCreationIdempotency.set(idempotencyKey, { fingerprint, clientId: newClient.id });
+    }
     return { ...newClient };
   }
 
@@ -349,9 +373,10 @@ export class MockApi implements ApiClient {
     if (input.name !== undefined && !input.name.trim()) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Client name cannot be empty', { name: 'Name is required' });
     }
+    const { idempotencyKey: _ignoredKey, ...changes } = input;
     this.clients[idx] = {
       ...this.clients[idx],
-      ...input,
+      ...changes,
       name: input.name !== undefined ? input.name.trim() : this.clients[idx].name,
     };
     return { ...this.clients[idx] };

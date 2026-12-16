@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   Plus,
@@ -28,6 +28,13 @@ import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { ClientModal } from '../components/ClientModal.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { getApiClient } from '../api/factory.ts';
+
+const createDocumentIdempotencyKey = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `document-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
 
 export interface DocumentEditorViewProps {
   docId?: string | null;
@@ -79,6 +86,15 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const [isConfirmConvertOpen, setIsConfirmConvertOpen] = useState(false);
   const [isConfirmRevisionOpen, setIsConfirmRevisionOpen] = useState(false);
   const [pendingRevisionInput, setPendingRevisionInput] = useState<Partial<CreateDraftInput> | null>(null);
+  const draftCreationAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const withDraftCreationIdempotency = (input: CreateDraftInput): CreateDraftInput => {
+    const fingerprint = JSON.stringify(input);
+    if (!draftCreationAttemptRef.current || draftCreationAttemptRef.current.fingerprint !== fingerprint) {
+      draftCreationAttemptRef.current = { fingerprint, key: createDocumentIdempotencyKey() };
+    }
+    return { ...input, idempotencyKey: draftCreationAttemptRef.current.key };
+  };
 
   const api = getApiClient();
   const hasIssuedNumber = existingDoc?.number !== null && existingDoc?.number !== undefined;
@@ -312,7 +328,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         }
         savedDoc = await api.updateDraft(existingDoc.id, input);
       } else {
-        savedDoc = await api.createDraft(input);
+        savedDoc = await api.createDraft(withDraftCreationIdempotency(input));
       }
 
       onSaved(savedDoc.id);
@@ -350,40 +366,41 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       const depositCents = depositRands ? parseRandsToCents(depositRands) : null;
       const cleanLines = lines.filter((l) => l.description.trim() || l.unitPriceCents > 0);
       const cleanWorkItems = workItems.filter((w) => w.title.trim() || w.detail.trim());
+      const cleanIntakeItems = intakeItems
+        .filter((item) => item.label.trim() || item.value.trim())
+        .map((item) => ({ label: item.label.trim(), value: item.value.trim() }));
+      const cleanDiagnosticSections = diagnosticSections
+        .filter((section) => section.title.trim() || section.status.trim() || section.details.trim())
+        .map((section) => ({
+          title: section.title.trim(),
+          status: section.status.trim(),
+          details: section.details.trim(),
+        }));
+      const draftInput: CreateDraftInput = {
+        type,
+        clientId,
+        reference: reference.trim(),
+        scope: scope.trim(),
+        jobCardId,
+        quotationId,
+        workItems: cleanWorkItems,
+        intakeItems: cleanIntakeItems,
+        diagnosticSections: cleanDiagnosticSections,
+        authorization,
+        lines: cleanLines,
+        depositCents,
+        terms: terms.trim(),
+        exclusions: exclusions.trim(),
+        turnaround: turnaround.trim(),
+        notes: notes.trim(),
+      };
 
       let currentId = existingDoc?.id;
       if (!currentId) {
-        const created = await api.createDraft({
-          type,
-          clientId,
-          reference: reference.trim(),
-          scope: scope.trim(),
-          jobCardId,
-          quotationId,
-          workItems: cleanWorkItems,
-          lines: cleanLines,
-          depositCents,
-          terms: terms.trim(),
-          exclusions: exclusions.trim(),
-          turnaround: turnaround.trim(),
-          notes: notes.trim(),
-        });
+        const created = await api.createDraft(withDraftCreationIdempotency(draftInput));
         currentId = created.id;
       } else {
-        await api.updateDraft(currentId, {
-          clientId,
-          reference: reference.trim(),
-          scope: scope.trim(),
-          jobCardId,
-          quotationId,
-          workItems: cleanWorkItems,
-          lines: cleanLines,
-          depositCents,
-          terms: terms.trim(),
-          exclusions: exclusions.trim(),
-          turnaround: turnaround.trim(),
-          notes: notes.trim(),
-        });
+        await api.updateDraft(currentId, draftInput);
       }
 
       const issued = await api.issueDocument(currentId);

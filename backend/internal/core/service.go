@@ -424,12 +424,13 @@ func (s *Service) UpdateSettings(in domain.Settings) (domain.Settings, error) {
 // ---------- clients ----------
 
 type ClientInput struct {
-	Name    Opt[string] `json:"name"`
-	Contact Opt[string] `json:"contact"`
-	Phone   Opt[string] `json:"phone"`
-	Email   Opt[string] `json:"email"`
-	Address Opt[string] `json:"address"`
-	Notes   Opt[string] `json:"notes"`
+	IdempotencyKey string      `json:"-"`
+	Name           Opt[string] `json:"name"`
+	Contact        Opt[string] `json:"contact"`
+	Phone          Opt[string] `json:"phone"`
+	Email          Opt[string] `json:"email"`
+	Address        Opt[string] `json:"address"`
+	Notes          Opt[string] `json:"notes"`
 }
 
 type ClientDuplicateMatch struct {
@@ -490,8 +491,80 @@ func getActiveClient(q queryer, id string) (domain.Client, error) {
 	return c, err
 }
 
+func clientRequestFingerprint(in ClientInput) (string, error) {
+	in.IdempotencyKey = ""
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return "", fmt.Errorf("encode client idempotency fingerprint: %w", err)
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func (s *Service) findIdempotentClient(tx *sql.Tx, key, fingerprint string) (domain.Client, bool, error) {
+	var storedFingerprint, clientID string
+	err := tx.QueryRow("SELECT request_fingerprint,client_id FROM client_creation_idempotency WHERE idempotency_key=?", key).
+		Scan(&storedFingerprint, &clientID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Client{}, false, nil
+	}
+	if err != nil {
+		return domain.Client{}, false, err
+	}
+	if storedFingerprint != fingerprint {
+		return domain.Client{}, false, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different client request")
+	}
+	client, err := getClient(tx, clientID)
+	if err != nil {
+		var appError *AppError
+		if errors.As(err, &appError) && appError.Status == http.StatusNotFound {
+			return domain.Client{}, false, appErr(http.StatusConflict, "IDEMPOTENCY_TARGET_DELETED", "The client created by this Idempotency-Key no longer exists; use a new key for a new client")
+		}
+		return domain.Client{}, false, err
+	}
+	return client, true, nil
+}
+
 func (s *Service) CreateClient(in ClientInput) (domain.Client, error) {
-	return createClient(s.DB, in)
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
+		return domain.Client{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	if key == "" {
+		return createClient(s.DB, in)
+	}
+	fingerprint, err := clientRequestFingerprint(in)
+	if err != nil {
+		return domain.Client{}, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return domain.Client{}, err
+	}
+	defer tx.Rollback()
+
+	if existing, found, err := s.findIdempotentClient(tx, key, fingerprint); err != nil {
+		return domain.Client{}, err
+	} else if found {
+		if err := tx.Commit(); err != nil {
+			return domain.Client{}, err
+		}
+		return existing, nil
+	}
+
+	client, err := createClient(tx, in)
+	if err != nil {
+		return domain.Client{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO client_creation_idempotency(idempotency_key,request_fingerprint,client_id,created_at) VALUES(?,?,?,?)",
+		key, fingerprint, client.ID, nowISO()); err != nil {
+		return domain.Client{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Client{}, err
+	}
+	return client, nil
 }
 
 func (s *Service) FindPotentialDuplicateClients(in ClientInput) ([]ClientDuplicateMatch, error) {

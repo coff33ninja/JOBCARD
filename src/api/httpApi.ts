@@ -305,16 +305,19 @@ export class HttpApi implements ApiClient {
   }
 
   async findPotentialDuplicateClients(input: CreateClientInput): Promise<ClientDuplicateMatch[]> {
+    const { idempotencyKey: _ignoredKey, ...client } = input;
     return this.request('/clients/check-duplicates', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify(client),
     }, z.array(ClientDuplicateMatchSchema));
   }
 
   async createClient(input: CreateClientInput): Promise<Client> {
+    const { idempotencyKey, ...client } = input;
     return this.request('/clients', {
       method: 'POST',
-      body: JSON.stringify(input),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+      body: JSON.stringify(client),
     }, ClientSchema);
   }
 
@@ -327,9 +330,10 @@ export class HttpApi implements ApiClient {
   }
 
   async updateClient(id: string, input: Partial<CreateClientInput>): Promise<Client> {
+    const { idempotencyKey: _ignoredKey, ...changes } = input;
     return this.request(`/clients/${id}`, {
       method: 'PUT',
-      body: JSON.stringify(input),
+      body: JSON.stringify(changes),
     }, ClientSchema);
   }
 

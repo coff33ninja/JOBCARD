@@ -32,6 +32,8 @@ export interface DocumentFilters {
 }
 
 export interface CreateClientInput {
+  /** Reuse this key when retrying the same client creation after an uncertain network result. */
+  idempotencyKey?: string;
   name: string;
   contact?: string;
   phone?: string;

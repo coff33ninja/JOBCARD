@@ -3,6 +3,8 @@ import { X, UserPlus, AlertCircle } from 'lucide-react';
 import { Client, ClientDuplicateMatch } from '../api/types.ts';
 import { CreateClientInput } from '../api/client.ts';
 
+type ClientFormField = Exclude<keyof CreateClientInput, 'idempotencyKey'>;
+
 export interface ClientModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -11,6 +13,13 @@ export interface ClientModalProps {
   onSubmit: (clientData: CreateClientInput) => Promise<void>;
 }
 
+const createClientIdempotencyKey = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `client-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
+
 export const ClientModal: React.FC<ClientModalProps> = ({
   isOpen,
   onClose,
@@ -18,16 +27,18 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   findDuplicates,
   onSubmit,
 }) => {
-  const [form, setForm] = useState<Partial<CreateClientInput>>({});
+  const [form, setForm] = useState<Partial<Omit<CreateClientInput, 'idempotencyKey'>>>({});
   const [error, setError] = useState<string | null>(null);
   const [duplicateMatches, setDuplicateMatches] = useState<ClientDuplicateMatch[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [creationIdempotencyKey, setCreationIdempotencyKey] = useState(createClientIdempotencyKey);
 
-  const fieldValue = (field: keyof CreateClientInput): string =>
+  const fieldValue = (field: ClientFormField): string =>
     form[field] ?? client?.[field] ?? '';
 
-  const updateField = (field: keyof CreateClientInput, value: string) => {
+  const updateField = (field: ClientFormField, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
+    if (!client) setCreationIdempotencyKey(createClientIdempotencyKey());
     setDuplicateMatches([]);
     if (field === 'name' && value.trim()) setError(null);
   };
@@ -60,7 +71,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           return;
         }
       }
-      await onSubmit(input);
+      await onSubmit(client ? input : { ...input, idempotencyKey: creationIdempotencyKey });
+      if (!client) setCreationIdempotencyKey(createClientIdempotencyKey());
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save client');

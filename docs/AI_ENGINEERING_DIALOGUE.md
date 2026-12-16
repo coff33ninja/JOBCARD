@@ -2158,3 +2158,32 @@ Issue retries are safe across same-request retries, restarts and concurrent call
 ## Remaining scope
 
 Draft creation is now retry-safe when the client supplies a stable key. Create-client and other remaining write endpoints still need operation-specific idempotency review.
+# CHATGPT IMPLEMENTATION TURN - 2026-12-16 - CLIENT CREATION RETRY SAFETY
+
+## Scope completed
+
+- Added append-only migration version 11, `client_creation_idempotency`, with a unique key ledger, request fingerprint, client ID and timestamp. The table intentionally has no foreign key so retry history is not coupled to client row lifecycle.
+- `CreateClient` now supports `Idempotency-Key` and stores the new client plus the idempotency record in one SQLite transaction. Matching retries return the original client; changed payloads return `409 IDEMPOTENCY_KEY_REUSED`.
+- Added validation for the same 8-128 character ASCII key alphabet used by the other creation/payment operations.
+- Added HTTP API header handling, TypeScript HttpApi header forwarding, and MockApi parity. Duplicate-check and update calls explicitly omit the creation-only key from their bodies.
+- ClientModal now retains one creation key across uncertain retries and rotates it when form fields change or a create succeeds.
+- DocumentEditorView now retains a draft-creation key for the same serialized form payload across save/issue retries. The save-draft and issue flows now construct the same complete draft payload, including intake items, diagnostics and authorization, preventing accidental fingerprint drift.
+- Added core service tests for identical retry, key reuse conflict, concurrent requests and restart. Added HTTP API test proving one client row is created. Added frontend contract coverage for MockApi.
+- Updated client creation API docs, migration guide, TODO and this engineering record.
+
+## Verification
+
+- Focused core client idempotency tests: PASS, 20 repeated runs for concurrency/restart.
+- Focused HTTP API client idempotency test: PASS, 10 repeated runs.
+- Migration registry/rollback/historical-upgrade tests: PASS with all 11 migrations.
+- Full `go test -count=1 ./...`: PASS across all backend packages.
+- `go vet ./...`: PASS.
+- Windows Go executable build: PASS; SHA-256 `AF8D86C0C952AB4032ED42EA834FA455CF34F53523D89803BD43B5D3D34F7926`.
+- `npm run typecheck`: PASS.
+- `npm test -- --run`: PASS, 69 tests, 69 passed, 0 failed.
+- `npm run build:all`: PASS; Vite desktop bundle and embedded Windows executable built successfully.
+- All tests used synthetic data and isolated databases. No configured/live database was opened or changed.
+
+## Remaining scope
+
+Client and document creation are now retry-safe when the caller supplies a stable key; the main UI generates and retains those keys automatically. Remaining write endpoints still need operation-specific review, and installed-app acceptance against a verified backup remains separate.

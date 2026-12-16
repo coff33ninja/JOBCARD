@@ -1973,3 +1973,109 @@ func TestCreateDraftDeletionTombstoneSurvivesServiceRestart(t *testing.T) {
 		t.Fatalf("delayed retry recreated deleted draft: count=%d", remaining)
 	}
 }
+
+func TestCreateClientIdempotencyReturnsExistingAndRejectsKeyReuse(t *testing.T) {
+	s := newTestService(t)
+	input := ClientInput{
+		Name: str("Client Idempotency Test"), Contact: str("Alex Example"),
+		Phone: str("0821234567"), Email: str("alex@example.test"),
+		IdempotencyKey: "client-create-key-001",
+	}
+	first, err := s.CreateClient(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.CreateClient(input)
+	if err != nil {
+		t.Fatalf("identical client retry failed: %v", err)
+	}
+	if retry.ID != first.ID {
+		t.Fatalf("identical client retry created another client: first=%s retry=%s", first.ID, retry.ID)
+	}
+	changed := input
+	changed.Email = str("different@example.test")
+	_, err = s.CreateClient(changed)
+	wantStatus(t, err, 409, "IDEMPOTENCY_KEY_REUSED")
+	invalidKey := input
+	invalidKey.IdempotencyKey = "bad key"
+	_, err = s.CreateClient(invalidKey)
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM clients WHERE name='Client Idempotency Test'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("client retry created %d client rows, want 1", count)
+	}
+}
+
+func TestConcurrentCreateClientRetriesSurviveServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := ClientInput{
+		Name: str("Concurrent Client Retry"), Phone: str("0827654321"),
+		IdempotencyKey: "client-concurrent-key-001",
+	}
+	start := make(chan struct{})
+	results := make(chan domain.Client, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			client, err := s.CreateClient(input)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- client
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent client retry failed: %v", err)
+	}
+	var createdID string
+	for client := range results {
+		if createdID == "" {
+			createdID = client.ID
+		} else if client.ID != createdID {
+			t.Fatalf("concurrent client retries returned different IDs: %s and %s", createdID, client.ID)
+		}
+	}
+	if createdID == "" {
+		t.Fatal("concurrent client creation returned no client")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	retry, err := reopened.CreateClient(input)
+	if err != nil {
+		t.Fatalf("client retry after restart failed: %v", err)
+	}
+	if retry.ID != createdID {
+		t.Fatalf("restart retry returned a different client: created=%s retry=%s", createdID, retry.ID)
+	}
+	var count int
+	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM clients WHERE name='Concurrent Client Retry'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("concurrent client creation count = %d, want 1", count)
+	}
+}
