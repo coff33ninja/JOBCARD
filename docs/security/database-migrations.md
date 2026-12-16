@@ -17,12 +17,13 @@ Synthetic tests cover:
 - Rolling back created application tables when the migration-ledger insert is forced to fail.
 - Rejecting a non-contiguous version ledger before creating application tables.
 - Reopening unversioned legacy databases with selected older document/client columns removed, preserving existing records while restoring the required columns.
+- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly version 1, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
 - Existing approval migration tests continue to cover older approval-table layouts.
 
-The full backend test suite, go vet, and Windows Go executable build passed after introducing the migration framework on 2026-12-16. Detailed command results are in docs/AI_ENGINEERING_DIALOGUE.md.
+The historical initial-release fixture is synthetic and based on the first Go service schema found in Git history. It is stronger than a hand-picked missing-column fixture, but does not cover every release or every possible user-modified database. The focused historical-upgrade test passed on 2026-12-16. The full backend test suite, go vet, and Windows Go executable build passed after introducing the migration framework on 2026-12-16. Detailed command results are in docs/AI_ENGINEERING_DIALOGUE.md.
 
 ## Upgrade precautions and limits
 
-The first versioned migration has been tested only against isolated synthetic databases and existing legacy-shape tests. It has not yet been run against the configured live JobCard database. Before first launching a build containing this migration framework against real records, create and verify a fresh backup using the supported backup path.
+The versioned migration and historical fixture have been tested only against isolated synthetic databases. The migration has not yet been run against the configured live JobCard database. Before first launching a build containing this migration framework against real records, create and verify a fresh backup using the supported backup path.
 
-This framework does not mean every historical database release has a dedicated fixture yet. The broader legacy-schema review remains open, as do database-level business constraints, future migration upgrade tests, installed-app upgrade/rollback acceptance, disk-full behavior, and hardware/power-loss testing.
+The broader legacy-schema review remains open, as do database-level business constraints, future migration upgrade tests, installed-app upgrade/rollback acceptance, disk-full behavior, and hardware/power-loss testing.

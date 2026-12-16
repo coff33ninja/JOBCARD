@@ -1920,3 +1920,16 @@ After the implementation checkpoint above, a fresh Windows executable was exerci
 - The process was restarted after moving only the isolated test's backup-status file aside. The startup scheduler created a fresh verified archive and retention left exactly one archive.
 - Both executable acceptance runs passed. The process was stopped; no configured/live JobCard database or customer data was touched.
 - A visual Settings browser walkthrough was not performed. No Ego Browser control tool is exposed in this session; this does not change the successful executable/API evidence or the remaining visual UI acceptance requirement.
+
+## 2026-12-16: Historical initial-release SQLite migration fixture
+
+ChatGPT added a synthetic migration integration test based on the original Go service schema in Git's first `backend/internal/core/service.go` revision (`fa678b2db28829d7fa5adf61ddcd4ab151e58b21`). The fixture contains a legacy client, partially-paid invoice, payment with reference, and pre-migration settings JSON. It exercises the actual current `NewService` migration path.
+
+The test verifies:
+- Existing client details, invoice number/status/total, payment amount/reference, and business settings survive migration.
+- New archive, follow-up, revision, report, authorization and backup settings fields receive safe defaults.
+- Current migration-created tables exist and version 1 is recorded under the expected migration name.
+- SQLite `integrity_check` returns `ok` and `foreign_key_check` returns no violations.
+- Closing and reopening the upgraded database preserves the invoice/payment and does not append or reapply a migration.
+
+Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesInitialGoReleaseDatabaseWithoutLosingBusinessData -v` — PASS on KUSANAGI. This is an isolated synthetic historical-schema fixture, not a migration against the configured live database. The broader all-release legacy-schema and installed-app upgrade/rollback review remains open.

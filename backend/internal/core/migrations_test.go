@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"jobcard/internal/domain"
 )
 
 func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
@@ -129,4 +131,167 @@ func openMigrationTestDB(t *testing.T) *sql.DB {
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+func TestNewServiceUpgradesInitialGoReleaseDatabaseWithoutLosingBusinessData(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	dbPath := filepath.Join(dataDir, "jobcard.sqlite")
+	dsn := "file:" + filepath.ToSlash(dbPath) + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
+	legacy, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.SetMaxOpenConns(1)
+	_, err = legacy.Exec(`
+CREATE TABLE clients(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL,
+  contact TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE TABLE documents(
+  id TEXT PRIMARY KEY, type TEXT NOT NULL, number TEXT UNIQUE,
+  client_id TEXT NOT NULL REFERENCES clients(id),
+  job_card_id TEXT, quotation_id TEXT,
+  issue_date TEXT, due_date TEXT, valid_until TEXT,
+  reference TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '',
+  work_items TEXT NOT NULL DEFAULT '[]', lines TEXT NOT NULL DEFAULT '[]',
+  tax_cents INTEGER NOT NULL DEFAULT 0, subtotal_cents INTEGER NOT NULL DEFAULT 0, total_cents INTEGER NOT NULL DEFAULT 0,
+  deposit_cents INTEGER, status TEXT NOT NULL,
+  terms TEXT NOT NULL DEFAULT '', exclusions TEXT NOT NULL DEFAULT '', turnaround TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX idx_documents_client ON documents(client_id);
+CREATE INDEX idx_documents_type ON documents(type);
+CREATE TABLE payments(
+  id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id),
+  date TEXT NOT NULL, amount_cents INTEGER NOT NULL, method TEXT NOT NULL, reference TEXT NOT NULL DEFAULT '');
+CREATE INDEX idx_payments_doc ON payments(document_id);
+CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL);
+INSERT INTO clients(id,name,contact,phone,email,address,notes,created_at)
+VALUES('legacy-client-001','Legacy Test Client','Sam Example','0820000000','legacy@example.test','1 Test Road','Keep this note','2026-11-08T09:00:00Z');
+INSERT INTO documents(id,type,number,client_id,issue_date,due_date,reference,work_items,lines,tax_cents,subtotal_cents,total_cents,status,terms,exclusions,turnaround,notes,created_at,updated_at)
+VALUES('legacy-invoice-001','invoice','INV-2026-001','legacy-client-001','2026-11-08','2026-11-15','LEGACY-REF-001','[]','[]',0,10000,10000,'partially_paid','','','','Legacy invoice note','2026-11-08T09:00:00Z','2026-11-08T09:00:00Z');
+INSERT INTO payments(id,document_id,date,amount_cents,method,reference)
+VALUES('legacy-payment-001','legacy-invoice-001','2026-11-09',2500,'EFT','LEGACY-PAY-001');
+INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays":14}');
+`)
+	if err != nil {
+		legacy.Close()
+		t.Fatalf("create historical initial-release schema: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-12-16" })
+	if err != nil {
+		t.Fatalf("upgrade initial Go release database: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	client, err := s.GetClient("legacy-client-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.Name != "Legacy Test Client" || client.Phone != "0820000000" || client.Notes != "Keep this note" {
+		t.Fatalf("legacy client data changed during upgrade: %+v", client)
+	}
+	var clientArchived sql.NullString
+	if err := s.DB.QueryRow("SELECT archived_at FROM clients WHERE id=?", client.ID).Scan(&clientArchived); err != nil {
+		t.Fatal(err)
+	}
+	if clientArchived.Valid {
+		t.Fatalf("new client archive field should default to null: %q", clientArchived.String)
+	}
+
+	doc, err := s.GetDocument("legacy-invoice-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Number == nil || *doc.Number != "INV-2026-001" || doc.Status != "partially_paid" || doc.TotalCents != 10000 || len(doc.Payments) != 1 {
+		t.Fatalf("legacy invoice/payment data changed during upgrade: %+v", doc)
+	}
+	if doc.Payments[0].Reference != "LEGACY-PAY-001" || doc.FollowUpDate != nil || doc.ArchivedAt != nil || doc.RevisionOfQuotationID != nil {
+		t.Fatalf("legacy invoice fields or newly added defaults are incorrect: %+v", doc)
+	}
+	if len(doc.IntakeItems) != 0 || len(doc.DiagnosticSections) != 0 || doc.Authorization != (domain.Authorization{}) {
+		t.Fatalf("new report fields did not receive safe defaults: %+v", doc)
+	}
+
+	settings, err := s.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.DefaultTermsDays != 7 || settings.QuoteValidityDays != 14 || settings.BackupIntervalDays != 1 || settings.BackupRetentionCount != 14 || settings.BackupEnabled {
+		t.Fatalf("legacy settings defaults not preserved/filled: %+v", settings)
+	}
+
+	for _, table := range []string{"schema_migrations", "document_revisions", "audit_log", "stock_intakes", "stock_items", "stock_allocations", "stock_invoice_links", "services", "service_categories", "service_price_history", "action_approvals", "action_approval_reconciliations"} {
+		var count int
+		if err := s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("upgraded initial release database is missing table %s", table)
+		}
+	}
+
+	var migrationName string
+	if err := s.DB.QueryRow("SELECT name FROM schema_migrations WHERE version=1").Scan(&migrationName); err != nil {
+		t.Fatal(err)
+	}
+	if migrationName != "baseline_schema_and_legacy_upgrades" {
+		t.Fatalf("unexpected baseline migration name %q", migrationName)
+	}
+	fkRows, err := s.DB.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fkRows.Next() {
+		var table string
+		var rowID, foreignKeyID sql.NullInt64
+		var parent sql.NullString
+		if err := fkRows.Scan(&table, &rowID, &parent, &foreignKeyID); err != nil {
+			fkRows.Close()
+			t.Fatal(err)
+		}
+		fkRows.Close()
+		t.Fatalf("upgraded legacy database has a foreign-key violation: table=%s rowid=%v parent=%v fk=%v", table, rowID, parent, foreignKeyID)
+	}
+	if err := fkRows.Err(); err != nil {
+		fkRows.Close()
+		t.Fatal(err)
+	}
+	if err := fkRows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var integrity string
+	if err := s.DB.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
+		t.Fatal(err)
+	}
+	if integrity != "ok" {
+		t.Fatalf("upgraded legacy database integrity_check = %q", integrity)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-12-16" })
+	if err != nil {
+		t.Fatalf("reopen already-upgraded legacy database: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	reopenedDoc, err := reopened.GetDocument("legacy-invoice-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopenedDoc.Number == nil || *reopenedDoc.Number != "INV-2026-001" || len(reopenedDoc.Payments) != 1 || reopenedDoc.Payments[0].Reference != "LEGACY-PAY-001" {
+		t.Fatalf("reopening upgraded legacy database changed business data: %+v", reopenedDoc)
+	}
+	var migrationCount int
+	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
+		t.Fatal(err)
+	}
+	if migrationCount != 1 {
+		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
+	}
 }
