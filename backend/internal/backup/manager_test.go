@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,9 @@ func TestManagerCreatesVerifiesRetainsAndPersistsStatus(t *testing.T) {
 	reloadedStatus := reloaded.Status()
 	if reloadedStatus.LastSuccessAt == nil || reloadedStatus.LastBackup == "" {
 		t.Fatalf("persisted backup status was not restored: %+v", reloadedStatus)
+	}
+	if reloadedStatus.LastBackup != status.LastBackup || reloadedStatus.RetainedCount != status.RetainedCount {
+		t.Fatalf("latest backup status was not atomically replaced on disk: persisted=%+v in_memory=%+v", reloadedStatus, status)
 	}
 }
 
@@ -215,5 +219,81 @@ func TestManagerStatusShowsFailureRetryTime(t *testing.T) {
 	want := lastFailure.Add(time.Hour)
 	if status.NextRunAt == nil || !status.NextRunAt.Equal(want) {
 		t.Fatalf("next run = %v, want failed-attempt retry time %v", status.NextRunAt, want)
+	}
+}
+
+func TestManagerReportsStatusPersistenceFailureAfterBackup(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dataDir, "jobcard.sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE records (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(root, "backups")
+	statusPath := filepath.Join(root, "backup-status.json")
+	provider := func() (Options, Schedule, error) {
+		return Options{DB: db, DatabasePath: dbPath, DataDir: dataDir},
+			Schedule{Enabled: true, Directory: backupDir, IntervalDays: 1, RetentionCount: 2}, nil
+	}
+	manager, err := NewManager(provider, statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a status path that becomes unwritable after startup. The backup
+	// itself must still complete, but the caller must not be told everything
+	// succeeded when its recovery metadata could not be persisted.
+	if err := os.Mkdir(statusPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := manager.RunNow(context.Background())
+	if err == nil {
+		t.Fatal("expected status persistence failure to be returned")
+	}
+	if !strings.Contains(err.Error(), "status could not be saved") {
+		t.Fatalf("unexpected persistence error: %v", err)
+	}
+	if len(manifest.Entries) == 0 {
+		t.Fatal("backup archive was not created before status persistence failed")
+	}
+	archive := filepath.Join(backupDir, manager.Status().LastBackup)
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatalf("successful backup archive missing: %v", err)
+	}
+	status := manager.Status()
+	if status.Running {
+		t.Fatalf("manager remained marked running after persistence failure: %+v", status)
+	}
+	if !strings.Contains(status.LastError, "status could not be saved") {
+		t.Fatalf("status does not expose persistence failure: %+v", status)
+	}
+}
+
+func TestManagerSurfacesCorruptPersistedStatusAndContinues(t *testing.T) {
+	root := t.TempDir()
+	statusPath := filepath.Join(root, "backup-status.json")
+	if err := os.WriteFile(statusPath, []byte("{not valid json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := func() (Options, Schedule, error) {
+		return Options{}, Schedule{Enabled: true, Directory: filepath.Join(root, "backups"), IntervalDays: 1, RetentionCount: 2}, nil
+	}
+	manager, err := NewManager(provider, statusPath)
+	if err != nil {
+		t.Fatalf("corrupt status should not prevent application startup: %v", err)
+	}
+	status := manager.Status()
+	if !strings.Contains(status.LastError, "could not be read") {
+		t.Fatalf("corrupt status was silently ignored: %+v", status)
+	}
+	if status.LastSuccessAt != nil {
+		t.Fatalf("corrupt status unexpectedly restored a success timestamp: %+v", status)
 	}
 }

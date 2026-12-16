@@ -1933,3 +1933,33 @@ The test verifies:
 - Closing and reopening the upgraded database preserves the invoice/payment and does not append or reapply a migration.
 
 Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesInitialGoReleaseDatabaseWithoutLosingBusinessData -v` — PASS on KUSANAGI. This is an isolated synthetic historical-schema fixture, not a migration against the configured live database. The broader all-release legacy-schema and installed-app upgrade/rollback review remains open.
+### Backup status persistence reliability checkpoint
+
+**Implementation**
+
+- Changed backup status persistence to return errors from JSON serialization, directory creation, temporary-file creation, permission changes, writes, flushes, close and final replacement instead of silently discarding them.
+- Manual backup now returns an explicit failure if the archive succeeded but its final status checkpoint could not be saved. The verified archive is retained.
+- Settings status exposes a safe in-memory persistence diagnostic, and the application log records only a stable event name and error type. Corrupt persisted JSON is reported safely and does not prevent application startup; the scheduler can perform a fresh backup rather than silently treating corrupted state as a successful run.
+- Removed redundant intermediate success writes; the final persisted status includes the post-retention archive count.
+- Documented restart implications: when a success checkpoint cannot be saved, the next process may safely repeat a due backup rather than trusting stale metadata.
+
+**Regression coverage**
+
+- Existing persistence test now compares the reloaded latest archive name and retained count against the manager's in-memory status after repeated runs.
+- Added a failure-injection test that makes the status path unavailable after manager initialization. It proves the archive can still be created, the RunNow caller reports the metadata failure, and status no longer silently claims persistence succeeded. Added corrupt-status JSON coverage; status writes are serialized to prevent stale concurrent snapshots from winning.
+
+**Validation on KUSANAGI, 2026-12-16**
+
+- Focused `go test -count=1 ./internal/backup`: PASS.
+- Focused backup API tests: PASS.
+- Full `go test -count=1 ./...`: PASS across cmd/jobcard, api, backup, core, domain, export and mcp packages.
+- `go vet ./...`: PASS.
+- Windows executable build: PASS. SHA-256 `DD5406F27A76034DE7BC603DC1B752F884ED9BCDB1F787E0EB98506C5D5179F9`.
+- The new code and docs are not yet committed or pushed. Existing untracked `backend/internal/core/sqlite_full_test.go` was preserved and not staged.
+
+### SQLite disk-full rollback evidence
+
+- Added `backend/internal/core/sqlite_full_test.go` with an isolated `PRAGMA max_page_count` failure injection. The test forces SQLite storage-full during the invoice update after the payment row has been inserted in the same transaction.
+- It verifies payment and trigger audit writes are both rolled back, invoice status/total remain unchanged, and a subsequent payment succeeds after the synthetic page limit and trigger are removed.
+- Focused stability repetition: `go test -count=10 ./internal/core -run '^TestSQLiteFullRollsBackPaymentAndInvoiceUpdateAndRecovers$'` - PASS (10 runs).
+- The test uses a synthetic temporary database and does not simulate actual filesystem exhaustion or hardware failure. Limits are recorded in `docs/security/sqlite-crash-recovery.md`.

@@ -38,6 +38,7 @@ type Manager struct {
 	provider   Provider
 	statusPath string
 	mu         sync.Mutex
+	persistMu  sync.Mutex
 	runMu      sync.Mutex
 	status     Status
 }
@@ -48,7 +49,10 @@ func NewManager(provider Provider, statusPath string) (*Manager, error) {
 	}
 	m := &Manager{provider: provider, statusPath: statusPath}
 	if data, err := os.ReadFile(statusPath); err == nil {
-		_ = json.Unmarshal(data, &m.status)
+		if err := json.Unmarshal(data, &m.status); err != nil {
+			log.Printf("event=backup_status_read_failed error_type=%T", err)
+			m.status.LastError = "Saved backup status could not be read. A fresh backup may be scheduled."
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read backup status: %w", err)
 	}
@@ -107,7 +111,7 @@ func (m *Manager) checkAndRun(ctx context.Context) {
 	}
 }
 
-func (m *Manager) RunNow(ctx context.Context) (Manifest, error) {
+func (m *Manager) RunNow(ctx context.Context) (manifest Manifest, runErr error) {
 	m.runMu.Lock()
 	defer m.runMu.Unlock()
 	options, schedule, err := m.provider()
@@ -140,7 +144,12 @@ func (m *Manager) RunNow(ctx context.Context) (Manifest, error) {
 		m.mu.Lock()
 		m.status.Running = false
 		m.mu.Unlock()
-		m.persist()
+		if persistErr := m.persist(); persistErr != nil {
+			m.recordPersistenceFailure(persistErr)
+			if runErr == nil {
+				runErr = fmt.Errorf("backup completed but status could not be saved: %w", persistErr)
+			}
+		}
 	}()
 
 	if err := os.MkdirAll(schedule.Directory, 0700); err != nil {
@@ -148,7 +157,7 @@ func (m *Manager) RunNow(ctx context.Context) (Manifest, error) {
 		return Manifest{}, err
 	}
 	options.OutputPath = filepath.Join(schedule.Directory, "jobcard-"+now.Format("20060102-150405.000000000")+".zip")
-	manifest, err := Create(ctx, options)
+	manifest, err = Create(ctx, options)
 	if err != nil {
 		m.setError("Backup creation failed. Check the application log and available disk space.")
 		return Manifest{}, err
@@ -168,7 +177,6 @@ func (m *Manager) RunNow(ctx context.Context) (Manifest, error) {
 	m.status.LastError = ""
 	m.status.RetainedCount = countArchives(schedule.Directory)
 	m.mu.Unlock()
-	m.persist()
 	if err := prune(schedule.Directory, schedule.RetentionCount, options.OutputPath); err != nil {
 		m.setError("Backup succeeded, but old backup retention could not be completed.")
 		return manifest, err
@@ -176,7 +184,6 @@ func (m *Manager) RunNow(ctx context.Context) (Manifest, error) {
 	m.mu.Lock()
 	m.status.RetainedCount = countArchives(schedule.Directory)
 	m.mu.Unlock()
-	m.persist()
 	return manifest, nil
 }
 
@@ -209,38 +216,56 @@ func (m *Manager) setError(message string) {
 	m.mu.Lock()
 	m.status.LastError = message
 	m.mu.Unlock()
-	m.persist()
+	if err := m.persist(); err != nil {
+		m.recordPersistenceFailure(err)
+	}
 }
 
-func (m *Manager) persist() {
+func (m *Manager) recordPersistenceFailure(err error) {
+	log.Printf("event=backup_status_persist_failed error_type=%T", err)
+	m.mu.Lock()
+	m.status.LastError = "Backup status could not be saved. Check the application log and backup status-folder permissions."
+	m.mu.Unlock()
+}
+
+func (m *Manager) persist() error {
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
 	m.mu.Lock()
 	data, err := json.MarshalIndent(m.status, "", "  ")
 	m.mu.Unlock()
 	if err != nil {
-		return
+		return fmt.Errorf("marshal backup status: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(m.statusPath), 0700); err != nil {
-		return
+	directory := filepath.Dir(m.statusPath)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fmt.Errorf("create backup status directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(m.statusPath), ".backup-status-*.tmp")
+	tmp, err := os.CreateTemp(directory, ".backup-status-*.tmp")
 	if err != nil {
-		return
+		return fmt.Errorf("create temporary backup status: %w", err)
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	_ = tmp.Chmod(0600)
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("secure temporary backup status: %w", err)
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return
+		return fmt.Errorf("write backup status: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return
+		return fmt.Errorf("sync backup status: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return
+		return fmt.Errorf("close backup status: %w", err)
 	}
-	_ = os.Rename(tmpPath, m.statusPath)
+	if err := os.Rename(tmpPath, m.statusPath); err != nil {
+		return fmt.Errorf("replace backup status: %w", err)
+	}
+	return nil
 }
 
 func prune(directory string, keep int, newest string) error {
