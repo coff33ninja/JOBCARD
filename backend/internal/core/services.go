@@ -47,8 +47,8 @@ CREATE TABLE IF NOT EXISTS service_price_history(
 CREATE INDEX IF NOT EXISTS idx_service_price_history_service ON service_price_history(service_id, changed_at);
 `
 
-func ensureServiceTables(db *sql.DB) error {
-	_, err := db.Exec(serviceSchema)
+func ensureServiceTables(q queryer) error {
+	_, err := q.Exec(serviceSchema)
 	return err
 }
 

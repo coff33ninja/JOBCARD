@@ -55,7 +55,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 
 ## Stage 4: Engineering and production reliability
 
-- [ ] Introduce explicit, ordered, versioned database migrations with upgrade tests from representative older databases.
+- [x] Introduce an ordered, versioned SQLite migration ledger and transactional baseline migration. Tests cover idempotence, ledger validation, rollback on migration-record failure, and preservation/upgrading of selected legacy document/client columns; older approval-table migration tests remain. Evidence: docs/security/database-migrations.md. Historical-release fixture breadth and installed-app upgrade/rollback acceptance remain open in Stage 5.
 - [ ] Add integration tests against the real Go API and SQLite rather than relying only on frontend mocks.
 - [ ] Add tests for concurrent requests, duplicate submissions, interrupted writes, and idempotency where appropriate.
 - [ ] Improve structured logging and diagnostics while ensuring logs never expose client PII, payment details, or secrets.

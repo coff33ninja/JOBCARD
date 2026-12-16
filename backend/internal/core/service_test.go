@@ -184,6 +184,9 @@ func TestDocumentReportColumnsMigrateLegacyDatabase(t *testing.T) {
 	}
 	c := mustClient(t, s)
 	doc := draft(t, s, "invoice", c.ID, 1000)
+	if _, err := s.DB.Exec(`DROP TABLE schema_migrations`); err != nil {
+		t.Fatalf("prepare unversioned legacy schema: %v", err)
+	}
 	for _, column := range []string{"intake_items", "diagnostic_sections", "authorization"} {
 		if _, err := s.DB.Exec(`ALTER TABLE documents DROP COLUMN ` + column); err != nil {
 			t.Fatalf("prepare legacy schema without %s: %v", column, err)
@@ -513,6 +516,9 @@ func TestArchivedAtColumnMigratesLegacyDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := mustClient(t, s)
+	if _, err := s.DB.Exec(`DROP TABLE schema_migrations`); err != nil {
+		t.Fatalf("prepare unversioned legacy schema: %v", err)
+	}
 	if _, err := s.DB.Exec(`ALTER TABLE clients DROP COLUMN archived_at`); err != nil {
 		t.Fatalf("prepare legacy schema: %v", err)
 	}
@@ -565,6 +571,9 @@ func TestFollowUpDatePersistsAndLegacyDatabaseMigrates(t *testing.T) {
 	}
 	if got.FollowUpDate == nil || *got.FollowUpDate != date {
 		t.Fatalf("reopened follow-up date = %v, want %s", got.FollowUpDate, date)
+	}
+	if _, err := s.DB.Exec(`DROP TABLE schema_migrations`); err != nil {
+		t.Fatalf("prepare unversioned legacy schema: %v", err)
 	}
 	if _, err := s.DB.Exec(`ALTER TABLE documents DROP COLUMN follow_up_date`); err != nil {
 		t.Fatalf("prepare legacy schema: %v", err)

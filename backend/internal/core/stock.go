@@ -59,8 +59,8 @@ type stockItemRecord struct {
 	AllocatedQuantity int
 }
 
-func ensureStockTables(db *sql.DB) error {
-	_, err := db.Exec(`
+func ensureStockTables(q queryer) error {
+	_, err := q.Exec(`
 CREATE TABLE IF NOT EXISTS stock_intakes(
   id TEXT PRIMARY KEY, source TEXT NOT NULL CHECK(source IN ('purchase','on_hand')),
   supplier TEXT NOT NULL DEFAULT '', couriered INTEGER NOT NULL CHECK(couriered IN (0,1)),

@@ -152,44 +152,13 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 			_ = db.Close()
 		}
 	}()
-	if _, err := db.Exec(schema); err != nil {
-		return nil, err
+	if err := migrateDatabase(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database schema: %w", err)
 	}
 	if err := RestrictFilePermissions(dbPath); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("restrict database file permissions: %w", err)
-	}
-	if err := ensureFollowUpDateColumn(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate follow-up date column: %w", err)
-	}
-	if err := ensureClientArchivedAtColumn(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate client archive column: %w", err)
-	}
-	if err := ensureDocumentReportColumns(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate document report columns: %w", err)
-	}
-	if err := ensureDocumentLifecycleColumns(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate document lifecycle columns: %w", err)
-	}
-	if err := ensureStockTables(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate stock tables: %w", err)
-	}
-	if err := ensureServiceTables(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate service catalogue tables: %w", err)
-	}
-	if err := ensureActionApprovalColumns(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate action approval columns: %w", err)
-	}
-	if err := ensureActionApprovalReconciliationTable(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate action approval reconciliations: %w", err)
 	}
 	s := &Service{DB: db, Today: today, DataDir: dataDir, DBPath: dbPath, ClientsDir: clientsDir}
 	def, _ := json.Marshal(defaultSettings())
@@ -200,8 +169,8 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 	return s, nil
 }
 
-func ensureFollowUpDateColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(documents)`)
+func ensureFollowUpDateColumn(q queryer) error {
+	rows, err := q.Query(`PRAGMA table_info(documents)`)
 	if err != nil {
 		return err
 	}
@@ -228,12 +197,12 @@ func ensureFollowUpDateColumn(db *sql.DB) error {
 	if found {
 		return nil
 	}
-	_, err = db.Exec(`ALTER TABLE documents ADD COLUMN follow_up_date TEXT`)
+	_, err = q.Exec(`ALTER TABLE documents ADD COLUMN follow_up_date TEXT`)
 	return err
 }
 
-func ensureClientArchivedAtColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(clients)`)
+func ensureClientArchivedAtColumn(q queryer) error {
+	rows, err := q.Query(`PRAGMA table_info(clients)`)
 	if err != nil {
 		return err
 	}
@@ -260,12 +229,12 @@ func ensureClientArchivedAtColumn(db *sql.DB) error {
 	if found {
 		return nil
 	}
-	_, err = db.Exec(`ALTER TABLE clients ADD COLUMN archived_at TEXT`)
+	_, err = q.Exec(`ALTER TABLE clients ADD COLUMN archived_at TEXT`)
 	return err
 }
 
-func ensureDocumentReportColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(documents)`)
+func ensureDocumentReportColumns(q queryer) error {
+	rows, err := q.Query(`PRAGMA table_info(documents)`)
 	if err != nil {
 		return err
 	}
@@ -296,15 +265,15 @@ func ensureDocumentReportColumns(db *sql.DB) error {
 		if found[column.name] {
 			continue
 		}
-		if _, err := db.Exec(`ALTER TABLE documents ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
+		if _, err := q.Exec(`ALTER TABLE documents ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureDocumentLifecycleColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(documents)`)
+func ensureDocumentLifecycleColumns(q queryer) error {
+	rows, err := q.Query(`PRAGMA table_info(documents)`)
 	if err != nil {
 		return err
 	}
@@ -330,11 +299,11 @@ func ensureDocumentLifecycleColumns(db *sql.DB) error {
 		if found[column] {
 			continue
 		}
-		if _, err := db.Exec(`ALTER TABLE documents ADD COLUMN ` + column + ` TEXT`); err != nil {
+		if _, err := q.Exec(`ALTER TABLE documents ADD COLUMN ` + column + ` TEXT`); err != nil {
 			return err
 		}
 	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_documents_archived ON documents(archived_at)`)
+	_, err = q.Exec(`CREATE INDEX IF NOT EXISTS idx_documents_archived ON documents(archived_at)`)
 	return err
 }
 

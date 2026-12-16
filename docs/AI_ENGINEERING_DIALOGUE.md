@@ -1746,3 +1746,58 @@ This is HTTP-to-SQLite integration evidence. It does not replace the installed d
 - This engineering dialogue (appended)
 
 All test data is synthetic and stored in a temporary test database. No live data, real payments, external actions, commit or push were used in this slice yet.
+
+
+# CHATGPT BACKEND IMPLEMENTATION - TRANSACTIONAL VERSIONED SQLITE MIGRATIONS - 2026-12-16
+
+**Owner:** ChatGPT
+**Base commit:** `6fc264d362820433449b22de7e7835c7f7d6f8fc`
+**Scope:** Replace unversioned startup schema setup with an ordered migration ledger and one transaction covering baseline schema creation, known legacy column upgrades, and migration-version recording.
+
+## Implementation
+
+Added `backend/internal/core/migrations.go`.
+
+- `schema_migrations` records ordered version, name and applied timestamp.
+- The initial version 1 migration creates the current baseline schema and runs the existing idempotent legacy upgrade steps for document report/lifecycle fields, client archive fields, stock tables, service catalogue tables, approval snapshot columns and approval reconciliation storage.
+- Schema DDL, legacy ALTER TABLE statements, and insertion of the migration ledger row now run in one SQLite transaction. A failed schema step or failed ledger write rolls back the schema changes from that migration.
+- Migration helpers now accept the shared query interface, allowing the same implementation to execute against the migration transaction rather than escaping to the database connection.
+- The ledger is validated for contiguous versions. Startup refuses a gap or a database version newer than the application supports.
+- The registry is append-only; future schema changes must add a new migration version rather than modifying the shipped baseline.
+- Existing legacy-upgrade tests now explicitly remove the version ledger when reconstructing an unversioned pre-migration database, so they exercise the actual upgrade path rather than an already-versioned database with manually removed columns.
+
+The version 1 baseline is deliberately conservative. It preserves the existing schema and upgrade logic; it does not add new business constraints or claim coverage for every historical release schema.
+
+## Tests added and updated
+
+`backend/internal/core/migrations_test.go` verifies:
+
+- Version 1 is recorded and repeated migration is a no-op that preserves existing data.
+- A forced failure while writing the migration ledger rolls back application tables created earlier in the same migration transaction.
+- Non-contiguous ledgers and valid-but-newer version ledgers are rejected before application schema creation.
+- Existing document/client legacy migration tests preserve their records and restore missing columns through the versioned migration path.
+
+## Validation
+
+- Focused migration and legacy-upgrade tests: PASS.
+- Full backend suite: `go test -count=1 ./...` - PASS across cmd/jobcard, api, backup, core, domain, export and mcp; branding has no test files.
+- Static analysis: `go vet ./...` - PASS.
+- Windows executable build: `go build -o %TEMP%/jobcard-migration-validation.exe ./cmd/jobcard` - PASS. Temporary executable SHA-256: `B35ECAD08FE5BEFE49279A1DFFB96F247592202F7D704C5A3D82F91FF9BE38FE`; temporary file removed.
+- `git diff --check`: run before commit.
+
+Evidence and limitations are documented in `docs/security/database-migrations.md`. This code has been tested only against isolated synthetic databases. The configured live JobCard database was not opened or migrated. A fresh verified backup is required before first launching a build containing this migration framework against real records. Installed upgrade/rollback acceptance and a broader set of historical schema fixtures remain open.
+
+## Files changed
+
+- `backend/internal/core/migrations.go` (new)
+- `backend/internal/core/migrations_test.go` (new)
+- `backend/internal/core/service.go`
+- `backend/internal/core/service_test.go`
+- `backend/internal/core/stock.go`
+- `backend/internal/core/services.go`
+- `backend/internal/core/approvals.go`
+- `docs/security/database-migrations.md` (new)
+- `TODO.md`
+- This engineering dialogue (appended)
+
+No configured live database, customer data, real payments, or external actions were touched. No commit or push has been performed for this slice yet.

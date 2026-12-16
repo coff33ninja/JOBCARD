@@ -1,0 +1,114 @@
+package core
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+type schemaMigration struct {
+	Version int
+	Name    string
+	Apply   func(queryer) error
+}
+
+// schemaMigrations is append-only. Never renumber or edit a migration after release;
+// add a new version for every future schema change.
+var schemaMigrations = []schemaMigration{
+	{
+		Version: 1,
+		Name:    "baseline_schema_and_legacy_upgrades",
+		Apply:   migrateBaselineSchema,
+	},
+}
+
+func migrateDatabase(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin schema migration transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations(
+		version INTEGER PRIMARY KEY CHECK(version > 0),
+		name TEXT NOT NULL,
+		applied_at TEXT NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("create schema migration ledger: %w", err)
+	}
+
+	rows, err := tx.Query("SELECT version FROM schema_migrations ORDER BY version")
+	if err != nil {
+		return fmt.Errorf("read schema migration ledger: %w", err)
+	}
+	currentVersion := 0
+	for rows.Next() {
+		var version int
+		if err := rows.Scan(&version); err != nil {
+			rows.Close()
+			return fmt.Errorf("read schema migration version: %w", err)
+		}
+		if version != currentVersion+1 {
+			rows.Close()
+			return fmt.Errorf("schema migration ledger is not contiguous: expected version %d, found %d", currentVersion+1, version)
+		}
+		currentVersion = version
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate schema migration ledger: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close schema migration ledger: %w", err)
+	}
+
+	if currentVersion > len(schemaMigrations) {
+		return fmt.Errorf("database schema version %d is newer than this application supports (latest %d)", currentVersion, len(schemaMigrations))
+	}
+
+	for _, migration := range schemaMigrations {
+		if migration.Version <= currentVersion {
+			continue
+		}
+		if migration.Version != currentVersion+1 {
+			return fmt.Errorf("schema migration sequence gap: expected version %d, found %d", currentVersion+1, migration.Version)
+		}
+		if err := migration.Apply(tx); err != nil {
+			return fmt.Errorf("apply schema migration %d (%s): %w", migration.Version, migration.Name, err)
+		}
+		if _, err := tx.Exec("INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)",
+			migration.Version, migration.Name, nowISO()); err != nil {
+			return fmt.Errorf("record schema migration %d (%s): %w", migration.Version, migration.Name, err)
+		}
+		currentVersion = migration.Version
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit schema migrations: %w", err)
+	}
+	return nil
+}
+
+func migrateBaselineSchema(q queryer) error {
+	if _, err := q.Exec(schema); err != nil {
+		return fmt.Errorf("create baseline tables and indexes: %w", err)
+	}
+	steps := []struct {
+		name string
+		run  func(queryer) error
+	}{
+		{"follow-up date column", ensureFollowUpDateColumn},
+		{"client archive column", ensureClientArchivedAtColumn},
+		{"document report columns", ensureDocumentReportColumns},
+		{"document lifecycle columns", ensureDocumentLifecycleColumns},
+		{"stock tables", ensureStockTables},
+		{"service catalogue tables", ensureServiceTables},
+		{"action approval columns", ensureActionApprovalColumns},
+		{"action approval reconciliation table", ensureActionApprovalReconciliationTable},
+	}
+	for _, step := range steps {
+		if err := step.run(q); err != nil {
+			return fmt.Errorf("apply %s: %w", step.name, err)
+		}
+	}
+	return nil
+}

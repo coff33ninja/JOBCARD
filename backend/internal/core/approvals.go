@@ -138,8 +138,8 @@ func (s *Service) approvalFingerprint(q queryer, action, targetID string, payloa
 }
 
 // ensureActionApprovalColumns upgrades databases created by an earlier approval-queue build.
-func ensureActionApprovalColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(action_approvals)`)
+func ensureActionApprovalColumns(q queryer) error {
+	rows, err := q.Query(`PRAGMA table_info(action_approvals)`)
 	if err != nil {
 		return err
 	}
@@ -162,20 +162,20 @@ func ensureActionApprovalColumns(db *sql.DB) error {
 		return err
 	}
 	if !found["target_hash"] {
-		if _, err := db.Exec(`ALTER TABLE action_approvals ADD COLUMN target_hash TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := q.Exec(`ALTER TABLE action_approvals ADD COLUMN target_hash TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
 	if !found["target_snapshot"] {
-		if _, err := db.Exec(`ALTER TABLE action_approvals ADD COLUMN target_snapshot TEXT NOT NULL DEFAULT '{}'`); err != nil {
+		if _, err := q.Exec(`ALTER TABLE action_approvals ADD COLUMN target_snapshot TEXT NOT NULL DEFAULT '{}'`); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureActionApprovalReconciliationTable(db *sql.DB) error {
-	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS action_approval_reconciliations(
+func ensureActionApprovalReconciliationTable(q queryer) error {
+	_, err := q.Exec(`CREATE TABLE IF NOT EXISTS action_approval_reconciliations(
 		approval_id TEXT PRIMARY KEY REFERENCES action_approvals(id) ON DELETE RESTRICT,
 		outcome TEXT NOT NULL CHECK(outcome IN ('confirmed_executed','confirmed_not_executed')),
 		explanation TEXT NOT NULL,
