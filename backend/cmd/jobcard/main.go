@@ -22,6 +22,7 @@ import (
 	"github.com/getlantern/systray"
 
 	"jobcard/internal/api"
+	"jobcard/internal/backup"
 	"jobcard/internal/core"
 	"jobcard/internal/domain"
 	"jobcard/internal/export"
@@ -35,20 +36,36 @@ var bundledUI embed.FS
 
 func main() {
 	var (
-		addr           = flag.String("addr", "127.0.0.1:8080", "listen address (keep it on localhost: there is no authentication)")
-		dataDir        = flag.String("data-dir", "", "override the remembered data folder")
-		clientsDir     = flag.String("clients-dir", "", "override the remembered client files folder")
-		templatesDir   = flag.String("templates-dir", "", "override the remembered editable templates folder")
-		mcpMode        = flag.Bool("mcp", false, "run as an MCP server on stdin/stdout instead of the HTTP API (for Claude Desktop)")
-		seedPath       = flag.String("seed", "", "DEVELOPMENT ONLY: load sample data from this seed.json into an empty database")
-		importServices = flag.String("import-services", "", "import or update the service catalogue from this JSON file, then exit")
-		todayFlag      = flag.String("today", "", "override today's date (YYYY-MM-DD) for testing")
-		static         = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
-		showTray       = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
-		openBrowser    = flag.Bool("open", true, "open the frontend in the default browser after startup")
-		token          = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN); mandatory when --addr is not localhost")
+		addr             = flag.String("addr", "127.0.0.1:8080", "listen address (keep it on localhost: there is no authentication)")
+		dataDir          = flag.String("data-dir", "", "override the remembered data folder")
+		clientsDir       = flag.String("clients-dir", "", "override the remembered client files folder")
+		templatesDir     = flag.String("templates-dir", "", "override the remembered editable templates folder")
+		mcpMode          = flag.Bool("mcp", false, "run as an MCP server on stdin/stdout instead of the HTTP API (for Claude Desktop)")
+		seedPath         = flag.String("seed", "", "DEVELOPMENT ONLY: load sample data from this seed.json into an empty database")
+		importServices   = flag.String("import-services", "", "import or update the service catalogue from this JSON file, then exit")
+		backupPath       = flag.String("backup", "", "create a backup archive at this path, then exit")
+		verifyBackupPath = flag.String("verify-backup", "", "verify a backup archive, then exit")
+		todayFlag        = flag.String("today", "", "override today's date (YYYY-MM-DD) for testing")
+		static           = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
+		showTray         = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
+		openBrowser      = flag.Bool("open", true, "open the frontend in the default browser after startup")
+		token            = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN); mandatory when --addr is not localhost")
 	)
 	flag.Parse()
+	if *backupPath != "" && (*seedPath != "" || *importServices != "" || *mcpMode) {
+		fatalStartup("--backup cannot be combined with --seed, --import-services, or --mcp")
+	}
+	if *backupPath != "" && *verifyBackupPath != "" {
+		fatalStartup("Use either --backup or --verify-backup, not both")
+	}
+	if *verifyBackupPath != "" {
+		manifest, err := backup.Verify(context.Background(), *verifyBackupPath)
+		if err != nil {
+			fatalStartup(fmt.Sprintf("Backup verification failed: %v", err))
+		}
+		fmt.Printf("Backup verified: %d entries, created %s, database %s\n", len(manifest.Entries), manifest.CreatedAt.Format(time.RFC3339), manifest.Root.DatabasePath)
+		return
+	}
 
 	configRoot, err := os.UserConfigDir()
 	if err != nil {
@@ -95,6 +112,15 @@ func main() {
 		fatalStartup(fmt.Sprintf("Cannot prepare the Word templates: %v", err))
 	} else if len(created) > 0 {
 		log.Printf("created default templates: %v", created)
+	}
+
+	if *backupPath != "" {
+		manifest, err := backup.Create(context.Background(), backup.Options{DB: svc.DB, DatabasePath: svc.DBPath, DataDir: svc.DataDir, ClientsDir: svc.ClientsDir, TemplatesDir: *templatesDir, OutputPath: *backupPath})
+		if err != nil {
+			fatalStartup(fmt.Sprintf("Backup failed: %v", err))
+		}
+		fmt.Printf("Backup created: %s (%d entries)\n", *backupPath, len(manifest.Entries))
+		return
 	}
 
 	if *seedPath != "" {

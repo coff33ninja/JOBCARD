@@ -19,8 +19,9 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [x] Protect stock-linked invoices from losing their allocation charges: block line replacement, client reassignment, archiving, deletion and cancellation while stock allocations remain attached.
 - [ ] Complete a legacy-data relationship scan and add database-level constraints or repair guidance for any existing invalid links/orphaned stock allocations.
 - [ ] Review SQLite constraints, transaction boundaries, concurrent writes, and crash consistency.
-- [ ] Test a complete backup and restore, including SQLite WAL state, attachments/exports, configuration, and interrupted backup scenarios.
-- [ ] Add an automated backup/retention strategy with integrity verification and clear restore instructions.
+- [x] Add a consistent SQLite snapshot backup with WAL-safe VACUUM INTO, configured data/client/template folders, SHA-256 manifest, archive verification, SQLite integrity checks, and a CLI backup/verify path. Focused tests pass.
+- [ ] Implement offline restore with process-exclusion safeguards, staged extraction, rollback/recovery, and interrupted-restore tests.
+- [ ] Add scheduled backup/retention, backup status in Settings, and tested restore instructions.
 - [x] Apply owner-only Unix permissions to data/client directories, SQLite database, client exports, register spreadsheets, config directory and application logs; permission regression tests added.
 - [ ] Validate Windows ACLs for default and custom data/client paths. Windows currently relies on inherited NTFS ACLs, which must be verified rather than assumed.
 - [ ] Review API authentication, token provisioning, network binding, CORS, and secret exposure in built frontend assets.
@@ -79,6 +80,6 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 ## Current delivery checkpoint
 
 - Branch: go-backend
-- Last published baseline: 7558085
-- Current focus: Stage 1, finish approval crash-reconciliation visibility and continue the data-integrity audit.
+- Last published baseline: 7eb4abc
+- Current focus: Stage 1, offline backup restore and crash-safe recovery; backup creation and verification are implemented but restore is not yet available.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.
