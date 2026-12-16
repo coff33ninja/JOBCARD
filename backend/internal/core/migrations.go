@@ -59,6 +59,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "quotation_conversion_uniqueness",
 		Apply:   migrateQuotationConversionUniqueness,
 	},
+	{
+		Version: 10,
+		Name:    "document_creation_idempotency",
+		Apply:   migrateDocumentCreationIdempotency,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -605,6 +610,23 @@ END;
 `)
 	if err != nil {
 		return fmt.Errorf("create quotation conversion uniqueness triggers: %w", err)
+	}
+	return nil
+}
+
+func migrateDocumentCreationIdempotency(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS document_creation_idempotency(
+  idempotency_key TEXT PRIMARY KEY,
+  request_fingerprint TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_document_creation_idempotency_document_id
+  ON document_creation_idempotency(document_id);
+`)
+	if err != nil {
+		return fmt.Errorf("create document creation idempotency storage: %w", err)
 	}
 	return nil
 }

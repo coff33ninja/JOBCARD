@@ -2129,3 +2129,32 @@ Quotation conversion is now retry-safe at service and database boundaries. This 
 ## Remaining scope
 
 Issue retries are safe across same-request retries, restarts and concurrent calls. Create-draft retries and the remaining write endpoints still need operation-specific review.
+# CHATGPT IMPLEMENTATION TURN - 2026-12-16 - DRAFT CREATION RETRY SAFETY
+
+## Scope completed
+
+- Added migration version 10, `document_creation_idempotency`, with a persistent key/fingerprint/document/timestamp ledger and a document lookup index.
+- Draft creation with `Idempotency-Key` now commits the draft and idempotency record in one SQLite transaction. Matching retries return the original draft; a changed payload with the same key returns `409 IDEMPOTENCY_KEY_REUSED`.
+- Keys are validated as 8-128 ASCII letters, digits, or `._:-` characters. Keys are endpoint-scoped to draft creation.
+- The idempotency table intentionally has no document foreign key. Deleting a draft leaves a tombstone, so a delayed retry after deletion returns `409 IDEMPOTENCY_TARGET_DELETED` rather than silently recreating the document.
+- Added HTTP header support in the Go API and TypeScript HttpApi. MockApi mirrors matching replay, changed-payload conflict, invalid-key rejection, and deleted-target behavior.
+- Added service tests for identical replay, changed payload, invalid key, concurrent requests, application restart, and deletion tombstone survival across restart. Added HTTP API retry coverage and frontend contract coverage.
+- Migration tests verify the table/index, no foreign-key coupling, migration rollback, idempotent re-open and the ten-version registry.
+- Updated the create endpoint API contract, migration guide and TODO.md.
+
+## Verification
+
+- Focused core draft idempotency suite: PASS, 20 repeated runs for concurrent requests and service restart.
+- Focused HTTP API draft idempotency suite: PASS, 10 repeated runs.
+- Migration registry, migration rollback, no-foreign-key tombstone design, and historical initial-release migration tests: PASS.
+- Full `go test -count=1 ./...`: PASS across all backend packages.
+- `go vet ./...`: PASS.
+- Windows Go executable build: PASS; SHA-256 `637D99DD8F70B50B3FEFF11E8C6D3719D84B610AD492D45F8531C26BDC5D20D7`.
+- `npm run typecheck`: PASS.
+- `npm test -- --run`: PASS, 68 tests, 68 passed, 0 failed.
+- `npm run build:all`: PASS; Vite desktop bundle and embedded Windows executable built successfully.
+- All tests use isolated synthetic databases and HTTP test servers. No configured/live database was opened or changed.
+
+## Remaining scope
+
+Draft creation is now retry-safe when the client supplies a stable key. Create-client and other remaining write endpoints still need operation-specific idempotency review.

@@ -355,9 +355,11 @@ export class HttpApi implements ApiClient {
   }
 
   async createDraft(input: CreateDraftInput): Promise<Doc> {
+    const { idempotencyKey, ...draft } = input;
     return this.request('/documents', {
       method: 'POST',
-      body: JSON.stringify(input),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+      body: JSON.stringify(draft),
     }, DocSchema);
   }
 

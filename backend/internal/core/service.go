@@ -4,6 +4,7 @@ package core
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -882,6 +883,7 @@ terms=?,exclusions=?,turnaround=?,notes=?,updated_at=? WHERE id=?`,
 }
 
 type DraftInput struct {
+	IdempotencyKey     string                          `json:"-"`
 	Type               Opt[string]                     `json:"type"`
 	ClientID           Opt[string]                     `json:"clientId"`
 	Reference          Opt[string]                     `json:"reference"`
@@ -935,9 +937,82 @@ func (s *Service) checkLink(q queryer, field string, id *string, wantType, clien
 	return nil
 }
 
-func (s *Service) CreateDraft(in DraftInput) (domain.Doc, error) {
-	d, err := createDraft(s, s.DB, in)
+func draftRequestFingerprint(in DraftInput) (string, error) {
+	in.IdempotencyKey = ""
+	payload, err := json.Marshal(in)
 	if err != nil {
+		return "", fmt.Errorf("encode draft idempotency fingerprint: %w", err)
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func (s *Service) findIdempotentDraft(tx *sql.Tx, key, fingerprint string) (domain.Doc, bool, error) {
+	var storedFingerprint, documentID string
+	err := tx.QueryRow("SELECT request_fingerprint,document_id FROM document_creation_idempotency WHERE idempotency_key=?", key).
+		Scan(&storedFingerprint, &documentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Doc{}, false, nil
+	}
+	if err != nil {
+		return domain.Doc{}, false, err
+	}
+	if storedFingerprint != fingerprint {
+		return domain.Doc{}, false, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different document request")
+	}
+	doc, err := s.getDoc(tx, documentID)
+	if err != nil {
+		var appError *AppError
+		if errors.As(err, &appError) && appError.Status == http.StatusNotFound {
+			return domain.Doc{}, false, appErr(http.StatusConflict, "IDEMPOTENCY_TARGET_DELETED", "The document created by this Idempotency-Key no longer exists; use a new key for a new document")
+		}
+		return domain.Doc{}, false, err
+	}
+	return doc, true, nil
+}
+
+func (s *Service) CreateDraft(in DraftInput) (domain.Doc, error) {
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
+		return domain.Doc{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	if key == "" {
+		d, err := createDraft(s, s.DB, in)
+		if err != nil {
+			return domain.Doc{}, err
+		}
+		return s.GetDocument(d.ID)
+	}
+
+	fingerprint, err := draftRequestFingerprint(in)
+	if err != nil {
+		return domain.Doc{}, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return domain.Doc{}, err
+	}
+	defer tx.Rollback()
+
+	if existing, found, err := s.findIdempotentDraft(tx, key, fingerprint); err != nil {
+		return domain.Doc{}, err
+	} else if found {
+		if err := tx.Commit(); err != nil {
+			return domain.Doc{}, err
+		}
+		return existing, nil
+	}
+
+	d, err := createDraft(s, tx, in)
+	if err != nil {
+		return domain.Doc{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO document_creation_idempotency(idempotency_key,request_fingerprint,document_id,created_at) VALUES(?,?,?,?)",
+		key, fingerprint, d.ID, nowISO()); err != nil {
+		return domain.Doc{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return domain.Doc{}, err
 	}
 	return s.GetDocument(d.ID)

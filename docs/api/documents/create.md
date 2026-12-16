@@ -1,6 +1,6 @@
 # POST /documents
 
-Create a new draft document (invoice, quotation, or job card).
+Create a new draft document (invoice, quotation, or job card). An optional idempotency key makes uncertain network retries safe.
 
 ## ApiClient method
 `createDraft`
@@ -9,6 +9,9 @@ Create a new draft document (invoice, quotation, or job card).
 `create_draft`
 
 ## Request
+Optional header:
+- `Idempotency-Key` (string, optional): 8-128 ASCII letters, digits, or `._:-` characters. Reuse this key only for an identical document-creation request.
+
 Body:
 - `type` ("quotation" | "invoice" | "jobcard", required)
 - `clientId` (string, required)
@@ -30,15 +33,18 @@ Body:
 ## Response
 - Status: `201 Created`
 - Type: `Doc`
-- Returns draft document with `number: null` and `status: "draft"`.
+- Returns draft document with `number: null` and `status: "draft"`. Replaying the same request and key returns the original document with the same `201 Created` status.
 
 ## Errors
 | Status | Code | Condition |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Missing type, clientId, or reference |
+| 400 | `VALIDATION_FAILED` | Missing type, clientId, or reference, or invalid idempotency key |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | The key was already used with a different document payload |
+| 409 | `IDEMPOTENCY_TARGET_DELETED` | The original draft was deleted; use a new key to create a new document |
 
 ## Rules and side effects
 - Document is saved with `number: null` and `status: "draft"`.
+- When `Idempotency-Key` is supplied, the key and normalized request fingerprint are stored atomically with the document. A matching retry returns the original draft; a changed payload is rejected. The key tombstone remains if the draft is later deleted so a delayed retry cannot silently recreate it.
 - Calculates subtotal, tax, and total based on provided lines and settings tax rate.
 - When using `newClient`, check for existing clients with [POST /clients/check-duplicates](../clients/check-duplicates.md) first; this warns about possible matches but does not block creation.
 

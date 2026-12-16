@@ -233,6 +233,30 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     assert.equal(fullPaid.status, 'paid');
   });
 
+  test(`[${name}] Draft creation idempotency prevents duplicate retries and rejects key reuse`, async () => {
+    const api = createClient();
+    const clients = await api.listClients();
+    const draft = {
+      type: 'invoice' as const,
+      clientId: clients[0].id,
+      reference: 'Draft Idempotency Contract',
+      lines: [{ description: 'Remote support', qty: 1, unitPriceCents: 25000, totalCents: 25000 }],
+      idempotencyKey: 'contract-draft-key-001',
+    };
+    const first = await api.createDraft(draft);
+    const retry = await api.createDraft(draft);
+    assert.equal(retry.id, first.id);
+    assert.equal((await api.listDocuments()).filter((doc) => doc.reference === draft.reference).length, 1);
+
+    await assert.rejects(
+      () => api.createDraft({ ...draft, reference: 'Different payload' }),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'IDEMPOTENCY_KEY_REUSED'
+    );
+    await assert.rejects(
+      () => api.createDraft({ ...draft, idempotencyKey: 'bad key' }),
+      (err: unknown) => err instanceof ApiError && err.status === 400
+    );
+  });
   test(`[${name}] Payment idempotency prevents duplicate retries and rejects key reuse`, async () => {
     const api = createClient();
     const clients = await api.listClients();

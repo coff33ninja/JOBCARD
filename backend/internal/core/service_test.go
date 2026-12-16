@@ -1813,3 +1813,163 @@ func TestIssueDocumentRetryAfterRestartAndConcurrentRequestsReturnSameNumber(t *
 		t.Fatalf("issued number appears on %d documents, want 1", numberCount)
 	}
 }
+
+func TestCreateDraftIdempotencyReturnsExistingDocumentAndRejectsKeyReuse(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	lines := []domain.Line{{Description: "Remote support", Qty: 1, UnitPriceCents: 25000}}
+	input := DraftInput{
+		Type: str("invoice"), ClientID: str(client.ID), Reference: str("Draft idempotency test"),
+		Lines: Opt[[]domain.Line]{Set: true, Val: &lines}, IdempotencyKey: "document-create-key-001",
+	}
+	first, err := s.CreateDraft(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.CreateDraft(input)
+	if err != nil {
+		t.Fatalf("identical draft retry failed: %v", err)
+	}
+	if retry.ID != first.ID {
+		t.Fatalf("identical draft retry created another document: first=%s retry=%s", first.ID, retry.ID)
+	}
+
+	changed := input
+	changed.Reference = str("Different payload")
+	_, err = s.CreateDraft(changed)
+	wantStatus(t, err, 409, "IDEMPOTENCY_KEY_REUSED")
+
+	invalidKey := input
+	invalidKey.IdempotencyKey = "bad key"
+	_, err = s.CreateDraft(invalidKey)
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+
+	if _, err := s.DeleteDraft(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CreateDraft(input)
+	wantStatus(t, err, 409, "IDEMPOTENCY_TARGET_DELETED")
+}
+
+func TestConcurrentCreateDraftRetriesSurviveServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Draft Retry Client")})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	lines := []domain.Line{{Description: "Hardware diagnostics", Qty: 1, UnitPriceCents: 35000}}
+	input := DraftInput{
+		Type: str("quotation"), ClientID: str(client.ID), Reference: str("Concurrent draft retry"),
+		Lines: Opt[[]domain.Line]{Set: true, Val: &lines}, IdempotencyKey: "document-concurrent-key-001",
+	}
+
+	start := make(chan struct{})
+	results := make(chan domain.Doc, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			doc, err := s.CreateDraft(input)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- doc
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent draft retry failed: %v", err)
+	}
+	var createdID string
+	for doc := range results {
+		if createdID == "" {
+			createdID = doc.ID
+		} else if doc.ID != createdID {
+			t.Fatalf("concurrent draft retries returned different IDs: %s and %s", createdID, doc.ID)
+		}
+	}
+	if createdID == "" {
+		t.Fatal("concurrent draft creation returned no document")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	retry, err := reopened.CreateDraft(input)
+	if err != nil {
+		t.Fatalf("draft retry after restart failed: %v", err)
+	}
+	if retry.ID != createdID {
+		t.Fatalf("restart retry returned a different draft: created=%s retry=%s", createdID, retry.ID)
+	}
+	var count int
+	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE reference=?", "Concurrent draft retry").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("concurrent draft creation count = %d, want 1", count)
+	}
+}
+
+func TestCreateDraftDeletionTombstoneSurvivesServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Deleted Draft Retry Client")})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	input := DraftInput{
+		Type: str("jobcard"), ClientID: str(client.ID), Reference: str("Deleted draft tombstone"),
+		IdempotencyKey: "document-deleted-key-001",
+	}
+	doc, err := s.CreateDraft(input)
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteDraft(doc.ID); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	_, err = reopened.CreateDraft(input)
+	wantStatus(t, err, 409, "IDEMPOTENCY_TARGET_DELETED")
+	var remaining int
+	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE reference='Deleted draft tombstone'").Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("delayed retry recreated deleted draft: count=%d", remaining)
+	}
+}

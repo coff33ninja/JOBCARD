@@ -36,6 +36,7 @@ export class MockApi implements ApiClient {
   private readonly stockInvoiceIds = new Map<string, string>();
   private readonly allocatedCourierCents = new Map<string, number>();
   private quotationRevisions: DocumentRevision[] = [];
+  private readonly documentCreationIdempotency = new Map<string, { fingerprint: string; documentId: string }>();
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
   private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
   private readonly stockAllocationIdempotency = new Map<string, { itemId: string; documentId: string; quantity: number; fingerprint: string }>();
@@ -430,6 +431,26 @@ export class MockApi implements ApiClient {
   }
 
   async createDraft(input: CreateDraftInput): Promise<Doc> {
+    const rawIdempotencyKey = input.idempotencyKey || '';
+    const idempotencyKey = rawIdempotencyKey.trim();
+    if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid document creation idempotency key');
+    }
+    const { idempotencyKey: _ignoredKey, ...draftRequest } = input;
+    const fingerprint = JSON.stringify(draftRequest);
+    if (idempotencyKey) {
+      const previous = this.documentCreationIdempotency.get(idempotencyKey);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) {
+          throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different document request');
+        }
+        const existing = this.documents.find((doc) => doc.id === previous.documentId);
+        if (!existing) {
+          throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The document created by this Idempotency-Key no longer exists; use a new key for a new document');
+        }
+        return JSON.parse(JSON.stringify(existing));
+      }
+    }
     if (!input.type || !input.clientId || !input.reference) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'type, clientId, and reference are required');
     }
@@ -489,6 +510,9 @@ export class MockApi implements ApiClient {
     };
 
     this.documents.push(newDoc);
+    if (idempotencyKey) {
+      this.documentCreationIdempotency.set(idempotencyKey, { fingerprint, documentId: newDoc.id });
+    }
     return JSON.parse(JSON.stringify(newDoc));
   }
 

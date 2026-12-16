@@ -41,6 +41,8 @@ export interface CreateClientInput {
 }
 
 export interface CreateDraftInput {
+  /** Reuse this key when retrying the same draft creation after an uncertain network result. */
+  idempotencyKey?: string;
   type: DocType;
   clientId: string;
   reference: string;
