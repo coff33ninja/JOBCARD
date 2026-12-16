@@ -4,10 +4,8 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"jobcard/internal/core"
 	"jobcard/internal/domain"
@@ -618,11 +616,18 @@ func (s *Server) call(name string, args json.RawMessage) (map[string]any, bool) 
 			return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": isErr}
 		}
 		if t.Write {
-			outcome := "ok"
+			// Tool arguments can contain client PII, payment references, private notes,
+			// addresses and other business data. Never persist them in the audit log.
+			// Error messages can echo submitted values, so record only a stable code.
+			outcome := "succeeded"
 			if err != nil {
-				outcome = "error: " + err.Error()
+				outcome = "failed"
+				var ae *core.AppError
+				if errors.As(err, &ae) && ae.Code != "" {
+					outcome += " (" + ae.Code + ")"
+				}
 			}
-			s.Svc.Audit("mcp", t.Name, "", fmt.Sprintf("%s | %s", strings.TrimSpace(string(args)), outcome))
+			s.Svc.Audit("mcp", t.Name, "", outcome)
 		}
 		if err != nil {
 			var ae *core.AppError
