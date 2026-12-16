@@ -51,7 +51,13 @@ export interface LoadedSeedData {
 }
 
 export function loadSeed(raw: RawSeedData, todayISO: ISODate = getTodayISO()): LoadedSeedData {
-  const settings: Settings = { ...raw.settings };
+  const settings: Settings = {
+    ...raw.settings,
+    backupEnabled: raw.settings.backupEnabled ?? false,
+    backupDirectory: raw.settings.backupDirectory ?? '',
+    backupIntervalDays: raw.settings.backupIntervalDays ?? 1,
+    backupRetentionCount: raw.settings.backupRetentionCount ?? 14,
+  };
   const storage: Storage = { ...raw.storage };
   const capabilities: Capabilities = { ...raw.capabilities };
   const clients: Client[] = raw.clients.map((c) => ({ ...c }));

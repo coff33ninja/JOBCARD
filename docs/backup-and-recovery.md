@@ -54,3 +54,32 @@ Because restore writes to a new independent location, the original JobCard insta
 A backup of the configured live database, client files, and templates was created while the MCP process remained running. The archive was independently verified: 12 entries, 882,274 bytes, SHA-256 manifest checks passed, and SQLite integrity/foreign-key checks passed.
 
 The archive was then restored into a new temporary destination. The restored database passed JobCard's relationship integrity scan with zero findings. The original database and source folders remained present. The temporary restore copy was removed after the test. This verifies the backup/restore path against the actual configured data set, but does not yet count as a full installed desktop UI upgrade/restore acceptance test.
+
+## Automatic backups in Settings
+
+The desktop application also supports scheduled backups. In **Settings → Automatic Backups & Recovery**:
+
+1. Choose a backup folder using an absolute path. The default is a `Backups` folder beside the launcher configuration.
+2. Choose the interval in days (1–365) and the number of verified archives to retain (1–100).
+3. Enable automatic backups and save Settings.
+4. Use **Create backup now** to run and verify a backup immediately.
+
+When automatic backups are enabled, JobCard checks the schedule at startup and once per minute while running. If no successful backup exists, it attempts one immediately. A failed attempt is retried after one hour; a successful backup is next due after the configured interval. The process must be running for an automatic backup to execute. JobCard does not install a Windows service or wake a powered-off computer.
+
+Every newly created archive is independently verified before it is reported as successful. Retention considers only archives with the expected JobCard filename and a valid manifest/hash/database verification. It never deletes an archive that fails verification. Retention runs only after a new archive has been verified, and always keeps that newest archive. A retention error is reported separately from the successful creation of the new archive.
+
+The Settings status shows the last successful run, next scheduled run, most recent archive name, verified archive count, and a safe error message. The last-attempt/success state is persisted beside the launcher configuration so it survives application restarts.
+
+### Backup destination security
+
+A backup contains confidential client and business records. The default destination is under the per-user application configuration directory. On Windows, the destination inherits the ACL of its parent directory; JobCard does not silently rewrite ACLs on a custom folder. Before selecting a custom Windows destination, ensure its ACL grants access only to the intended Windows account and trusted administrators. On Unix-like systems, JobCard creates the backup directory and archives with owner-only permissions where supported.
+
+Keep at least one verified copy on a separate physical device or trusted off-device destination. A second folder on the same disk is not protection against disk failure. Cloud-sync and network destinations have their own availability, sharing, and retention behaviour; JobCard cannot verify that a remote provider has replicated the archive.
+
+The backup destination must not be inside the application data, client files, or editable templates folders. This prevents recursive inclusion of backup archives. The destination must also be writable and have enough free space for a complete archive. JobCard does not automatically delete old archives when creation or verification fails.
+
+## Isolated Windows executable acceptance: 2026-12-16
+
+A freshly built Windows executable was launched with an isolated temporary `APPDATA` root and an empty synthetic database. The Settings API accepted and persisted an enabled schedule with a one-day interval, one-archive retention, and a separate temporary backup destination. The manual backup endpoint returned success, the archive appeared at the selected destination, and the executable's independent `--verify-backup` command verified the archive (5 entries, SQLite checks passed).
+
+The process was then restarted with the saved settings and its status file moved aside to simulate a first scheduled run. The startup scheduler created and verified a new archive, and retention reduced the destination to exactly one verified archive. Both isolated executable checks passed. No configured/live JobCard data or client files were opened or changed. This is Windows executable/API acceptance, not a visual browser walkthrough of the Settings controls.

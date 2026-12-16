@@ -19,6 +19,7 @@ import {
   StockIntakeInput,
   StockItem,
   ActionApproval,
+  BackupStatus,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -104,6 +105,8 @@ export interface ApiClient {
   getSettings(): Promise<Settings>;
   updateSettings(settings: Settings): Promise<Settings>;
   getStorage(): Promise<Storage>;
+  getBackupStatus(): Promise<BackupStatus>;
+  runBackup(): Promise<BackupStatus>;
   getCapabilities(): Promise<Capabilities>;
   exportRegisterSpreadsheet(): Promise<Blob>;
 }

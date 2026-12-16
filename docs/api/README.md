@@ -51,6 +51,8 @@ Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<
 - [GET /dashboard](dashboard/get.md) — Dashboard financial metrics and summaries
 - [GET /settings](settings/get.md) — Get business and banking settings
 - [PUT /settings](settings/update.md) — Update business and banking settings
+- [GET /backup/status](backup/status.md) — Read scheduled backup status
+- [POST /backup/run](backup/run.md) — Create and verify a backup immediately
 - [GET /storage](storage/get.md) — Read-only data storage directory paths
 - [GET /capabilities](capabilities/get.md) — Export engine capabilities
 - [GET /register/export.xlsx](register/export.md) — Download register spreadsheet

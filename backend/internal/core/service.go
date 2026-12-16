@@ -310,7 +310,20 @@ func ensureDocumentLifecycleColumns(q queryer) error {
 func (s *Service) Close() error { return s.DB.Close() }
 
 func defaultSettings() domain.Settings {
-	return domain.Settings{DefaultTermsDays: 7, QuoteValidityDays: 14}
+	return domain.Settings{DefaultTermsDays: 7, QuoteValidityDays: 14, BackupIntervalDays: 1, BackupRetentionCount: 14}
+}
+
+func pathsOverlap(a, b string) bool {
+	a, errA := filepath.Abs(filepath.Clean(a))
+	b, errB := filepath.Abs(filepath.Clean(b))
+	if errA != nil || errB != nil {
+		return true
+	}
+	contains := func(parent, child string) bool {
+		rel, err := filepath.Rel(parent, child)
+		return err == nil && (rel == "." || (rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
+	}
+	return contains(a, b) || contains(b, a)
 }
 
 func newID(prefix string) string {
@@ -369,6 +382,27 @@ func (s *Service) UpdateSettings(in domain.Settings) (domain.Settings, error) {
 	}
 	if in.QuoteValidityDays < 1 || in.QuoteValidityDays > 365 {
 		f["quoteValidityDays"] = "Must be between 1 and 365"
+	}
+	if in.BackupIntervalDays < 1 || in.BackupIntervalDays > 365 {
+		f["backupIntervalDays"] = "Must be between 1 and 365"
+	}
+	if in.BackupRetentionCount < 1 || in.BackupRetentionCount > 100 {
+		f["backupRetentionCount"] = "Must be between 1 and 100"
+	}
+	in.BackupDirectory = strings.TrimSpace(in.BackupDirectory)
+	if in.BackupEnabled && in.BackupDirectory == "" {
+		f["backupDirectory"] = "Choose a backup directory before enabling automatic backups"
+	} else if in.BackupDirectory != "" {
+		if !filepath.IsAbs(in.BackupDirectory) {
+			f["backupDirectory"] = "Backup directory must be an absolute path"
+		} else {
+			for _, source := range []string{s.DataDir, s.ClientsDir} {
+				if source != "" && pathsOverlap(in.BackupDirectory, source) {
+					f["backupDirectory"] = "Backup directory must be separate from application data and client files"
+					break
+				}
+			}
+		}
 	}
 	if _, err := branding.DecodeDataURL(in.CompanyLogo); err != nil {
 		f["companyLogo"] = err.Error()

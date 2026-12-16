@@ -141,6 +141,12 @@ func main() {
 		fatalStartup(fmt.Sprintf("Cannot open the JobCard database: %v", err))
 	}
 	defer svc.Close()
+	if settings, settingsErr := svc.GetSettings(); settingsErr == nil && settings.BackupDirectory == "" {
+		settings.BackupDirectory = filepath.Join(filepath.Dir(configPath), "Backups")
+		if _, saveErr := svc.UpdateSettings(settings); saveErr != nil {
+			log.Printf("event=default_backup_directory_not_configured error_type=%T", saveErr)
+		}
+	}
 	if *checkIntegrity {
 		report, err := svc.InspectIntegrity()
 		if err != nil {
@@ -230,7 +236,27 @@ func main() {
 		}
 	}
 	uiURL := appURL(*addr, tlsEnabled)
-	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Templates: tpls, Static: *static, Loopback: loopback, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
+	backupManager, err := backup.NewManager(func() (backup.Options, backup.Schedule, error) {
+		settings, err := svc.GetSettings()
+		if err != nil {
+			return backup.Options{}, backup.Schedule{}, err
+		}
+		return backup.Options{
+			DB: svc.DB, DatabasePath: svc.DBPath, DataDir: svc.DataDir,
+			ClientsDir: svc.ClientsDir, TemplatesDir: *templatesDir,
+		}, backup.Schedule{
+			Enabled: settings.BackupEnabled, Directory: settings.BackupDirectory,
+			IntervalDays: settings.BackupIntervalDays, RetentionCount: settings.BackupRetentionCount,
+		}, nil
+	}, filepath.Join(filepath.Dir(configPath), "backup-status.json"))
+	if err != nil {
+		fatalStartup("Cannot initialize backup status.")
+	}
+	backupCtx, backupCancel := context.WithCancel(context.Background())
+	defer backupCancel()
+	backupManager.Start(backupCtx)
+
+	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("JobCard API on %s | data: %s | clients: %s | templates: %s", apiURL(*addr, tlsEnabled), *dataDir, *clientsDir, *templatesDir)
 	if *static != "" {
 		log.Printf("JobCard UI served from %s at %s", *static, uiURL)

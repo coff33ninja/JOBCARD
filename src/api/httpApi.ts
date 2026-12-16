@@ -21,6 +21,7 @@ import {
   StockAllocationResult,
   StockIntakeInput,
   StockItem,
+  BackupStatus,
 } from './types.ts';
 
 // Zod schemas for runtime response validation
@@ -161,6 +162,10 @@ const SettingsSchema = z.object({
   taxRate: z.number(),
   defaultTermsDays: z.number(),
   quoteValidityDays: z.number(),
+  backupEnabled: z.boolean(),
+  backupDirectory: z.string(),
+  backupIntervalDays: z.number(),
+  backupRetentionCount: z.number(),
   companyLogo: z.string().optional(),
   technicianSignatureImage: z.string().optional(),
 });
@@ -169,6 +174,17 @@ const StorageSchema = z.object({
   dataDir: z.string(),
   dbPath: z.string(),
   clientsDir: z.string(),
+});
+
+const BackupStatusSchema = z.object({
+  enabled: z.boolean(),
+  running: z.boolean(),
+  lastAttemptAt: z.string().optional(),
+  lastSuccessAt: z.string().optional(),
+  nextRunAt: z.string().optional(),
+  lastBackup: z.string().optional(),
+  lastError: z.string().optional(),
+  retainedCount: z.number(),
 });
 
 const CapabilitiesSchema = z.object({
@@ -472,6 +488,15 @@ export class HttpApi implements ApiClient {
 
   async getStorage(): Promise<Storage> {
     return this.request('/storage', { method: 'GET' }, StorageSchema);
+  }
+
+  async getBackupStatus(): Promise<BackupStatus> {
+    return this.request('/backup/status', { method: 'GET' }, BackupStatusSchema);
+  }
+
+  async runBackup(): Promise<BackupStatus> {
+    const result = await this.request<{ status: BackupStatus }>('/backup/run', { method: 'POST' });
+    return result.status;
   }
 
   async getCapabilities(): Promise<Capabilities> {

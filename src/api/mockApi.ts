@@ -21,6 +21,7 @@ import {
   ApiError,
   ISODate,
   ActionApproval,
+  BackupStatus,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import { getTodayISO, addDays, calculateDaysOverdue, parseISODate } from '../domain/dates.ts';
@@ -39,6 +40,7 @@ export class MockApi implements ApiClient {
   private storage: Storage;
   private capabilities: Capabilities;
   private today: ISODate;
+  private backupStatus: BackupStatus = { enabled: false, running: false, retainedCount: 0 };
 
   constructor(seedRaw?: RawSeedData, today: ISODate = getTodayISO()) {
     this.today = today;
@@ -63,6 +65,10 @@ export class MockApi implements ApiClient {
         taxRate: 0,
         defaultTermsDays: 7,
         quoteValidityDays: 14,
+        backupEnabled: false,
+        backupDirectory: '',
+        backupIntervalDays: 1,
+        backupRetentionCount: 14,
       };
       this.storage = {
         dataDir: '%APPDATA%\\JobCard',
@@ -999,6 +1005,26 @@ export class MockApi implements ApiClient {
 
   async getStorage(): Promise<Storage> {
     return { ...this.storage };
+  }
+
+  async getBackupStatus(): Promise<BackupStatus> {
+    return { ...this.backupStatus };
+  }
+
+  async runBackup(): Promise<BackupStatus> {
+    const now = new Date().toISOString();
+    this.backupStatus = {
+      enabled: this.settings.backupEnabled,
+      running: false,
+      lastAttemptAt: now,
+      lastSuccessAt: now,
+      nextRunAt: this.settings.backupEnabled
+        ? new Date(Date.now() + this.settings.backupIntervalDays * 86400000).toISOString()
+        : undefined,
+      lastBackup: 'mock-backup.zip',
+      retainedCount: 1,
+    };
+    return { ...this.backupStatus };
   }
 
   async getCapabilities(): Promise<Capabilities> {

@@ -10,8 +10,10 @@ import {
   Save,
   CheckCircle2,
   AlertCircle,
+  Database,
+  RefreshCw,
 } from 'lucide-react';
-import type { Settings, Storage } from '../api/types.ts';
+import type { Settings, Storage, BackupStatus } from '../api/types.ts';
 import { getApiClient } from '../api/factory.ts';
 import { getTodayISO } from '../domain/dates.ts';
 
@@ -20,6 +22,8 @@ const MAX_BRANDING_IMAGE_BYTES = 256 * 1024;
 export const SettingsView: React.FC = () => {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [storage, setStorage] = useState<Storage | null>(null);
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [runningBackup, setRunningBackup] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -88,13 +92,15 @@ export const SettingsView: React.FC = () => {
     const loadSettings = async () => {
       try {
         setLoading(true);
-        const [settingsData, storageData] = await Promise.all([
+        const [settingsData, storageData, backupData] = await Promise.all([
           api.getSettings(),
           api.getStorage(),
+          api.getBackupStatus(),
         ]);
         if (isMounted) {
           setSettings(settingsData);
           setStorage(storageData);
+          setBackupStatus(backupData);
         }
       } catch (err: unknown) {
         if (isMounted) {
@@ -116,6 +122,23 @@ export const SettingsView: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const refreshBackupStatus = async () => {
+      try {
+        const status = await api.getBackupStatus();
+        if (active) setBackupStatus(status);
+      } catch {
+        // Keep the last known status visible if a background refresh fails.
+      }
+    };
+    const interval = window.setInterval(refreshBackupStatus, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
   const handleCopy = (key: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
@@ -133,6 +156,7 @@ export const SettingsView: React.FC = () => {
       setStatusMsg(null);
       const updated = await api.updateSettings(settings);
       setSettings(updated);
+      setBackupStatus(await api.getBackupStatus());
       setStatusMsg({ type: 'success', text: 'Settings updated successfully.' });
     } catch (err: unknown) {
       setStatusMsg({
@@ -143,6 +167,25 @@ export const SettingsView: React.FC = () => {
       setSaving(false);
     }
   };
+
+  const handleRunBackup = async () => {
+    try {
+      setRunningBackup(true);
+      setStatusMsg(null);
+      const status = await api.runBackup();
+      setBackupStatus(status);
+      setStatusMsg({ type: 'success', text: 'Backup created and verified successfully.' });
+    } catch (err: unknown) {
+      try { setBackupStatus(await api.getBackupStatus()); } catch { /* retain the last known status */ }
+      setStatusMsg({ type: 'error', text: err instanceof Error ? err.message : 'Backup failed.' });
+    } finally {
+      setRunningBackup(false);
+    }
+  };
+
+  const formatBackupTime = (value?: string) => value
+    ? new Date(value).toLocaleString()
+    : 'Never';
 
   const handleDownloadRegister = async () => {
     try {
@@ -424,6 +467,99 @@ export const SettingsView: React.FC = () => {
                 onChange={(e) => setSettings({ ...settings, quoteValidityDays: parseInt(e.target.value, 10) || 14 })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md focus:bg-white text-xs"
               />
+            </div>
+          </div>
+        </div>
+
+        {/* Automated Backup & Recovery */}
+        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs space-y-4">
+          <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+            <Database className="w-4 h-4 text-indigo-600" />
+            <h2 className="text-sm font-bold text-slate-800">Automatic Backups & Recovery</h2>
+          </div>
+          <p className="text-xs text-slate-500">
+            Backups contain the database, client files, and document templates. Choose a separate folder, ideally on another physical drive or trusted backup volume. Cloud-sync folders may provide off-device copies, but their sharing and retention settings are outside JobCard's control.
+          </p>
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+            <input
+              type="checkbox"
+              checked={settings.backupEnabled}
+              onChange={(e) => setSettings({ ...settings, backupEnabled: e.target.checked })}
+              className="rounded border-slate-300"
+            />
+            Enable automatic backups
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div className="sm:col-span-3">
+              <label htmlFor="backup-directory" className="block font-semibold text-slate-700 mb-1">
+                Backup folder (absolute path)
+              </label>
+              <input
+                id="backup-directory"
+                type="text"
+                value={settings.backupDirectory}
+                onChange={(e) => setSettings({ ...settings, backupDirectory: e.target.value })}
+                placeholder="e.g. D:\\JobCard Backups"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md focus:bg-white text-xs font-mono"
+              />
+              <p className="mt-1 text-[10px] text-slate-500">
+                Must be outside the application data and client-file folders. The app will also reject a destination inside the templates folder.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="backup-interval" className="block font-semibold text-slate-700 mb-1">Run every (days)</label>
+              <input
+                id="backup-interval"
+                type="number"
+                min="1"
+                max="365"
+                value={settings.backupIntervalDays}
+                onChange={(e) => setSettings({ ...settings, backupIntervalDays: Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="backup-retention" className="block font-semibold text-slate-700 mb-1">Keep verified backups</label>
+              <input
+                id="backup-retention"
+                type="number"
+                min="1"
+                max="100"
+                value={settings.backupRetentionCount}
+                onChange={(e) => setSettings({ ...settings, backupRetentionCount: Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-xs"
+              />
+            </div>
+          </div>
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-semibold text-slate-700">Automatic schedule</span>
+              <span className={backupStatus?.enabled ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+                {backupStatus?.enabled ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-600">
+              <div>Last successful backup: <strong>{formatBackupTime(backupStatus?.lastSuccessAt)}</strong></div>
+              <div>Next scheduled run: <strong>{backupStatus?.enabled ? formatBackupTime(backupStatus.nextRunAt) : 'Not scheduled'}</strong></div>
+              <div>Verified archives retained: <strong>{backupStatus?.retainedCount ?? 0}</strong></div>
+              <div>Most recent archive: <strong className="font-mono">{backupStatus?.lastBackup || 'None'}</strong></div>
+            </div>
+            {backupStatus?.lastError && (
+              <p role="alert" className="text-rose-700">{backupStatus.lastError}</p>
+            )}
+            <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[10px] text-slate-500">
+                Manual backup is available once a separate destination folder is configured.
+              </span>
+              <button
+                type="button"
+                onClick={handleRunBackup}
+                disabled={runningBackup || backupStatus?.running || !settings.backupDirectory.trim()}
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-slate-900 text-white font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${runningBackup ? 'animate-spin' : ''}`} />
+                {runningBackup ? 'Creating backup...' : 'Create backup now'}
+              </button>
             </div>
           </div>
         </div>

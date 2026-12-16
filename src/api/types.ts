@@ -216,6 +216,10 @@ export interface Settings {
   taxRate: number; // 0 = non-VAT vendor
   defaultTermsDays: number;
   quoteValidityDays: number;
+  backupEnabled: boolean;
+  backupDirectory: string;
+  backupIntervalDays: number;
+  backupRetentionCount: number;
   companyLogo?: string;
   technicianSignatureImage?: string;
 }
@@ -224,6 +228,17 @@ export interface Storage {
   dataDir: string;
   dbPath: string;
   clientsDir: string;
+}
+
+export interface BackupStatus {
+  enabled: boolean;
+  running: boolean;
+  lastAttemptAt?: string;
+  lastSuccessAt?: string;
+  nextRunAt?: string;
+  lastBackup?: string;
+  lastError?: string;
+  retainedCount: number;
 }
 
 export interface Capabilities {

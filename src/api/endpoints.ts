@@ -290,6 +290,22 @@ export const ENDPOINTS: EndpointDefinition[] = [
   },
   {
     method: 'GET',
+    path: '/backup/status',
+    clientMethod: 'getBackupStatus',
+    mcpTool: 'application-only',
+    doc: 'docs/api/backup/status.md',
+    summary: 'Get scheduled backup status',
+  },
+  {
+    method: 'POST',
+    path: '/backup/run',
+    clientMethod: 'runBackup',
+    mcpTool: 'application-only',
+    doc: 'docs/api/backup/run.md',
+    summary: 'Create and verify a backup immediately',
+  },
+  {
+    method: 'GET',
     path: '/storage',
     clientMethod: 'getStorage',
     mcpTool: 'get_storage',

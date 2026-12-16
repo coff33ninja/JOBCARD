@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"jobcard/internal/backup"
 	"jobcard/internal/core"
 	"jobcard/internal/export"
 )
@@ -21,6 +22,7 @@ import (
 // Server serves the JobCard API and optional static frontend.
 type Server struct {
 	Svc       *core.Service
+	Backup    *backup.Manager
 	Templates export.Templates // editable .docx layouts
 	Static    string           // optional: directory with the built UI (dist)
 
@@ -71,6 +73,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+v+"/approvals/history", s.listActionApprovalHistory)
 	mux.HandleFunc("POST "+v+"/approvals/{id}/decision", s.decideActionApproval)
 	mux.HandleFunc("POST "+v+"/approvals/{id}/reconciliation", s.reconcileActionApproval)
+	mux.HandleFunc("GET "+v+"/backup/status", s.backupStatus)
+	mux.HandleFunc("POST "+v+"/backup/run", s.runBackup)
 	mux.HandleFunc("GET "+v+"/settings", s.getSettings)
 	mux.HandleFunc("PUT "+v+"/settings", s.putSettings)
 	mux.HandleFunc("GET "+v+"/storage", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, s.Svc.Storage()) })
@@ -483,6 +487,28 @@ func (s *Server) reveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "path": folder})
+}
+
+func (s *Server) backupStatus(w http.ResponseWriter, _ *http.Request) {
+	if s.Backup == nil {
+		writeJSON(w, http.StatusOK, backup.Status{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Backup.Status())
+}
+
+func (s *Server) runBackup(w http.ResponseWriter, r *http.Request) {
+	if s.Backup == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "BACKUP_UNAVAILABLE", Message: "Backup service is unavailable"})
+		return
+	}
+	manifest, err := s.Backup.RunNow(r.Context())
+	if err != nil {
+		log.Printf("event=backup_run_failed error_type=%T", err)
+		writeErr(w, &core.AppError{Status: http.StatusInternalServerError, Code: "BACKUP_FAILED", Message: "Backup could not be completed. Check the backup status and application log."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "createdAt": manifest.CreatedAt, "entries": len(manifest.Entries), "status": s.Backup.Status()})
 }
 
 // ---------- dashboard / settings / register ----------

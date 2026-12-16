@@ -113,7 +113,7 @@ func TestCreateRejectsDatabaseAsOutput(t *testing.T) {
 	}
 }
 
-func TestCreateBackupInsideDataDirDoesNotArchiveItsOwnTemporaryFile(t *testing.T) {
+func TestCreateRejectsBackupInsideSourceDirectory(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "data")
 	if err := os.MkdirAll(data, 0700); err != nil {
@@ -128,18 +128,9 @@ func TestCreateBackupInsideDataDirDoesNotArchiveItsOwnTemporaryFile(t *testing.T
 	if _, err := db.Exec("CREATE TABLE records (id INTEGER PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(data, "backup.zip")
-	manifest, err := Create(context.Background(), Options{DB: db, DatabasePath: dbPath, DataDir: data, OutputPath: out})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range manifest.Entries {
-		if strings.Contains(entry.Path, "backup.zip") {
-			t.Fatalf("backup included its own output: %s", entry.Path)
-		}
-	}
-	if _, err := Verify(context.Background(), out); err != nil {
-		t.Fatal(err)
+	out := filepath.Join(data, "backups", "backup.zip")
+	if _, err := Create(context.Background(), Options{DB: db, DatabasePath: dbPath, DataDir: data, OutputPath: out}); err == nil || !strings.Contains(err.Error(), "outside application data") {
+		t.Fatalf("Create error = %v, want recursive-backup destination refusal", err)
 	}
 }
 

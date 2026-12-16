@@ -64,6 +64,18 @@ func Create(ctx context.Context, o Options) (Manifest, error) {
 	if samePath(output, o.DatabasePath) {
 		return empty, errors.New("backup output cannot overwrite the live database")
 	}
+	for _, sourceRoot := range []string{o.DataDir, o.ClientsDir, o.TemplatesDir} {
+		if strings.TrimSpace(sourceRoot) == "" {
+			continue
+		}
+		sourceAbs, err := filepath.Abs(sourceRoot)
+		if err != nil {
+			return empty, fmt.Errorf("resolve backup source directory: %w", err)
+		}
+		if pathContains(sourceAbs, output) {
+			return empty, errors.New("backup destination must be outside application data, client files, and templates to prevent recursive backups")
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(output), 0700); err != nil {
 		return empty, fmt.Errorf("create backup destination: %w", err)
 	}

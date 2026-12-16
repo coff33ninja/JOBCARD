@@ -122,6 +122,10 @@ type Settings struct {
 	TaxRate                  float64 `json:"taxRate"`
 	DefaultTermsDays         int     `json:"defaultTermsDays"`
 	QuoteValidityDays        int     `json:"quoteValidityDays"`
+	BackupEnabled            bool    `json:"backupEnabled"`
+	BackupDirectory          string  `json:"backupDirectory"`
+	BackupIntervalDays       int     `json:"backupIntervalDays"`
+	BackupRetentionCount     int     `json:"backupRetentionCount"`
 	CompanyLogo              string  `json:"companyLogo,omitempty"`
 	TechnicianSignatureImage string  `json:"technicianSignatureImage,omitempty"`
 }

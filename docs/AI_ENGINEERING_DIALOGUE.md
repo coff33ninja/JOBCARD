@@ -1882,3 +1882,41 @@ This is a targeted sanitization pass, not completion of the structured logging p
 - This engineering dialogue (appended)
 
 No live customer data or configured database was accessed. No commit or push has been performed for this slice yet.
+
+## 2026-12-16: Scheduled backup management implementation
+
+ChatGPT implementation checkpoint, following the existing verified backup/restore package:
+
+- Added a serialized backup manager with startup scheduling, minute-based schedule checks, a one-hour retry after a failed attempt, persisted status, manual execution, archive verification, and verified-archive retention.
+- Added settings for enablement, absolute destination path, interval (1–365 days), and retention count (1–100). Backup destinations are rejected when they overlap the application data or client-files folders; the backup package also refuses destinations inside configured source roots, including editable templates.
+- Added authenticated API routes for backup status and manual execution.
+- Added Settings UI for configuration, last/next run, retained archive count, latest archive name, safe error display, and manual backup creation.
+- Added synthetic tests for settings validation, API status/manual execution, backup verification, status persistence, retention, immediate first scheduled run, and bounded retry after a failed attempt.
+- Updated backup/recovery operational documentation and the production-readiness roadmap.
+
+Validation on KUSANAGI:
+- `gofmt` on touched Go files: completed.
+- `go test -count=1 ./...` from `backend`: PASS (full suite, exit 0).
+- `go vet ./...` from `backend`: PASS (exit 0).
+- Windows executable build from `backend`: PASS (exit 0); temporary validation executable removed.
+- `npm run typecheck`: PASS (exit 0).
+- `npm test -- --run`: PASS (exit 0).
+- `npm run build` and `npm run build:desktop`: PASS (exit 0).
+- `git diff --check`: PASS; only Git's expected LF/CRLF conversion warnings were emitted.
+
+Scope and limits:
+- This is synthetic automated test/build evidence, not installed-app acceptance.
+- A custom Windows backup destination inherits its parent ACL. JobCard does not rewrite ACLs on custom destinations; operators must verify access restrictions. The default destination is under the per-user launcher configuration directory.
+- Automatic execution requires the JobCard process to be running. No Windows service, scheduled task, wake-from-sleep, remote replication guarantee, or power-loss durability claim is made.
+- The TODO item remains open for browser/installed desktop, restart, and custom-destination acceptance.
+- No commit or push was made in this checkpoint.
+
+### Follow-up: isolated Windows executable acceptance
+
+After the implementation checkpoint above, a fresh Windows executable was exercised with a unique temporary `APPDATA` root and isolated SQLite database:
+
+- Settings API accepted and persisted enabled backup configuration with a separate destination, one-day interval and one-archive retention.
+- `POST /api/v1/backup/run` created an archive; the archive existed at the configured destination and the executable's independent `--verify-backup` command passed (5 entries).
+- The process was restarted after moving only the isolated test's backup-status file aside. The startup scheduler created a fresh verified archive and retention left exactly one archive.
+- Both executable acceptance runs passed. The process was stopped; no configured/live JobCard database or customer data was touched.
+- A visual Settings browser walkthrough was not performed. No Ego Browser control tool is exposed in this session; this does not change the successful executable/API evidence or the remaining visual UI acceptance requirement.
