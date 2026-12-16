@@ -886,3 +886,118 @@ func TestConcurrentDocumentIssuingAcrossServiceInstances(t *testing.T) {
 		t.Fatalf("issued %d unique invoices, want %d", len(seen), count)
 	}
 }
+
+func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.T) {
+	s := newTestService(t)
+	clientA := mustClient(t, s)
+	clientB, err := s.CreateClient(ClientInput{Name: str("Second Test Client")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := draft(t, s, "jobcard", clientA.ID, 1000)
+	quote := draft(t, s, "quotation", clientB.ID, 2000)
+	invoice := draft(t, s, "invoice", clientA.ID, 3000)
+
+	if _, err := s.DB.Exec("UPDATE documents SET job_card_id=?,quotation_id=?,revision_of_quotation_id=? WHERE id=?",
+		quote.ID, quote.ID, quote.ID, invoice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO payments(id,document_id,date,amount_cents,method,reference) VALUES('legacy-payment',?,'2026-11-08',100,'cash','')", quote.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("PRAGMA foreign_keys=OFF"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE documents SET client_id='missing-client' WHERE id=?", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := s.InspectIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, finding := range report.Findings {
+		found[finding.Code] = true
+	}
+	for _, code := range []string{
+		"SQLITE_FOREIGN_KEY_VIOLATION",
+		"JOB_CARD_LINK_INVALID",
+		"QUOTATION_LINK_INVALID",
+		"REVISION_LINK_INVALID",
+		"PAYMENT_DOCUMENT_TYPE_INVALID",
+	} {
+		if !found[code] {
+			t.Errorf("integrity report missing %s: %+v", code, report.Findings)
+		}
+	}
+}
+
+func TestInspectIntegrityReturnsNoFindingsForValidDatabase(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	job := draft(t, s, "jobcard", client.ID, 1000)
+	quote, err := s.CreateDraft(DraftInput{Type: str("quotation"), ClientID: str(client.ID), Reference: str("Quote"), JobCardID: str(job.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CreateDraft(DraftInput{Type: str("invoice"), ClientID: str(client.ID), Reference: str("Invoice"), QuotationID: str(quote.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := s.InspectIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 0 {
+		t.Fatalf("valid database has findings: %+v", report.Findings)
+	}
+}
+
+func TestInspectIntegrityReportsStockLinkAndOverAllocationViolations(t *testing.T) {
+	s := newTestService(t)
+	clientA := mustClient(t, s)
+	clientB, err := s.CreateClient(ClientInput{Name: str("Stock Test Client B")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "purchase", Supplier: "Test Supplier",
+		Items: []StockIntakeLineInput{{Description: "SSD", Quantity: 2, UnitCostCents: 1000, MarkupPercent: 8}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("stock items = %d, want 1", len(items))
+	}
+	allocation, err := s.AllocateStock(items[0].ID, clientA.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherInvoice := draft(t, s, "invoice", clientB.ID, 2000)
+	if _, err := s.DB.Exec("UPDATE stock_invoice_links SET invoice_id=? WHERE client_id=?", otherInvoice.ID, clientA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE stock_allocations SET client_id=?,quantity=3 WHERE invoice_id=?", clientB.ID, allocation.Document.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := s.InspectIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, finding := range report.Findings {
+		found[finding.Code] = true
+	}
+	for _, code := range []string{"STOCK_INVOICE_LINK_INVALID", "STOCK_ALLOCATION_INVOICE_INVALID", "STOCK_ALLOCATION_EXCEEDS_INTAKE"} {
+		if !found[code] {
+			t.Errorf("integrity report missing %s: %+v", code, report.Findings)
+		}
+	}
+}

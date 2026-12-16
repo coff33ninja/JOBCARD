@@ -47,6 +47,7 @@ func main() {
 		verifyBackupPath = flag.String("verify-backup", "", "verify a backup archive, then exit")
 		restorePath      = flag.String("restore", "", "restore a verified backup into a new directory, then exit")
 		restoreTo        = flag.String("restore-to", "", "new, unused parent directory for --restore")
+		checkIntegrity   = flag.Bool("check-integrity", false, "scan database relationships and foreign keys, then exit")
 		todayFlag        = flag.String("today", "", "override today's date (YYYY-MM-DD) for testing")
 		static           = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
 		showTray         = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
@@ -60,11 +61,14 @@ func main() {
 	if *restorePath == "" && *restoreTo != "" {
 		fatalStartup("--restore-to can only be used with --restore")
 	}
-	if *restorePath != "" && (*backupPath != "" || *verifyBackupPath != "" || *seedPath != "" || *importServices != "" || *mcpMode) {
+	if *restorePath != "" && (*backupPath != "" || *verifyBackupPath != "" || *checkIntegrity || *seedPath != "" || *importServices != "" || *mcpMode) {
 		fatalStartup("--restore cannot be combined with other maintenance modes")
 	}
-	if *backupPath != "" && (*seedPath != "" || *importServices != "" || *mcpMode) {
+	if *backupPath != "" && (*checkIntegrity || *seedPath != "" || *importServices != "" || *mcpMode) {
 		fatalStartup("--backup cannot be combined with --seed, --import-services, or --mcp")
+	}
+	if *checkIntegrity && (*backupPath != "" || *verifyBackupPath != "" || *seedPath != "" || *importServices != "" || *mcpMode) {
+		fatalStartup("--check-integrity cannot be combined with other maintenance modes")
 	}
 	if *backupPath != "" && *verifyBackupPath != "" {
 		fatalStartup("Use either --backup or --verify-backup, not both")
@@ -111,6 +115,11 @@ func main() {
 	}
 	config = applyFolderOverrides(config, *dataDir, *clientsDir, *templatesDir)
 	*dataDir, *clientsDir, *templatesDir = config.DataDir, config.ClientsDir, config.TemplatesDir
+	if *checkIntegrity {
+		if _, err := os.Stat(filepath.Join(*dataDir, "jobcard.sqlite")); err != nil {
+			fatalStartup(fmt.Sprintf("Integrity scan requires an existing database: %v", err))
+		}
+	}
 
 	today := func() string { return time.Now().Format("2006-01-02") }
 	if *todayFlag != "" {
@@ -129,6 +138,21 @@ func main() {
 		fatalStartup(fmt.Sprintf("Cannot open the JobCard database: %v", err))
 	}
 	defer svc.Close()
+	if *checkIntegrity {
+		report, err := svc.InspectIntegrity()
+		if err != nil {
+			fatalStartup(fmt.Sprintf("Integrity scan failed: %v", err))
+		}
+		fmt.Println("Integrity scan complete:", len(report.Findings), "finding(s)")
+		for _, finding := range report.Findings {
+			fmt.Println(finding.Code, "|", finding.Table, "|", finding.RecordID, "|", finding.Detail)
+		}
+		if len(report.Findings) > 0 {
+			_ = svc.Close()
+			os.Exit(2)
+		}
+		return
+	}
 
 	tpls := export.Templates{Dir: *templatesDir}
 	if created, err := tpls.Ensure(); err != nil {
