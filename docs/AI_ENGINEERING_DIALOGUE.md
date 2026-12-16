@@ -1977,6 +1977,6 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - The pending-approval list and recent-approval history previously expired requests with standalone UPDATE statements. These status transitions did not append an audit event.
 - Added `expireActionApprovals` to select due requests, conditionally transition each request, and insert its `action_approval_expired` audit event inside the same SQLite transaction.
 - Both pending and approved expiry paths now roll back their status change if audit insertion fails. Tests inject an audit trigger failure, assert the original status and audit table remain unchanged, then remove the trigger and verify exactly one expiry event is committed.
-- Focused tests: `go test -count=1 ./internal/core -run 'TestList(Pending|Recent)ActionApprovalsExpiryAuditIsAtomic'` - PASS.
+- Focused audit rollback tests and a two-caller concurrency test: `go test -count=10 ./internal/core -run 'Test(List(Pending|Recent)ActionApprovalsExpiryAuditIsAtomic|ConcurrentPendingApprovalExpiryWritesOneAuditEvent)'` - PASS (10 runs). The concurrent readers create exactly one expiry audit event.
 - Full `go test -count=1 ./...`: PASS. `go vet ./...`: PASS. Windows executable build: PASS, SHA-256 `73491F2375ABDFB54073CC0FC19BC8534268EBD0CF6D9F9A319056B9A5F55535`.
 - Updated `docs/mcp.md`: its old `confirm=true` approval description was inaccurate. It now documents the actual app-mediated approval flow, all current tool families, and redacted audit details.

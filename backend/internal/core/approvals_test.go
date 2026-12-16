@@ -3,6 +3,7 @@ package core
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -864,5 +865,57 @@ func TestListRecentActionApprovalsExpiryAuditIsAtomic(t *testing.T) {
 	}
 	if auditCount != 1 {
 		t.Fatalf("successful expiry wrote %d audit entries, want 1", auditCount)
+	}
+}
+
+func TestConcurrentPendingApprovalExpiryWritesOneAuditEvent(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue invoice", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", approval.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			pending, err := s.ListPendingActionApprovals()
+			if err == nil && len(pending) != 0 {
+				err = fmt.Errorf("expired approval remained pending: %+v", pending)
+			}
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var auditCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='action_approval_expired' AND target=?", approval.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("concurrent expiry wrote %d audit entries, want exactly 1", auditCount)
+	}
+	got, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "expired" {
+		t.Fatalf("concurrent expiry status = %q, want expired", got.Status)
 	}
 }
