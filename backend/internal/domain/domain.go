@@ -27,6 +27,13 @@ type Line struct {
 	Qty            float64 `json:"qty"`
 	UnitPriceCents int64   `json:"unitPriceCents"`
 	TotalCents     int64   `json:"totalCents"`
+
+	// Snapshot of the catalogue service this line was created from (all optional).
+	// PriceBasis "from" means the price is indicative and unconfirmed; set it to "fixed" once agreed.
+	ServiceID           string `json:"serviceId,omitempty"`
+	ServiceCode         string `json:"serviceCode,omitempty"`
+	PriceBasis          string `json:"priceBasis,omitempty"`
+	CataloguePriceCents *int64 `json:"cataloguePriceCents,omitempty"`
 }
 
 type Payment struct {

@@ -1,0 +1,99 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"jobcard/internal/core"
+)
+
+func pickerServer(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	svc, err := core.NewService(dir, filepath.Join(dir, "Clients"), func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Close() })
+	if _, err := svc.ImportServiceCatalogue(filepath.Join("..", "..", "..", "seed", "service-catalogue.json")); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer((&Server{Svc: svc, Loopback: true}).Handler())
+	t.Cleanup(ts.Close)
+	return ts.URL + "/api/v1"
+}
+
+func decodeBody(t *testing.T, res *http.Response, v any) {
+	t.Helper()
+	b, _ := io.ReadAll(res.Body)
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("not JSON (%d): %s", res.StatusCode, b)
+	}
+}
+
+func TestAddServicesEndpoint(t *testing.T) {
+	api := pickerServer(t)
+
+	var client struct{ ID string }
+	decodeBody(t, do(t, "POST", api+"/clients", `{"name":"Picker Client"}`, jsonHdr), &client)
+	var quote struct{ ID string }
+	decodeBody(t, do(t, "POST", api+"/documents", fmt.Sprintf(`{"type":"quotation","clientId":%q,"reference":"Picker"}`, client.ID), jsonHdr), &quote)
+	var svcs []struct {
+		ID, Code   string
+		PriceCents *int64
+	}
+	decodeBody(t, do(t, "GET", api+"/services?q=REM-01", "", nil), &svcs)
+	if len(svcs) == 0 {
+		t.Fatal("catalogue search returned nothing")
+	}
+
+	res := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf(`{"services":[{"serviceId":%q,"qty":2}]}`, svcs[0].ID), jsonHdr)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("status %d: %s", res.StatusCode, b)
+	}
+	var doc struct {
+		Lines []struct {
+			Description         string
+			Qty                 float64
+			TotalCents          int64
+			ServiceCode         string
+			PriceBasis          string
+			CataloguePriceCents *int64
+		}
+		WorkItems  []struct{ Title string }
+		TotalCents int64
+	}
+	decodeBody(t, res, &doc)
+	if len(doc.Lines) != 1 || doc.Lines[0].Qty != 2 || doc.Lines[0].ServiceCode != "REM-01" || doc.Lines[0].CataloguePriceCents == nil {
+		t.Fatalf("line/snapshot not returned: %+v", doc.Lines)
+	}
+	if doc.TotalCents != 2**svcs[0].PriceCents || len(doc.WorkItems) != 1 {
+		t.Fatalf("total %d work items %d", doc.TotalCents, len(doc.WorkItems))
+	}
+
+	var errBody struct{ Error struct{ Code string } }
+	if r := do(t, "POST", api+"/documents/"+quote.ID+"/services", `{"services":[]}`, jsonHdr); r.StatusCode != 400 {
+		t.Fatalf("empty selection: %d", r.StatusCode)
+	}
+	r := do(t, "POST", api+"/documents/missing/services", fmt.Sprintf(`{"services":[{"serviceId":%q}]}`, svcs[0].ID), jsonHdr)
+	decodeBody(t, r, &errBody)
+	if r.StatusCode != 404 || errBody.Error.Code != "NOT_FOUND" {
+		t.Fatalf("unknown document: %d %+v", r.StatusCode, errBody)
+	}
+
+	// once issued the document is locked
+	if r := do(t, "POST", api+"/documents/"+quote.ID+"/issue", "", nil); r.StatusCode != 200 {
+		t.Fatalf("issue: %d", r.StatusCode)
+	}
+	r = do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf(`{"services":[{"serviceId":%q}]}`, svcs[0].ID), jsonHdr)
+	decodeBody(t, r, &errBody)
+	if r.StatusCode != 409 || errBody.Error.Code != "CANNOT_EDIT_ISSUED" {
+		t.Fatalf("issued document: %d %+v", r.StatusCode, errBody)
+	}
+}

@@ -1,0 +1,599 @@
+# Procurement, Suppliers & Couriers — Design and Capability Gaps
+
+Status: design proposal, not implemented
+Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
+Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
+
+Scope: supplier and courier records, purchase and delivery costs, landed cost per part, and a prioritised list of capabilities the app does not have yet.
+
+---
+
+## 1. What exists today
+
+| Table | Columns that matter here | Limitation |
+|---|---|---|
+| `stock_intakes` | `source` (`purchase`/`on_hand`), `supplier` TEXT, `couriered` 0/1, `courier_cost_cents`, `created_at` | Supplier is free text; one courier charge for the whole intake |
+| `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8–10, `courier_allocated_cents` | No serial, no reorder level, no category, no supplier link |
+| `stock_allocations` | `item_id`, `client_id`, `quantity`, `courier_cost_cents`, `invoice_id` | No reservation before allocation |
+| `stock_invoice_links` | `client_id` PK, `invoice_id` | One open draft per client |
+
+Relevant code:
+
+- `backend/internal/core/stock.go` — `ensureStockTables`, `CreateStockIntake`, `allocateCourierCost`, `stockInvoiceLines`
+- `backend/internal/api/server.go` — `/stock` routes
+- `src/views/InventoryView.tsx` — intake form and inventory table
+
+Consequences of the current model:
+
+1. Two purchases from the same shop are unrelated rows. No supplier history, no "last paid", no account terms.
+2. One courier charge covers the whole intake. If half the order is collected and half is delivered, or two couriers are used, the cost cannot be represented.
+3. Courier is always split **pro-rata by item value**. A R899 SSD absorbs 72% of the freight even when the R345 HDD is the heavy item. That distorts margin per part.
+4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
+5. Markup is restricted to 8, 9, or 10 percent by a `CHECK` constraint. A pass-through part at cost, or an accessory at 25%, cannot be recorded.
+6. No purchase order, supplier invoice number, or payment status. You cannot tell whether a supplier has been paid.
+7. No returns, credits, damaged stock, or stock counts. A part used for testing stays "available" forever.
+8. No serial numbers, so warranty on a specific SSD or battery cannot be traced.
+
+---
+
+## 2. Proposed entities
+
+All new tables are additive. `stock_intakes` and its rows are kept; new columns are nullable so the existing live database migrates in place.
+
+### 2.1 `suppliers`
+
+```sql
+CREATE TABLE IF NOT EXISTS suppliers(
+  id             TEXT PRIMARY KEY,
+  name           TEXT NOT NULL,
+  contact_person TEXT NOT NULL DEFAULT '',
+  phone          TEXT NOT NULL DEFAULT '',
+  email          TEXT NOT NULL DEFAULT '',
+  website        TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',
+  vat_number     TEXT NOT NULL DEFAULT '',
+  address        TEXT NOT NULL DEFAULT '',
+  payment_terms_days INTEGER NOT NULL DEFAULT 0,
+  lead_time_days INTEGER NOT NULL DEFAULT 0,
+  notes          TEXT NOT NULL DEFAULT '',
+  archived_at    TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_suppliers_name ON suppliers(lower(name));
+```
+
+Notes:
+
+- `archived_at` mirrors `clients`, so a supplier is archived rather than deleted once purchases reference it.
+- `payment_terms_days` drives "due" dates on supplier invoices.
+- Do **not** add a bank-details column without deciding how it is protected. Supplier banking details are a fraud target.
+
+### 2.2 `couriers` and `courier_services`
+
+A courier is the company; a service is one priced option from that company.
+
+```sql
+CREATE TABLE IF NOT EXISTS couriers(
+  id             TEXT PRIMARY KEY,
+  name           TEXT NOT NULL,
+  phone          TEXT NOT NULL DEFAULT '',
+  email          TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',
+  tracking_url   TEXT NOT NULL DEFAULT '',
+  notes          TEXT NOT NULL DEFAULT '',
+  archived_at    TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS courier_services(
+  id              TEXT PRIMARY KEY,
+  courier_id      TEXT NOT NULL REFERENCES couriers(id) ON DELETE CASCADE,
+  name            TEXT NOT NULL,              -- "Overnight", "Pudo locker", "Local run"
+  pricing_model   TEXT NOT NULL CHECK(pricing_model IN
+                    ('flat','per_kg','per_km','zone','percent_value','manual')),
+  base_cents      INTEGER NOT NULL DEFAULT 0,
+  per_kg_cents    INTEGER NOT NULL DEFAULT 0,
+  per_km_cents    INTEGER NOT NULL DEFAULT 0,
+  minimum_cents   INTEGER NOT NULL DEFAULT 0,
+  free_over_cents INTEGER,                    -- null = no threshold
+  fuel_surcharge_percent REAL NOT NULL DEFAULT 0,
+  zone            TEXT NOT NULL DEFAULT '',
+  notes           TEXT NOT NULL DEFAULT '',
+  archived_at     TEXT,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+```
+
+`pricing_model` is a calculator hint only. The actual cost is always stored on the shipment, because real invoices differ from the rate card. The service record exists so the intake form can prefill a sensible number.
+
+### 2.3 Purchases
+
+Two options:
+
+- **A. Extend `stock_intakes`** with `supplier_id`, `order_date`, `supplier_invoice_number`, `paid_at`.
+- **B. New `purchases` table** that owns lines, shipments and costs, with `stock_intakes` left alone.
+
+Recommendation: **B**, then treat `stock_intakes` as the posting record that `purchases` creates. This keeps the existing allocation code untouched and gives room for multi-line, multi-shipment orders.
+
+```sql
+CREATE TABLE IF NOT EXISTS purchases(
+  id                     TEXT PRIMARY KEY,
+  supplier_id            TEXT REFERENCES suppliers(id),
+  reference              TEXT NOT NULL DEFAULT '',   -- your order reference
+  supplier_invoice_number TEXT NOT NULL DEFAULT '',
+  order_date             TEXT NOT NULL,
+  expected_date          TEXT,
+  received_date          TEXT,
+  status                 TEXT NOT NULL CHECK(status IN
+                           ('draft','ordered','partially_received','received','cancelled')),
+  currency               TEXT NOT NULL DEFAULT 'ZAR',
+  exchange_rate          REAL NOT NULL DEFAULT 1,
+  notes                  TEXT NOT NULL DEFAULT '',
+  paid_at                TEXT,
+  paid_method            TEXT NOT NULL DEFAULT 'EFT',
+  payment_reference      TEXT NOT NULL DEFAULT '',
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchases_supplier ON purchases(supplier_id, order_date);
+
+CREATE TABLE IF NOT EXISTS purchase_lines(
+  id               TEXT PRIMARY KEY,
+  purchase_id      TEXT NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+  description      TEXT NOT NULL,
+  quantity_ordered INTEGER NOT NULL CHECK(quantity_ordered > 0),
+  quantity_received INTEGER NOT NULL DEFAULT 0 CHECK(quantity_received >= 0),
+  unit_cost_cents  INTEGER NOT NULL CHECK(unit_cost_cents >= 0),
+  markup_percent   INTEGER NOT NULL DEFAULT 10 CHECK(markup_percent BETWEEN 0 AND 100),
+  stock_item_id    TEXT REFERENCES stock_items(id),
+  notes            TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_lines_purchase ON purchase_lines(purchase_id);
+```
+
+`purchase_lines.stock_item_id` links a received line to the inventory row it produced. `quantity_received < quantity_ordered` supports backorders.
+
+Note: `stock_items.markup_percent` currently rejects anything outside 8–10. Relaxing that needs a table rebuild in SQLite because the `CHECK` is part of the table definition. Do it once, with a copy-and-rename migration, and keep 10 as the default.
+
+### 2.4 Shipments
+
+One purchase can arrive in several deliveries, by different couriers, at different costs.
+
+```sql
+CREATE TABLE IF NOT EXISTS shipments(
+  id                TEXT PRIMARY KEY,
+  purchase_id       TEXT NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+  courier_id        TEXT REFERENCES couriers(id),
+  courier_service_id TEXT REFERENCES courier_services(id),
+  direction         TEXT NOT NULL DEFAULT 'inbound'
+                      CHECK(direction IN ('inbound','outbound','return')),
+  client_id         TEXT REFERENCES clients(id),      -- outbound to a client
+  waybill_number    TEXT NOT NULL DEFAULT '',
+  dispatched_at     TEXT,
+  delivered_at      TEXT,
+  status            TEXT NOT NULL DEFAULT 'pending'
+                      CHECK(status IN ('pending','in_transit','delivered','failed','returned')),
+  cost_cents        INTEGER NOT NULL DEFAULT 0 CHECK(cost_cents >= 0),
+  charge_to_client  INTEGER NOT NULL DEFAULT 0 CHECK(charge_to_client IN (0,1)),
+  client_charge_cents INTEGER NOT NULL DEFAULT 0,
+  allocation_basis  TEXT NOT NULL DEFAULT 'value'
+                      CHECK(allocation_basis IN ('value','weight','quantity','equal','manual')),
+  notes             TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shipments_purchase ON shipments(purchase_id);
+CREATE INDEX IF NOT EXISTS idx_shipments_client ON shipments(client_id);
+```
+
+`shipment_lines` says which purchase lines and quantities travelled in that shipment. When empty, the shipment covers the whole purchase.
+
+```sql
+CREATE TABLE IF NOT EXISTS shipment_lines(
+  shipment_id     TEXT NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+  purchase_line_id TEXT NOT NULL REFERENCES purchase_lines(id) ON DELETE CASCADE,
+  quantity        INTEGER NOT NULL CHECK(quantity > 0),
+  weight_grams    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(shipment_id, purchase_line_id)
+);
+```
+
+`weight_grams` is what makes weight-based allocation possible. Without it, `allocation_basis = 'weight'` must be rejected.
+
+### 2.5 Other landed-cost components
+
+Freight is not the only add-on. Imports, card fees and handling belong here.
+
+```sql
+CREATE TABLE IF NOT EXISTS purchase_costs(
+  id            TEXT PRIMARY KEY,
+  purchase_id   TEXT NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+  shipment_id   TEXT REFERENCES shipments(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK(kind IN
+                  ('freight','customs','handling','card_fee','insurance','other')),
+  description   TEXT NOT NULL DEFAULT '',
+  amount_cents  INTEGER NOT NULL CHECK(amount_cents >= 0),
+  allocation_basis TEXT NOT NULL DEFAULT 'value'
+                  CHECK(allocation_basis IN ('value','weight','quantity','equal','manual')),
+  created_at    TEXT NOT NULL
+);
+```
+
+Keep `shipments.cost_cents` as the freight convenience field and mirror it into `purchase_costs(kind='freight')`. One of the two should be authoritative; making `purchase_costs` authoritative is cleaner.
+
+### 2.6 Stock adjustments
+
+Damaged, used-for-testing, returned, or counted-short stock.
+
+```sql
+CREATE TABLE IF NOT EXISTS stock_adjustments(
+  id            TEXT PRIMARY KEY,
+  item_id       TEXT NOT NULL REFERENCES stock_items(id),
+  quantity_delta INTEGER NOT NULL CHECK(quantity_delta <> 0),
+  reason        TEXT NOT NULL CHECK(reason IN
+                  ('damaged','lost','internal_use','stock_count','supplier_return',
+                   'warranty_replacement','correction')),
+  note          TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_adjustments_item ON stock_adjustments(item_id);
+```
+
+Available quantity becomes `received - allocated + sum(adjustments)`. No existing column changes, so the current `ListStockItems` query gains one `COALESCE` subquery.
+
+### 2.7 Serials and warranty
+
+```sql
+CREATE TABLE IF NOT EXISTS stock_serials(
+  id            TEXT PRIMARY KEY,
+  item_id       TEXT NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  serial_number TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'available'
+                  CHECK(status IN ('available','allocated','returned','failed')),
+  allocation_id TEXT REFERENCES stock_allocations(id),
+  warranty_until TEXT,
+  notes         TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_serials_unique ON stock_serials(item_id, serial_number);
+```
+
+Only needed for items where a serial exists. A bulk cable intake simply has no rows here.
+
+### 2.8 Supplier returns
+
+```sql
+CREATE TABLE IF NOT EXISTS supplier_returns(
+  id             TEXT PRIMARY KEY,
+  supplier_id    TEXT NOT NULL REFERENCES suppliers(id),
+  purchase_id    TEXT REFERENCES purchases(id),
+  item_id        TEXT REFERENCES stock_items(id),
+  quantity       INTEGER NOT NULL CHECK(quantity > 0),
+  reason         TEXT NOT NULL DEFAULT '',
+  credit_cents   INTEGER NOT NULL DEFAULT 0 CHECK(credit_cents >= 0),
+  credit_received_at TEXT,
+  status         TEXT NOT NULL DEFAULT 'open'
+                   CHECK(status IN ('open','sent','credited','rejected')),
+  created_at     TEXT NOT NULL
+);
+```
+
+### 2.9 Optional: reservation before allocation
+
+`allocate_stock` currently moves stock straight onto a draft invoice. If a part is ordered for a specific job and must not be sold to someone else, reserve it:
+
+```sql
+CREATE TABLE IF NOT EXISTS stock_reservations(
+  id         TEXT PRIMARY KEY,
+  item_id    TEXT NOT NULL REFERENCES stock_items(id),
+  client_id  TEXT NOT NULL REFERENCES clients(id),
+  document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+  quantity   INTEGER NOT NULL CHECK(quantity > 0),
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+```
+
+Available-to-promise = available − reserved. Allocation consumes the reservation instead of creating a second one.
+
+### 2.10 Link documents to the purchase
+
+Only if you want a job card to show "part ordered, awaiting delivery":
+
+```sql
+ALTER TABLE documents ADD COLUMN purchase_id TEXT REFERENCES purchases(id);
+```
+
+Safe in SQLite: nullable, no default rewrite.
+
+---
+
+## 3. Cost models and allocation
+
+| Model | Use when | Formula |
+|---|---|---|
+| `flat` | One box, any contents | `cost = base_cents` |
+| `per_kg` | Courier quotes by mass | `cost = base + ceil(kg) × per_kg` |
+| `per_km` | Local run or own vehicle | `cost = base + km × per_km` |
+| `zone` | National rate card | Look up `zone` on the service |
+| `percent_value` | Insured shipment | `cost = value × rate` |
+| `manual` | Invoice differs from the card | Enter the invoice amount |
+
+Allocation of a shipment cost across lines:
+
+| Basis | Rule | Use when |
+|---|---|---|
+| `value` | Pro-rata by line value | Default, current behaviour |
+| `weight` | Pro-rata by `weight_grams` | Heavy cheap items |
+| `quantity` | Pro-rata by units | Identical items |
+| `equal` | Even split | Similar items |
+| `manual` | Cents entered per line | Invoice states it |
+
+Two additional rules that the current model cannot express:
+
+1. **Pass-through.** `charge_to_client = 1` keeps the courier cost out of the item's landed cost and adds a separate invoice line at `client_charge_cents`, with no markup. `INV-2026-001`'s R75 is exactly this.
+2. **Absorbed.** `charge_to_client = 0` rolls the cost into the item price, which is today's behaviour.
+
+The same distinction applies to `purchase_costs(kind='card_fee')`: a 3% card fee on a supplier payment is a real cost but should not appear on a client invoice.
+
+---
+
+## 4. Landed cost
+
+Per unit, before markup:
+
+```text
+landed_unit_cents =
+    purchase_unit_cost_cents × exchange_rate
+  + allocated_freight_cents / quantity
+  + allocated_other_costs_cents / quantity
+  + (import VAT or duty, if recorded)
+```
+
+Selling price stays `applyMarkup(landed_unit_cents, markup_percent)`, rounded half up, matching `stock.go`.
+
+Worked examples using real rows:
+
+**Tertia SSD** — cost R899.09, one of two lines, courier R75 charged to the client separately.
+
+- Absorbed model: `899.09 + 75` split by value gives the SSD about R54 of freight, so landed R953 and a 10% price of R1,048. That is **not** what was invoiced.
+- Pass-through model: landed R899.09 → R989.00, and a separate R75 courier line. Total R1,064. This matches the invoice.
+
+**Tertia HDD** — cost R345.45 → R380.00 at 10%. Under the same pass-through model the R75 is not attached to either part.
+
+**Lizel battery** — R1,181.82 already includes courier. Record it as a single cost with `charge_to_client = 0` and no shipment, or as R1,106.82 plus R75 freight. Either produces R1,300.00 at 10%, but only the second records the courier as a separate cost. Prefer the second when the courier invoice exists.
+
+**Split shipment** — one order, two deliveries: R120 courier for the SSD, R60 for the HDD. With `shipments` and `shipment_lines`, each part carries its real R120 or R60 instead of a value-weighted average.
+
+---
+
+## 5. API
+
+Follow the existing `/api/v1` shape and the `/stock` grouping.
+
+### Suppliers
+
+- `GET /stock/suppliers?includeArchived=false`
+- `POST /stock/suppliers`
+- `PUT /stock/suppliers/{id}`
+- `POST /stock/suppliers/{id}/archive`
+- `POST /stock/suppliers/{id}/restore`
+
+### Couriers
+
+- `GET /stock/couriers`
+- `POST /stock/couriers`
+- `PUT /stock/couriers/{id}`
+- `POST /stock/couriers/{id}/services`
+- `PUT /stock/courier-services/{id}`
+
+### Purchases
+
+- `GET /stock/purchases?supplierId=&status=&from=&to=`
+- `POST /stock/purchases` — creates the purchase and its lines
+- `GET /stock/purchases/{id}` — lines, shipments, costs, received quantities, total landed cost
+- `PUT /stock/purchases/{id}` — only while `status` is `draft` or `ordered`
+- `POST /stock/purchases/{id}/receive` — `{ "lines": [{ "lineId": "...", "quantity": 1 }], "shipmentId": "..." }`, creates or extends `stock_items`
+- `POST /stock/purchases/{id}/shipments`
+- `POST /stock/purchases/{id}/costs`
+- `POST /stock/purchases/{id}/mark-paid`
+
+### Inventory
+
+- `POST /stock/items/{id}/adjust` — `{ "quantityDelta": -1, "reason": "damaged", "note": "..." }`
+- `POST /stock/items/{id}/reserve` / `DELETE /stock/reservations/{id}`
+- `POST /stock/items/{id}/serials`
+- `POST /stock/returns` — supplier return and credit
+
+`POST /stock/intakes` stays. It becomes the shortcut for "simple purchase, one delivery", and internally writes a `purchases` row with one line and one shipment.
+
+Error shape is unchanged:
+
+```json
+{ "error": { "code": "VALIDATION_FAILED", "message": "...", "fields": { "supplierId": "Required" } } }
+```
+
+New codes: `INSUFFICIENT_STOCK` already exists; add `PURCHASE_NOT_EDITABLE`, `SHIPMENT_WEIGHT_REQUIRED`, `SERIAL_ALREADY_ALLOCATED`.
+
+---
+
+## 6. UI
+
+### Inventory intake
+
+```text
+Source        [ Purchased v ] [ Already on hand ]
+Supplier      [ The Courier Guy... v ] (+)     Terms: 30 days
+Order ref     [ PO-2026-014 ]
+Supplier inv. [ INV-88213 ]                    [ ] Already paid
+Date          [ 2026-11-12 ]
+
+Items
+  Description            Qty  Unit cost  Markup  Weight  Serial?
+  1TB SSD                 1   R899.09    10%     120 g   [ ]
+  Secondary 1TB HDD       1   R345.45    10%     380 g   [ ]
+
+Delivery
+  [x] Couriered
+  Courier      [ The Courier Guy v ]  Service [ Overnight v ]
+  Waybill      [ TC123456789 ]
+  Cost         R [ 75.00 ]   Basis [ Value | Weight | Qty | Equal | Manual ]
+  [x] Charge to client as a separate line     Client charge R [ 75.00 ]
+```
+
+Changing `Basis` recalculates the preview line "SSD landed R899.09 → sells R989.00". The preview must match what `stockInvoiceLines` will write, or the form and the backend will disagree.
+
+### Inventory table
+
+Add columns for supplier, serial count, reorder level, and a status chip: `Available`, `Reserved`, `Low`, `Out`. Filters: supplier, category, low stock only.
+
+Actions per row: Adjust, Reserve, View serials, Allocate (existing).
+
+### New screens
+
+- **Suppliers** — list with outstanding balance and last purchase date; detail with purchase history.
+- **Couriers** — rate cards per service.
+- **Purchases** — list with status (`ordered`, awaiting, received, unpaid); detail with timeline of shipments and costs.
+
+Keep these as drawers inside Inventory rather than new sidebar items if you want to limit navigation. The app currently has 6 views; suppliers and couriers do not each deserve a sidebar entry.
+
+### Job card
+
+Show a "Parts" block: `Ordered 12 Nov · Courier: The Courier Guy · Waybill TC123456789 · Expected 14 Nov`. This answers "where is the client's part" without opening Inventory.
+
+---
+
+## 7. Migration
+
+Order in `core.NewService`, after the stock tables:
+
+1. `ensureSupplierTables`
+2. `ensureCourierTables`
+3. `ensurePurchaseTables`
+4. `ensureStockAdjustmentTables`
+5. `ensureSerialTables`
+6. `ensureReservationTables`
+7. `ensureDocumentPurchaseColumn`
+
+All `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` except the two column additions, which need an existence check:
+
+```go
+func ensureColumn(db *sql.DB, table, column, definition string) error {
+    rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+    // scan, match column name, ALTER TABLE if absent
+}
+```
+
+Backfill:
+
+- One `suppliers` row per distinct non-empty `stock_intakes.supplier`, then set `purchases.supplier_id` where the name matches. Leave `stock_intakes.supplier` in place for display.
+- One `purchases` row per existing `stock_intakes` row, status `received`, with matching lines and, if `couriered`, one `shipments` row at `cost_cents = courier_cost_cents` and `allocation_basis = 'value'`. This reproduces today's numbers exactly.
+- No existing `stock_items` row is rewritten.
+
+The markup `CHECK` relaxation, if wanted, is the only destructive step: rebuild `stock_items` into a new table, copy rows, drop, rename. Do it in a transaction and take a backup first.
+
+---
+
+## 8. Acceptance tests
+
+1. Create a supplier with 30-day terms; it appears in the intake dropdown and cannot be hard-deleted once a purchase references it.
+2. Create a purchase with two lines and two shipments from different couriers; each line's landed cost uses only its own shipment.
+3. Record a R75 courier with `charge_to_client = 1`; the item price is unaffected and the draft invoice gains one separate R75 line.
+4. Receive 1 of 2 ordered units; `quantity_received = 1`, status `partially_received`, and only one `stock_items` row is created.
+5. Adjust stock down by 1 for `damaged`; available quantity drops and the allocation still shows the original cost.
+6. Weight allocation cannot be selected when every shipment line has zero weight.
+7. Reserve 1 unit for a client; a second client cannot allocate it, and the error is `INSUFFICIENT_STOCK`.
+8. Pass-through courier produces the same total as `INV-2026-001` (R1,894) when replayed against Tertia's costs.
+9. Lizel's battery at R1,181.82 with 10% still sells at R1,300.00.
+10. Existing `stock_items` rows keep their current costs, markups, and available quantities after migration.
+11. A supplier return of 1 unit with a R200 credit reduces available stock by 1 and records the credit without touching any issued invoice.
+
+---
+
+## 9. Capabilities you are missing
+
+Ordered by what I would build first for a one-person repair business. Effort is relative, not in days.
+
+### Tier 1 — directly reduces money leaking
+
+| Capability | Why it matters | Effort |
+|---|---|---|
+| Supplier and courier records | Stops free-text drift ("Parts Shop" vs "parts shop") and gives purchase history | Low |
+| Supplier invoice number and paid flag | You currently cannot answer "did I pay the SSD supplier?" | Low |
+| Per-shipment courier cost and basis | Wrong freight allocation silently distorts margin per part | Medium |
+| Pass-through courier | Matches how R75 was actually invoiced on 001 | Low |
+| Markup outside 8–10% | Accessories, cables, and at-cost pass-through parts need other rates | Medium (table rebuild) |
+| Stock adjustments | Damaged or used-for-testing parts stay "available" and get sold twice | Low |
+| Low-stock threshold | Prevents quoting a part you no longer have | Low |
+| Payment method plus proof | Already designed in the companion doc | Medium |
+| Bank CSV import and matching | You reconcile FNB notices by hand; amount + reference matching would do most of it | Medium |
+| Client statement with aging | One PDF listing invoices, payments, and 30/60/90 buckets per client | Medium |
+
+### Tier 2 — removes manual work and disputes
+
+| Capability | Why it matters | Effort |
+|---|---|---|
+| Purchase orders and backorders | Shows "ordered, awaiting delivery" on the job card instead of in your head | Medium |
+| Serial and warranty tracking | A battery or SSD warranty claim needs the exact unit and date | Medium |
+| Supplier returns and credits | Recovering money on a failed part is currently invisible | Medium |
+| Job profitability | Revenue minus parts, freight, and expenses per job; you have the parts cost already | Medium |
+| Expense register | Fuel, tools, data, subscriptions, Google Drive; needed before profit means anything | Low |
+| Travel and on-site charge | Remote vs on-site flag, km, callout fee | Low |
+| Labour rate card | R450 and R250 are currently typed from memory each time | Low |
+| Device check-in record | Serial, condition photos, accessories, client signature at drop-off and collection | Medium |
+| Work warranty period | "30-day warranty from invoice date" on the invoice and a reminder before it lapses | Low |
+| Part reservations | Stops selling a part already promised to another job | Low |
+| Quote follow-up reminders | `follow_up_date` exists but nothing surfaces a due list except the panel | Low |
+| Audit log viewer | `audit_log` is written already, but there is no screen | Low |
+
+### Tier 3 — structural, only when volume justifies it
+
+| Capability | Why it matters | Effort |
+|---|---|---|
+| Recurring contract invoicing | Avondrust's R200/month; designed, not built | High |
+| VAT support | Only matters if turnover crosses the registration threshold | High |
+| POPIA retention and deletion | Client data and backups; a written retention rule and a purge tool | Medium |
+| Data-backup verification record | You sell backups; proof that a restore was tested is the deliverable | Medium |
+| Email or WhatsApp delivery tracking | `sent_at`, `viewed_at`, resend link | Medium |
+| Online payment links | SnapScan/Yoco links on invoices; reduces "please send proof" friction | High |
+| Multi-currency | Only if you import directly | High |
+| Parts kits and bundles | SSD + caddy + cloning as one sellable item | Medium |
+| Refurb device resale | Serial, cost, warranty, and sale as one flow | High |
+
+### Two things I would not build
+
+- Timesheets with start/stop timers. A flat labour line matches how you actually bill.
+- A client portal. Local single-user app; the client-facing artifact is the PDF.
+
+---
+
+## 10. Suggested build order
+
+1. `suppliers` + `couriers` + `courier_services`, and switch the intake form to dropdowns.
+2. `purchases` + `purchase_lines` + `shipments`, with the simple intake path writing these rows.
+3. `purchase_costs`, pass-through courier, and the markup constraint relaxation.
+4. `stock_adjustments` + low-stock threshold.
+5. Payment proofs and Cash/EFT markings (companion doc), because it touches the same invoice UI.
+6. Bank CSV import and client statements.
+7. Serials, returns, reservations, and job profitability.
+
+Steps 1–4 do not change any issued document or existing stock row.
+
+---
+
+## 11. Open decisions
+
+| Decision | Recommendation |
+|---|---|
+| New `purchases` table or extend `stock_intakes`? | New table; keep intakes as the simple path |
+| One courier cost per intake or per shipment? | Per shipment |
+| Default allocation basis | `value` for compatibility, `weight` when weights are captured |
+| Pass-through courier default | Off; turn on per shipment |
+| Allow 0% markup? | Yes, but only for `pass_through` lines, not parts |
+| Track supplier bank details? | No, not without an explicit fraud-control decision |
+| Serial tracking for every item? | Only when a serial exists; never require it |
+| Stock valuation method | Weighted average of landed cost; FIFO only if you start holding real volume |
+| Multi-currency | Store `exchange_rate` now, expose the UI later |
+| Where do supplier invoices live? | `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/`, same storage rules as payment proofs |

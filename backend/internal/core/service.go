@@ -158,6 +158,10 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 		db.Close()
 		return nil, fmt.Errorf("migrate stock tables: %w", err)
 	}
+	if err := ensureServiceTables(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate service catalogue tables: %w", err)
+	}
 	s := &Service{DB: db, Today: today, DataDir: dataDir, DBPath: dbPath, ClientsDir: clientsDir}
 	def, _ := json.Marshal(defaultSettings())
 	if _, err := db.Exec(`INSERT OR IGNORE INTO settings(id, json) VALUES(1, ?)`, string(def)); err != nil {
@@ -1291,7 +1295,7 @@ func (s *Service) SetFollowUpDate(id string, followUpDate *string) (domain.Doc, 
 
 func nextNumber(q queryer, docType string, year int) (string, error) {
 	prefix := fmt.Sprintf("%s-%d-", domain.Prefix(docType), year)
-	rows, err := q.Query(`SELECT id,type,number,status,archived_at FROM documents WHERE type=? AND number LIKE ? AND archived_at IS NULL AND status != 'cancelled'`, docType, prefix+"%")
+	rows, err := q.Query(`SELECT id,type,number,status,archived_at FROM documents WHERE type=? AND number LIKE ?`, docType, prefix+"%")
 	if err != nil {
 		return "", err
 	}
@@ -1358,6 +1362,14 @@ func (s *Service) IssueDocument(id, issueDate string) (domain.Doc, error) {
 	}
 	if (d.Type == "invoice" || d.Type == "quotation") && len(d.Lines) == 0 {
 		return d, invalid("At least one line item is required before issuing", map[string]string{"lines": "At least one line item is required"})
+	}
+	if d.Type == "invoice" {
+		for _, l := range d.Lines {
+			if l.PriceBasis == "from" {
+				return d, appErr(http.StatusConflict, "SERVICE_PRICE_UNCONFIRMED",
+					fmt.Sprintf("Confirm the price of %q before issuing: it is still an indicative \"from\" price. Set the line price basis to fixed once the price is agreed", l.Description))
+			}
+		}
 	}
 	st, err := getSettings(tx)
 	if err != nil {

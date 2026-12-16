@@ -35,17 +35,18 @@ var bundledUI embed.FS
 
 func main() {
 	var (
-		addr         = flag.String("addr", "127.0.0.1:8080", "listen address (keep it on localhost: there is no authentication)")
-		dataDir      = flag.String("data-dir", "", "override the remembered data folder")
-		clientsDir   = flag.String("clients-dir", "", "override the remembered client files folder")
-		templatesDir = flag.String("templates-dir", "", "override the remembered editable templates folder")
-		mcpMode      = flag.Bool("mcp", false, "run as an MCP server on stdin/stdout instead of the HTTP API (for Claude Desktop)")
-		seedPath     = flag.String("seed", "", "DEVELOPMENT ONLY: load sample data from this seed.json into an empty database")
-		todayFlag    = flag.String("today", "", "override today's date (YYYY-MM-DD) for testing")
-		static       = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
-		showTray     = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
-		openBrowser  = flag.Bool("open", true, "open the frontend in the default browser after startup")
-		token        = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN); mandatory when --addr is not localhost")
+		addr           = flag.String("addr", "127.0.0.1:8080", "listen address (keep it on localhost: there is no authentication)")
+		dataDir        = flag.String("data-dir", "", "override the remembered data folder")
+		clientsDir     = flag.String("clients-dir", "", "override the remembered client files folder")
+		templatesDir   = flag.String("templates-dir", "", "override the remembered editable templates folder")
+		mcpMode        = flag.Bool("mcp", false, "run as an MCP server on stdin/stdout instead of the HTTP API (for Claude Desktop)")
+		seedPath       = flag.String("seed", "", "DEVELOPMENT ONLY: load sample data from this seed.json into an empty database")
+		importServices = flag.String("import-services", "", "import or update the service catalogue from this JSON file, then exit")
+		todayFlag      = flag.String("today", "", "override today's date (YYYY-MM-DD) for testing")
+		static         = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
+		showTray       = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
+		openBrowser    = flag.Bool("open", true, "open the frontend in the default browser after startup")
+		token          = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN); mandatory when --addr is not localhost")
 	)
 	flag.Parse()
 
@@ -106,6 +107,17 @@ func main() {
 		} else {
 			log.Printf("seed skipped: database already has data")
 		}
+	}
+
+	if *importServices != "" {
+		res, err := svc.ImportServiceCatalogue(*importServices)
+		if err != nil {
+			log.Fatalf("import services: %v", err)
+		}
+		log.Printf("service catalogue imported from %s: %+v", *importServices, res)
+		fmt.Printf("service catalogue: inserted=%d updated=%d unchanged=%d deactivated=%d priceChanges=%d\n",
+			res.Inserted, res.Updated, res.Unchanged, res.Deactivated, res.PriceChanges)
+		return
 	}
 
 	if *mcpMode {

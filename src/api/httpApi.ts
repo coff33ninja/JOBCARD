@@ -45,6 +45,10 @@ const LineItemSchema = z.object({
   qty: z.number(),
   unitPriceCents: z.number(),
   totalCents: z.number(),
+  serviceId: z.string().optional(),
+  serviceCode: z.string().optional(),
+  priceBasis: z.enum(['fixed', 'from', 'per_unit']).optional(),
+  cataloguePriceCents: z.number().optional(),
 });
 
 const PaymentSchema = z.object({

@@ -71,10 +71,14 @@ var draftProps = func() map[string]any {
 			"clientDate":          str("Client sign-off date (YYYY-MM-DD)"),
 		}, "technicianSignature", "technicianDate", "clientSignature", "clientDate"),
 		"lines": arr(obj(map[string]any{
-			"description":    str("Line description"),
-			"detail":         str("Optional secondary line description"),
-			"qty":            num("Quantity, greater than 0"),
-			"unitPriceCents": integer("Unit price in cents, excluding tax"),
+			"description":         str("Line description"),
+			"detail":              str("Optional secondary line description"),
+			"qty":                 num("Quantity, greater than 0"),
+			"unitPriceCents":      integer("Unit price in cents, excluding tax"),
+			"serviceId":           str("Catalogue service ID this line came from. Keep it when rewriting lines"),
+			"serviceCode":         str("Catalogue service code, e.g. ONS-01. Keep it when rewriting lines"),
+			"priceBasis":          enum("Catalogue price basis. \"from\" means the price is indicative and blocks issuing an invoice; set to \"fixed\" only after the price is agreed with the client", "fixed", "from", "per_unit"),
+			"cataloguePriceCents": integer("Catalogue price at the time of selection. Keep it when rewriting lines"),
 		}, "description", "qty", "unitPriceCents"), "Line items. Totals are computed by the server."),
 		"depositCents": integer("Deposit in cents (quotations), or null"),
 		"terms":        str("Payment terms text"),
@@ -501,6 +505,60 @@ func (s *Server) tools() []tool {
 				}
 				p, err := svc.RevealFolder(id.ID)
 				return map[string]any{"success": err == nil, "path": p}, err
+			}},
+		{Name: "list_services", Description: "List the service catalogue (labour and service prices) in category order. Use it to find service IDs for add_services. Prices are in cents; priceBasis fixed/from/per_unit/custom; custom services have no price.",
+			Schema: obj(map[string]any{
+				"category":     str("Category key"),
+				"deliveryMode": enum("Delivery mode", "remote", "onsite", "workshop", "hybrid"),
+				"priceBasis":   enum("Price basis", "fixed", "from", "custom", "per_unit"),
+				"q":            str("Search in name, code and description"),
+				"limit":        integer("Max results (default 40)"),
+			}),
+			Run: func(a json.RawMessage) (any, error) {
+				var in struct {
+					Category, DeliveryMode, PriceBasis, Q string
+					Limit                                 int
+				}
+				if err := decode(a, &in); err != nil {
+					return nil, err
+				}
+				items, err := svc.ListServices(core.ServiceFilter{Category: in.Category, DeliveryMode: in.DeliveryMode, PriceBasis: in.PriceBasis, Query: in.Q})
+				if err != nil {
+					return nil, err
+				}
+				if in.Limit <= 0 {
+					in.Limit = 40
+				}
+				if len(items) > in.Limit {
+					items = items[:in.Limit]
+				}
+				out := make([]map[string]any, 0, len(items))
+				for _, it := range items {
+					out = append(out, map[string]any{
+						"id": it.ID, "code": it.Code, "name": it.Name, "category": it.Category, "deliveryMode": it.DeliveryMode,
+						"priceBasis": it.PriceBasis, "priceCents": it.PriceCents, "priceUnit": it.PriceUnit,
+						"durationText": it.DurationText, "quoteRequired": it.QuoteRequired,
+					})
+				}
+				return out, nil
+			}},
+		{Name: "add_services", Description: "Add catalogue services to an unissued draft in one step: priced lines (with a catalogue price snapshot), and for quotations and job cards also work items, scope, exclusions and turnaround. Invoices only get lines and notes. Custom services have no price and cannot go on an invoice. A \"from\" price is indicative: the disclaimer is added, and an invoice cannot be issued until the line price basis is set to fixed. Never issues or records payments.", Write: true,
+			Schema: obj(map[string]any{
+				"id": str("Draft document ID"),
+				"services": arr(obj(map[string]any{
+					"serviceId": str("Catalogue service ID from list_services"),
+					"qty":       num("Quantity, default 1 (use for per-unit services such as per device)"),
+				}, "serviceId"), "Services to add"),
+			}, "id", "services"),
+			Run: func(a json.RawMessage) (any, error) {
+				var in struct {
+					ID       string                  `json:"id"`
+					Services []core.ServiceSelection `json:"services"`
+				}
+				if err := decode(a, &in); err != nil {
+					return nil, err
+				}
+				return svc.AddServicesToDocument(in.ID, in.Services)
 			}},
 		{Name: "get_dashboard", Description: "Totals invoiced/paid/outstanding/overdue, status counts, ageing, monthly figures and the next free numbers for a year.",
 			Schema: obj(map[string]any{"year": integer("Four digit year, defaults to the current year")}),

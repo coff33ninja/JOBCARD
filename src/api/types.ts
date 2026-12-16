@@ -23,6 +23,50 @@ export interface LineItem {
   qty: number;
   unitPriceCents: Cents;
   totalCents: Cents;
+  /** Snapshot of the catalogue service this line was created from (all optional). */
+  serviceId?: string;
+  serviceCode?: string;
+  /** "from" = indicative, unconfirmed price (blocks issuing an invoice); set to "fixed" once agreed. */
+  priceBasis?: 'fixed' | 'from' | 'per_unit';
+  cataloguePriceCents?: Cents;
+}
+
+// ---------- Service catalogue ----------
+
+export type PriceBasis = 'fixed' | 'from' | 'custom' | 'per_unit';
+export type DeliveryMode = 'remote' | 'onsite' | 'workshop' | 'hybrid';
+
+export interface ServiceCategory {
+  key: string;
+  label: string;
+  sortOrder: number;
+}
+
+export interface CatalogueService {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  deliveryMode: DeliveryMode;
+  priceBasis: PriceBasis;
+  priceCents: Cents | null; // null for custom services
+  priceUnit: string; // service | hour | device_month | visit | pc
+  durationText: string;
+  description: string;
+  outcome: string;
+  exclusions: string;
+  notes: string;
+  quoteRequired: boolean;
+  bookingAction: string;
+  sortOrder: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServiceSelection {
+  serviceId: string;
+  qty?: number; // defaults to 1
 }
 
 export interface Payment {

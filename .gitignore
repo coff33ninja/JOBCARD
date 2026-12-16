@@ -26,3 +26,5 @@ backups/
 .cursor/mcp.json
 Samples/
 .serena/
+ai-memory/model.onnx
+/ai-memory
