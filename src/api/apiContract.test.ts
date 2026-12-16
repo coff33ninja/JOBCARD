@@ -311,17 +311,10 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     const updatedQuo = await api.getDocument(quoIssued.id);
     assert.equal(updatedQuo.status, 'converted');
 
-    // Cannot convert an already converted quotation
-    await assert.rejects(
-      async () => {
-        await api.convertQuotation(quoIssued.id);
-      },
-      (err: unknown) => {
-        const apiErr = err as ApiError;
-        assert.equal(apiErr.status, 409);
-        return true;
-      }
-    );
+    // A retry after an uncertain response returns the original invoice.
+    const retriedInvoice = await api.convertQuotation(quoIssued.id);
+    assert.equal(retriedInvoice.id, newInvoice.id);
+    assert.equal(retriedInvoice.quotationId, quoIssued.id);
   });
 
   test(`[${name}] Draft archive/delete and quotation revision lifecycle`, async () => {

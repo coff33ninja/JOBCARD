@@ -881,7 +881,11 @@ export class MockApi implements ApiClient {
       throw new ApiError(409, 'INVALID_STATE', 'Only quotations can be converted to invoices');
     }
     if (quo.status === 'converted') {
-      throw new ApiError(409, 'INVALID_STATE', 'Quotation is already converted');
+      const existingInvoice = this.documents.find((doc) => doc.type === 'invoice' && doc.quotationId === quo.id);
+      if (existingInvoice) {
+        return JSON.parse(JSON.stringify(existingInvoice));
+      }
+      throw new ApiError(409, 'INVALID_STATE', 'Quotation is already converted but its linked invoice could not be found');
     }
 
     const newInvoiceId = `inv-conv-${Date.now()}-${Math.floor(Math.random() * 1000)}`;

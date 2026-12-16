@@ -54,6 +54,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "replacement_quotation_uniqueness",
 		Apply:   migrateReplacementQuotationUniqueness,
 	},
+	{
+		Version: 9,
+		Name:    "quotation_conversion_uniqueness",
+		Apply:   migrateQuotationConversionUniqueness,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -567,6 +572,39 @@ END;
 `)
 	if err != nil {
 		return fmt.Errorf("create replacement quotation uniqueness triggers: %w", err)
+	}
+	return nil
+}
+
+func migrateQuotationConversionUniqueness(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS documents_prevent_duplicate_quotation_conversion_insert
+BEFORE INSERT ON documents
+WHEN NEW.type='invoice'
+ AND NEW.quotation_id IS NOT NULL
+ AND EXISTS (
+   SELECT 1 FROM documents existing
+   WHERE existing.type='invoice' AND existing.quotation_id=NEW.quotation_id
+ )
+BEGIN
+ SELECT RAISE(ABORT, 'quotation already has a converted invoice');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_prevent_duplicate_quotation_conversion_update
+BEFORE UPDATE OF type,quotation_id ON documents
+WHEN NEW.type='invoice'
+ AND NEW.quotation_id IS NOT NULL
+ AND EXISTS (
+   SELECT 1 FROM documents existing
+   WHERE existing.id<>NEW.id
+     AND existing.type='invoice' AND existing.quotation_id=NEW.quotation_id
+ )
+BEGIN
+ SELECT RAISE(ABORT, 'quotation already has a converted invoice');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create quotation conversion uniqueness triggers: %w", err)
 	}
 	return nil
 }

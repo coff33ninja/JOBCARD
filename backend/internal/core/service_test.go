@@ -684,8 +684,10 @@ func TestConvertQuotation(t *testing.T) {
 	if after.Status != "converted" {
 		t.Fatalf("quotation status %s", after.Status)
 	}
-	_, err = s.ConvertQuotation(q.ID)
-	wantStatus(t, err, 409, "INVALID_STATE")
+	retried, err := s.ConvertQuotation(q.ID)
+	if err != nil || retried.ID != inv.ID {
+		t.Fatalf("conversion retry did not return the original invoice: first=%s retry=%s err=%v", inv.ID, retried.ID, err)
+	}
 }
 
 func TestValidation(t *testing.T) {
@@ -926,15 +928,26 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 	job := draft(t, s, "jobcard", clientA.ID, 1000)
 	quote := draft(t, s, "quotation", clientB.ID, 2000)
 	invoice := draft(t, s, "invoice", clientA.ID, 3000)
+	sameClientQuote := draft(t, s, "quotation", clientA.ID, 4000)
+	duplicateInvoice := draft(t, s, "invoice", clientA.ID, 5000)
+	sameClientInvoice := draft(t, s, "invoice", clientA.ID, 6000)
 
 	// Bypass the new document-link guard to simulate corruption from an older
 	// application; the integrity scanner must still report the invalid links.
 	if _, err := s.DB.Exec("DROP TRIGGER documents_validate_relationships_update"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.DB.Exec("DROP TRIGGER documents_prevent_duplicate_quotation_conversion_update"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.DB.Exec("UPDATE documents SET job_card_id=?,quotation_id=?,revision_of_quotation_id=? WHERE id=?",
 		quote.ID, quote.ID, quote.ID, invoice.ID); err != nil {
 		t.Fatal(err)
+	}
+	for _, invoiceID := range []string{duplicateInvoice.ID, sameClientInvoice.ID} {
+		if _, err := s.DB.Exec("UPDATE documents SET quotation_id=? WHERE id=?", sameClientQuote.ID, invoiceID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Simulate a record written by an older application before payment
 	// integrity triggers existed. The integrity scanner must still detect it.
@@ -966,6 +979,7 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 		"SQLITE_FOREIGN_KEY_VIOLATION",
 		"JOB_CARD_LINK_INVALID",
 		"QUOTATION_LINK_INVALID",
+		"QUOTATION_CONVERSION_DUPLICATE",
 		"REVISION_LINK_INVALID",
 		"PAYMENT_DOCUMENT_TYPE_INVALID",
 	} {
@@ -1583,5 +1597,140 @@ func TestConcurrentReplacementQuotationRetriesReturnSingleDraft(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("active replacement count = %d, want 1", count)
+	}
+}
+
+func TestConcurrentQuotationConversionRetriesReturnSingleInvoiceAndTriggerBlocksDuplicates(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	quotation := draft(t, s, "quotation", client.ID, 18000)
+	issued, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan domain.Doc, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			invoice, err := s.ConvertQuotation(issued.ID)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- invoice
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent conversion retry failed: %v", err)
+	}
+
+	var invoiceID string
+	for invoice := range results {
+		if invoiceID == "" {
+			invoiceID = invoice.ID
+		} else if invoice.ID != invoiceID {
+			t.Fatalf("concurrent conversion retries returned different invoices: %s and %s", invoiceID, invoice.ID)
+		}
+	}
+	if invoiceID == "" {
+		t.Fatal("concurrent conversion returned no invoice")
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE type='invoice' AND quotation_id=?", issued.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("converted invoice count = %d, want 1", count)
+	}
+
+	quotationID := issued.ID
+	duplicate := domain.Doc{
+		ID: "duplicate-converted-invoice", Type: "invoice", ClientID: client.ID, QuotationID: &quotationID,
+		Reference: "Direct SQL duplicate", Status: "draft", WorkItems: []domain.WorkItem{}, Lines: []domain.Line{},
+		IntakeItems: []domain.IntakeItem{}, DiagnosticSections: []domain.DiagnosticSection{},
+		CreatedAt: "2026-11-08T00:00:00Z", UpdatedAt: "2026-11-08T00:00:00Z",
+	}
+	if err := insertDoc(s.DB, &duplicate); err == nil {
+		t.Fatal("database accepted a second invoice linked to the same converted quotation")
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE type='invoice' AND quotation_id=?", issued.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("direct SQL duplicate changed linked invoice count: %d", count)
+	}
+
+	otherQuotation := draft(t, s, "quotation", client.ID, 7000)
+	otherIssued, err := s.IssueDocument(otherQuotation.ID, "2026-11-09")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherInvoice, err := s.CreateDraft(DraftInput{
+		Type: str("invoice"), ClientID: str(client.ID), Reference: str("Invoice linked to another quotation"),
+		QuotationID: Opt[string]{Set: true, Val: &otherIssued.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE documents SET quotation_id=? WHERE id=?", issued.ID, otherInvoice.ID); err == nil {
+		t.Fatal("database accepted updating an invoice to a quotation that already has a converted invoice")
+	}
+	var retainedQuotationID string
+	if err := s.DB.QueryRow("SELECT quotation_id FROM documents WHERE id=?", otherInvoice.ID).Scan(&retainedQuotationID); err != nil {
+		t.Fatal(err)
+	}
+	if retainedQuotationID != otherIssued.ID {
+		t.Fatalf("rejected duplicate update changed existing invoice link: got %s want %s", retainedQuotationID, otherIssued.ID)
+	}
+}
+
+func TestQuotationConversionRetrySurvivesServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Conversion Restart Client")})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	quotation := draft(t, s, "quotation", client.ID, 9000)
+	issued, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	first, err := s.ConvertQuotation(issued.ID)
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	retried, err := reopened.ConvertQuotation(issued.ID)
+	if err != nil {
+		t.Fatalf("conversion retry after restart failed: %v", err)
+	}
+	if retried.ID != first.ID || retried.QuotationID == nil || *retried.QuotationID != issued.ID {
+		t.Fatalf("conversion retry after restart returned a different invoice: first=%+v retry=%+v", first, retried)
 	}
 }

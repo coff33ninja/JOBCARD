@@ -13,6 +13,7 @@ The scan currently checks:
 - SQLite foreign-key violations.
 - Supported document types.
 - Job-card, quotation, and quotation-revision links, including document type and same-client ownership.
+- Duplicate invoice conversions where multiple invoices are linked to the same source quotation.
 - Payments attached only to invoices.
 - Stock invoice links and stock allocations pointing to invoices for the correct client.
 - Allocated stock quantity and courier cost not exceeding the stock intake allocation.

@@ -1712,7 +1712,22 @@ func (s *Service) ConvertQuotation(id string) (domain.Doc, error) {
 		return q, appErr(http.StatusConflict, "INVALID_STATE", "Only quotations can be converted to invoices")
 	}
 	if q.Status == "converted" {
-		return q, appErr(http.StatusConflict, "INVALID_STATE", "Quotation is already converted")
+		var invoiceID string
+		err := tx.QueryRow("SELECT id FROM documents WHERE type='invoice' AND quotation_id=? ORDER BY created_at,id LIMIT 1", q.ID).Scan(&invoiceID)
+		if err == nil {
+			invoice, err := s.getDoc(tx, invoiceID)
+			if err != nil {
+				return domain.Doc{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return domain.Doc{}, err
+			}
+			return invoice, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return domain.Doc{}, err
+		}
+		return q, appErr(http.StatusConflict, "INVALID_STATE", "Quotation is already converted but its linked invoice could not be found")
 	}
 	if q.Number == nil || q.Status == "draft" || q.Status == "declined" || q.Status == "cancelled" {
 		return q, appErr(http.StatusConflict, "INVALID_STATE", "Only an issued, open quotation can be converted")

@@ -2074,3 +2074,32 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 ## Remaining scope
 
 This closes replacement-quotation duplicate submission at the service/database boundary. It does not complete the full Stage 1 SQLite audit or the installed-app workflow acceptance in TODO.md.
+# CHATGPT IMPLEMENTATION TURN - 2026-12-16 - QUOTATION CONVERSION RETRY SAFETY
+
+## Scope completed
+
+- Added append-only migration version 9, `quotation_conversion_uniqueness`, with SQLite insert/update triggers preventing multiple invoice records from linking to the same source quotation.
+- Existing linked invoices are not rewritten or deleted by migration. The new triggers guard future writes.
+- `ConvertQuotation` now returns the existing linked invoice when the source quotation is already marked converted. If a converted quotation has no linked invoice, the service returns an explicit conflict rather than fabricating a result.
+- Added core coverage for normal retry, concurrent retry, service restart, direct SQL duplicate insert rejection, and direct SQL duplicate update rejection. Fifty repeated runs of the concurrency/trigger test passed; the restart test is included in the full suite.
+- Added HTTP API coverage proving a repeated conversion request returns the same invoice ID and the persisted quotation link remains intact. Ten repeated API runs passed.
+- Updated conversion API and migration documentation. The frontend MockApi now mirrors backend retry semantics, and its API contract test verifies a retry returns the original invoice. Historical initial-release migration coverage now expects all nine migrations.
+- Extended the read-only integrity scanner with `QUOTATION_CONVERSION_DUPLICATE`, which reports all invoices involved in a legacy duplicate conversion. Its synthetic corruption test bypasses the new triggers and verifies both duplicate invoice IDs are found alongside existing relationship findings. A separate migration test seeds two legacy duplicate invoice links before trigger installation, verifies migration preserves both, and proves a third insert is rejected. The operator-facing integrity guide and TODO scope now document this check.
+
+## Verification
+
+- `go test -count=20 ./internal/core -run 'Test(ConvertQuotation|ConcurrentQuotationConversionRetriesReturnSingleInvoiceAndTriggerBlocksDuplicates)'`: PASS.
+- `go test -count=10 ./internal/api -run '^TestQuotationConversionAPIRetryReturnsOriginalInvoice$'`: PASS.
+- Migration registry, migration idempotence and historical initial-release upgrade tests: PASS.
+- Full `go test -count=1 ./...`: PASS; all backend packages passed.
+- `go vet ./...`: PASS.
+- Final Windows Go executable build: PASS; SHA-256 `D4C145CC5631B066B4AAC44CD1676BD1E5175CD855ECEEEE9E90F757BBEC0D22`.
+- `npm run typecheck`: PASS.
+- `npm test -- --run`: PASS, 67 tests, 67 passed, 0 failed.
+- `npm run build:all`: PASS; Vite desktop bundle and embedded Windows executable built successfully.
+- Full backend suite and all frontend checks were rerun after adding the legacy duplicate-conversion integrity finding and migration-preservation test; all passed.
+- Tests use isolated synthetic SQLite databases and HTTP test servers. No configured/live database was opened or changed.
+
+## Remaining scope
+
+Quotation conversion is now retry-safe at service and database boundaries. This does not complete the full operation-specific idempotency audit; create-draft and issue-document retry semantics still need review.
