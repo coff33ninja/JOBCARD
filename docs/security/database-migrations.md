@@ -14,16 +14,19 @@ The fourth migration adds nullable `idempotency_key` and `request_fingerprint` c
 
 The fifth migration adds the same nullable retry metadata and a partial unique index to `stock_allocations`. Existing allocation rows are preserved. The HTTP API can safely replay the same item/client/quantity assignment without reducing inventory or appending invoice lines twice. A key reused for a different allocation is rejected.
 
+The sixth migration adds stock-integrity triggers. New intakes and item rows must have internally consistent supplier/courier values; stock item updates cannot reduce received quantity or courier allocation below existing allocations; new allocations cannot exceed received quantity or courier cost, must reference an existing client and a same-client invoice; allocation rows are immutable; stock invoice links must reference same-client invoices; and documents with stock links cannot be reassigned, retyped, or deleted. The triggers do not rewrite or scan existing rows during migration. The integrity scanner remains responsible for reporting historical violations.
+
 The migration registry is append-only. Future schema changes must add a new, higher version with a new migration function. Do not edit or renumber a migration after it has shipped. The application rejects a non-contiguous ledger, verifies each recorded migration name against the registered name for that version, and refuses to open a database whose recorded version is newer than the application supports.
 
 ## Verification
 
 Synthetic tests cover:
 
-- Applying the baseline, payment-integrity, and payment-idempotency migrations and recording versions 1, 2, 3, 4, and 5.
+- Applying the baseline, payment-integrity, and payment-idempotency migrations and recording versions 1, 2, 3, 4, 5, and 6.
 - Preserving historical payment and stock intake rows without idempotency keys/fingerprints.
 - Adding stock intake idempotency columns/index without changing a pre-existing synthetic legacy intake.
 - Adding stock allocation idempotency columns/index without changing a pre-existing synthetic legacy allocation.
+- Installing stock integrity triggers without rewriting a pre-existing synthetic over-allocation; the same trigger rejects additional invalid writes.
 - Rejecting direct SQL inserts for zero/negative payments, unissued or non-invoice documents, and payments above the outstanding balance.
 - Rejecting direct SQL updates/deletes of recorded payments.
 - Preserving a pre-existing zero-value payment row from the synthetic initial-release database while applying the new triggers only to future writes.
@@ -33,7 +36,7 @@ Synthetic tests cover:
 - Rejecting a non-contiguous version ledger before creating application tables.
 - Rejecting a ledger whose recorded migration name does not match the registered name for that version, before creating application tables.
 - Reopening unversioned legacy databases with selected older document/client columns removed, preserving existing records while restoring the required columns.
-- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1, 2, 3, 4, and 5, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
+- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1, 2, 3, 4, 5, and 6, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
 - Existing approval migration tests continue to cover older approval-table layouts.
 
 The historical initial-release fixture is synthetic and based on the first Go service schema found in Git history. It is stronger than a hand-picked missing-column fixture, but does not cover every release or every possible user-modified database. The focused historical-upgrade test passed on 2026-12-16. The full backend test suite, go vet, and Windows Go executable build passed after introducing the migration framework on 2026-12-16. Detailed command results are in docs/AI_ENGINEERING_DIALOGUE.md.

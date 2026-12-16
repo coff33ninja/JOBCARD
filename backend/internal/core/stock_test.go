@@ -606,3 +606,107 @@ func TestStockAllocationIdempotencySurvivesServiceRestart(t *testing.T) {
 		t.Fatalf("retry after restart created %d allocation rows, want 1", allocations)
 	}
 }
+
+func TestStockIntegrityTriggersRejectInvalidDirectSQLWrites(t *testing.T) {
+	s := newTestService(t)
+	clientA := mustClient(t, s)
+	clientB := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "purchase", Supplier: "Trigger Test Supplier", Couriered: true, CourierCostCents: 1000,
+		Items: []StockIntakeLineInput{{Description: "SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 9}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocation, err := s.AllocateStock(items[0].ID, clientA.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quotation := draft(t, s, "quotation", clientA.ID, 1000)
+	otherInvoice := draft(t, s, "invoice", clientB.ID, 1000)
+
+	assertRejected := func(name, query string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.Exec(query, args...); err == nil {
+			t.Errorf("%s: database accepted invalid write", name)
+		}
+	}
+	insertAllocation := func(id, clientID string, quantity int, courierCost int64, invoiceID any) {
+		t.Helper()
+		_, err := s.DB.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at) VALUES(?,?,?,?,?,?,?)`,
+			id, items[0].ID, clientID, quantity, courierCost, invoiceID, "2026-11-08T00:00:00Z")
+		if err == nil {
+			t.Errorf("invalid allocation %s was accepted", id)
+		}
+	}
+
+	insertAllocation("over-quantity", clientA.ID, 1, 0, allocation.Document.ID)
+	insertAllocation("over-courier", clientA.ID, 1, 1, allocation.Document.ID)
+	insertAllocation("negative-courier", clientA.ID, 1, -1, allocation.Document.ID)
+	insertAllocation("quotation-invoice-link", clientA.ID, 1, 0, quotation.ID)
+	insertAllocation("cross-client-invoice-link", clientA.ID, 1, 0, otherInvoice.ID)
+	insertAllocation("missing-invoice-link", clientA.ID, 1, 0, nil)
+
+	assertRejected("allocation update", "UPDATE stock_allocations SET quantity=1 WHERE item_id=?", items[0].ID)
+	assertRejected("allocation delete", "DELETE FROM stock_allocations WHERE item_id=?", items[0].ID)
+	assertRejected("stock invoice link client mismatch", "UPDATE stock_invoice_links SET invoice_id=? WHERE client_id=?", otherInvoice.ID, clientA.ID)
+	assertRejected("stock invoice link insert mismatch", "INSERT INTO stock_invoice_links(client_id,invoice_id,updated_at) VALUES(?,?,?)", clientB.ID, allocation.Document.ID, nowISO())
+	assertRejected("document client reassignment", "UPDATE documents SET client_id=? WHERE id=?", clientB.ID, allocation.Document.ID)
+	assertRejected("document type change", "UPDATE documents SET type='quotation' WHERE id=?", allocation.Document.ID)
+	assertRejected("delete invoice with stock allocations", "DELETE FROM documents WHERE id=?", allocation.Document.ID)
+
+	assertRejected("stock item quantity below allocations", "UPDATE stock_items SET quantity_received=1 WHERE id=?", items[0].ID)
+	assertRejected("stock item courier allocation below allocations", "UPDATE stock_items SET courier_allocated_cents=999 WHERE id=?", items[0].ID)
+	assertRejected("stock intake courier reduction below item shares", "UPDATE stock_intakes SET courier_cost_cents=999 WHERE id=?", items[0].IntakeID)
+	assertRejected("stock item courier allocation above intake", "INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents) VALUES('extra-courier-item',?,?,1,10000,9,1)", items[0].IntakeID, "Extra item")
+	assertRejected("existing stock with courier fee", "INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES('invalid-on-hand','on_hand','',0,1,'2026-11-08T00:00:00Z')")
+
+	var allocations, intakes, stockItems int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocations").Scan(&allocations); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_intakes").Scan(&intakes); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_items").Scan(&stockItems); err != nil {
+		t.Fatal(err)
+	}
+	if allocations != 1 || intakes != 1 || stockItems != 1 {
+		t.Fatalf("rejected direct writes changed stock records: allocations=%d intakes=%d items=%d", allocations, intakes, stockItems)
+	}
+}
+
+func TestStockIntegrityTriggerMigrationPreservesExistingLegacyAllocation(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "Legacy SSD", Quantity: 1, UnitCostCents: 1000, MarkupPercent: 8}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoice := draft(t, s, "invoice", client.ID, 1000)
+	if _, err := s.DB.Exec("DROP TRIGGER stock_allocations_validate_insert"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at) VALUES('legacy-overallocation',?,?,2,0,?,'2026-11-08T00:00:00Z')`,
+		items[0].ID, client.ID, invoice.ID); err != nil {
+		t.Fatalf("insert synthetic legacy over-allocation: %v", err)
+	}
+
+	if err := migrateStockIntegrityTriggers(s.DB); err != nil {
+		t.Fatalf("reapply stock integrity triggers: %v", err)
+	}
+	var legacyRows int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocations WHERE id='legacy-overallocation' AND quantity=2").Scan(&legacyRows); err != nil {
+		t.Fatal(err)
+	}
+	if legacyRows != 1 {
+		t.Fatalf("stock integrity migration rewrote or removed legacy allocation: count=%d", legacyRows)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at) VALUES('new-overallocation',?,?,1,0,?,'2026-11-08T00:00:00Z')`,
+		items[0].ID, client.ID, invoice.ID); err == nil {
+		t.Fatal("stock integrity trigger accepted a new allocation on top of legacy over-allocation")
+	}
+}

@@ -39,6 +39,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "stock_allocation_idempotency",
 		Apply:   migrateStockAllocationIdempotency,
 	},
+	{
+		Version: 6,
+		Name:    "stock_integrity_triggers",
+		Apply:   migrateStockIntegrityTriggers,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -290,4 +295,134 @@ func migrateStockAllocationIdempotency(q queryer) error {
 	}
 	_, err := q.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_allocations_idempotency_key ON stock_allocations(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''")
 	return err
+}
+
+func migrateStockIntegrityTriggers(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS stock_intakes_validate_insert
+BEFORE INSERT ON stock_intakes
+WHEN NEW.courier_cost_cents < 0
+ OR (NEW.source='purchase' AND TRIM(NEW.supplier)='')
+ OR (NEW.source='on_hand' AND (NEW.couriered<>0 OR NEW.courier_cost_cents<>0))
+ OR (NEW.couriered=0 AND NEW.courier_cost_cents<>0)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock intake courier details');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_intakes_validate_update
+BEFORE UPDATE ON stock_intakes
+WHEN NEW.courier_cost_cents < 0
+ OR (NEW.source='purchase' AND TRIM(NEW.supplier)='')
+ OR (NEW.source='on_hand' AND (NEW.couriered<>0 OR NEW.courier_cost_cents<>0))
+ OR (NEW.couriered=0 AND NEW.courier_cost_cents<>0)
+ OR COALESCE((SELECT SUM(courier_allocated_cents) FROM stock_items WHERE intake_id=OLD.id),0)>NEW.courier_cost_cents
+BEGIN
+ SELECT RAISE(ABORT, 'stock intake change conflicts with courier allocations');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_items_validate_insert
+BEFORE INSERT ON stock_items
+WHEN NEW.courier_allocated_cents < 0
+ OR NOT EXISTS (
+   SELECT 1 FROM stock_intakes t
+   WHERE t.id=NEW.intake_id
+     AND NEW.courier_allocated_cents<=t.courier_cost_cents
+     AND NOT ((t.source='on_hand' OR t.couriered=0) AND NEW.courier_allocated_cents<>0)
+ )
+ OR COALESCE((SELECT SUM(courier_allocated_cents) FROM stock_items WHERE intake_id=NEW.intake_id),0)+NEW.courier_allocated_cents>
+    COALESCE((SELECT courier_cost_cents FROM stock_intakes WHERE id=NEW.intake_id),0)
+BEGIN
+ SELECT RAISE(ABORT, 'stock item courier allocation exceeds intake courier cost');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_items_validate_update
+BEFORE UPDATE ON stock_items
+WHEN NEW.quantity_received < COALESCE((SELECT SUM(quantity) FROM stock_allocations WHERE item_id=OLD.id),0)
+ OR NEW.courier_allocated_cents < 0
+ OR NEW.courier_allocated_cents < COALESCE((SELECT SUM(courier_cost_cents) FROM stock_allocations WHERE item_id=OLD.id),0)
+ OR NOT EXISTS (
+   SELECT 1 FROM stock_intakes t
+   WHERE t.id=NEW.intake_id
+     AND NEW.courier_allocated_cents<=t.courier_cost_cents
+     AND NOT ((t.source='on_hand' OR t.couriered=0) AND NEW.courier_allocated_cents<>0)
+ )
+ OR COALESCE((SELECT SUM(courier_allocated_cents) FROM stock_items WHERE intake_id=NEW.intake_id AND id<>OLD.id),0)+NEW.courier_allocated_cents>
+    COALESCE((SELECT courier_cost_cents FROM stock_intakes WHERE id=NEW.intake_id),0)
+BEGIN
+ SELECT RAISE(ABORT, 'stock item change conflicts with allocations or intake courier cost');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_allocations_validate_insert
+BEFORE INSERT ON stock_allocations
+WHEN NEW.quantity < 1
+ OR NEW.courier_cost_cents < 0
+ OR COALESCE((SELECT SUM(quantity) FROM stock_allocations WHERE item_id=NEW.item_id),0)+NEW.quantity>
+    COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.item_id),0)
+ OR COALESCE((SELECT SUM(courier_cost_cents) FROM stock_allocations WHERE item_id=NEW.item_id),0)+NEW.courier_cost_cents>
+    COALESCE((SELECT courier_allocated_cents FROM stock_items WHERE id=NEW.item_id),0)
+ OR NOT EXISTS (SELECT 1 FROM clients WHERE id=NEW.client_id)
+ OR NEW.invoice_id IS NULL
+ OR NOT EXISTS (
+   SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id
+ )
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock allocation quantity, courier share, client, or invoice');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_allocations_immutable_update
+BEFORE UPDATE ON stock_allocations
+BEGIN
+ SELECT RAISE(ABORT, 'stock allocations are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_allocations_immutable_delete
+BEFORE DELETE ON stock_allocations
+BEGIN
+ SELECT RAISE(ABORT, 'stock allocations are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_invoice_links_validate_insert
+BEFORE INSERT ON stock_invoice_links
+WHEN NOT EXISTS (
+ SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id
+)
+BEGIN
+ SELECT RAISE(ABORT, 'stock invoice link must reference an invoice for the same client');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_invoice_links_validate_update
+BEFORE UPDATE ON stock_invoice_links
+WHEN NOT EXISTS (
+ SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id
+)
+BEGIN
+ SELECT RAISE(ABORT, 'stock invoice link must reference an invoice for the same client');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_protect_stock_links_update
+BEFORE UPDATE OF type,client_id ON documents
+WHEN EXISTS (
+ SELECT 1 FROM stock_allocations a
+ WHERE a.invoice_id=OLD.id AND (NEW.type<>'invoice' OR NEW.client_id<>a.client_id)
+)
+OR EXISTS (
+ SELECT 1 FROM stock_invoice_links l
+ WHERE l.invoice_id=OLD.id AND (NEW.type<>'invoice' OR NEW.client_id<>l.client_id)
+)
+BEGIN
+ SELECT RAISE(ABORT, 'document is linked to stock for another client or document type');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_protect_stock_links_delete
+BEFORE DELETE ON documents
+WHEN EXISTS (SELECT 1 FROM stock_allocations WHERE invoice_id=OLD.id)
+ OR EXISTS (SELECT 1 FROM stock_invoice_links WHERE invoice_id=OLD.id)
+BEGIN
+ SELECT RAISE(ABORT, 'document is linked to stock and cannot be deleted');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create stock integrity triggers: %w", err)
+	}
+	return nil
 }

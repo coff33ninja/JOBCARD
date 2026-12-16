@@ -996,6 +996,13 @@ func TestInspectIntegrityReportsStockLinkAndOverAllocationViolations(t *testing.
 		t.Fatal(err)
 	}
 	otherInvoice := draft(t, s, "invoice", clientB.ID, 2000)
+	// Deliberately bypass the new database guards to simulate legacy/manual
+	// corruption that the integrity scanner must still detect.
+	for _, trigger := range []string{"stock_invoice_links_validate_update", "stock_allocations_immutable_update"} {
+		if _, err := s.DB.Exec("DROP TRIGGER " + trigger); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := s.DB.Exec("UPDATE stock_invoice_links SET invoice_id=? WHERE client_id=?", otherInvoice.ID, clientA.ID); err != nil {
 		t.Fatal(err)
 	}
