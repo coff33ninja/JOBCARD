@@ -1417,3 +1417,63 @@ Post-push verification:
 - No unstaged tracked changes remain.
 
 Inventory anomaly to disclose: `.vscode/arduino.json` appeared as untracked in the initial repository inventory, but was absent from disk during the post-push check. No command in this workflow intentionally targeted or deleted it. The cause is unknown; it was not recreated.
+
+
+# CHATGPT IMPLEMENTATION - SERVICE CATALOGUE AND APPROVAL TRANSACTION BOUNDARIES - 2026-12-16
+
+**Correlation:** `CHATGPT-SQLITE-AUDIT-SERVICE-APPROVALS-20261216`
+**Owner:** ChatGPT
+**OpenCode role:** Bounded reviewer only. No implementation task delegated in this slice.
+
+## Source findings
+
+- `ImportServiceCatalogue` already uses one SQL transaction for category upserts, service inserts/updates, price-history writes and deactivation. Added a late price-history failure test to prove all three persisted tables roll back together.
+- `ClaimActionApproval` previously committed its status transition and then called the best-effort `Service.Audit` method separately. Expiry, stale-target failure and successful claim could therefore persist without their corresponding lifecycle audit event.
+- `FinishActionApproval` previously updated status/execution fields and then called `Service.Audit` separately, allowing a completed/failed status to persist without the finish audit event.
+- Changed claim and finish lifecycle paths to insert their audit row through the same SQL transaction as the corresponding state transition. The general-purpose `Service.Audit` contract remains unchanged for unrelated callers.
+- If finish audit insertion fails after an external action has already happened, the approval remains `executing`. This preserves the non-replay guarantee and routes the uncertain result to manual reconciliation rather than retry.
+
+## Files changed
+
+- `backend/internal/core/approvals.go`
+- `backend/internal/core/approvals_test.go`
+- `backend/internal/core/services_test.go`
+- `docs/database-integrity.md`
+- `TODO.md`
+- `docs/AI_ENGINEERING_DIALOGUE.md`
+
+## Added regression tests
+
+- `TestImportServiceCatalogueRollsBackAllTablesWhenPriceHistoryInsertFails`
+- `TestClaimAuditFailureRollsBackApprovalConsumption`
+- `TestClaimExpiryAuditFailureRollsBackExpiry`
+- `TestClaimStaleTargetAuditFailureRollsBackFailureState`
+- `TestFinishApprovalAuditFailureRollsBackExecutionResult`
+
+## Validation
+
+- Focused five-test command: PASS, exit 0.
+- Full Go suite: `go test -count=1 ./...` from `backend`, PASS, exit 0.
+- No production/customer database accessed.
+- No external action executed by these tests.
+- No schema migration or database schema change made.
+- No commit or push performed in this implementation slice yet.
+- Existing staged `src/App.tsx` and `vite.config.ts` remain untouched.
+
+## Remaining audit work
+
+This slice does not complete crash/power-loss testing, legacy schema constraints, backup/restore interactions, service-catalogue application workflows, or all approval state transitions. Continue incrementally with synthetic failure injection and preserve explicit boundaries between test evidence and production acceptance.
+
+
+## Validation update and integration record - 2026-12-16
+
+The final full Go suite was rerun after expanding finish failure coverage to both `executed` and `failed` outcomes:
+- `go test -count=1 ./...` from `backend`: PASS, all packages, exit 0.
+- `go build -o jobcard-audit-check.exe ./cmd/jobcard`: PASS, exit 0. The temporary check executable was removed after successful build.
+- `git diff --check` and `git diff --cached --check`: PASS. Git emitted only its normal LF-to-CRLF working-copy normalization warnings.
+
+Optional race-enabled validation was attempted with `go test -race -count=1 ./internal/core`. It could not link on this Windows KUSANAGI toolchain: Zig/lld reported unresolved Windows synchronization symbols `WaitOnAddress`, `WakeByAddressSingle` and `WakeByAddressAll` from the race runtime. This is recorded as unavailable, not as an application test failure. No toolchain settings or machine configuration were changed.
+
+At final review, the remote branch had advanced to `03c470316976762732603687b56de5a67ff7457a`, a user-authored frontend lazy-loading refactor commit containing the previously staged `src/App.tsx` and `vite.config.ts`. Those changes are now part of the shared upstream baseline and were not modified in this ChatGPT implementation slice.
+
+The six files listed in the implementation entry are ready for a separate scoped commit. No unrelated staged or untracked changes are included.

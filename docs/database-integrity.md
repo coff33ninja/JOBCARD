@@ -72,3 +72,32 @@ Validation on KUSANAGI, 2026-12-16:
 - Full suite: `go test -count=1 ./...` from `backend` PASS, all packages, exit 0.
 
 These tests prove SQL statement-failure rollback in isolated temporary databases. They do not prove crash/power-loss durability, cross-process atomicity under all isolation levels, or correctness of every stock reversal workflow. No schema or runtime behavior was changed.
+
+
+## Service catalogue and approval lifecycle rollback evidence (2026-12-16)
+
+This slice extends the isolated SQLite transaction audit to the service catalogue and the approval claim/finish boundary.
+
+### Service catalogue import
+
+- `TestImportServiceCatalogueRollsBackAllTablesWhenPriceHistoryInsertFails` first imports the synthetic catalogue, snapshots every row in `service_categories`, `services` and `service_price_history`, then changes one synthetic service price and installs a trigger that rejects the later `catalogue import` price-history insert.
+- The import returns an error and all three table snapshots remain unchanged. This verifies that category upserts, service updates and price-history writes share one transaction.
+
+### Approval claim and finish
+
+- Claiming an approved request now writes the `executing` state and its `action_approval_claimed` audit row in one transaction.
+- Expiry and stale-target failure transitions now also write their corresponding audit rows inside the same transaction as the state change.
+- Finishing an executing request now updates status, execution timestamp and safe result together with its audit row in one transaction.
+- `TestClaimAuditFailureRollsBackApprovalConsumption`, `TestClaimExpiryAuditFailureRollsBackExpiry` and `TestClaimStaleTargetAuditFailureRollsBackFailureState` force the respective audit insert to fail and verify the approval remains in its pre-transition state.
+- `TestFinishApprovalAuditFailureRollsBackExecutionResult` forces the finish audit insert to fail and verifies status, execution timestamp and result remain unchanged.
+
+These approval tests intentionally establish that an audit-write failure prevents the corresponding state transition from committing. If the external action has already occurred before finish recording fails, the approval remains `executing` and therefore non-replayable; it must be handled through the existing manual reconciliation process. The action executor is not retried.
+
+Validation on KUSANAGI, 2026-12-16:
+- Focused five-test slice: PASS, exit 0.
+- Full Go suite: `go test -count=1 ./...` from `backend`, PASS across all packages, exit 0.
+
+All tests use isolated temporary SQLite databases and synthetic records. They test SQL statement/audit failure rollback, not process termination, OS crash, power loss or storage-device failure. The broader SQLite integrity and crash-consistency audit remains open.
+
+
+The optional Go race-enabled core test was attempted on Windows KUSANAGI but could not link because the installed Zig/lld toolchain reported unresolved Windows synchronization symbols from the race runtime. The ordinary full Go suite and executable build passed; race validation remains unavailable on this toolchain.

@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -213,5 +214,38 @@ func TestListServicesFilters(t *testing.T) {
 	}
 	if _, err := s.GetService("missing"); err == nil {
 		t.Fatal("expected not found")
+	}
+}
+
+func TestImportServiceCatalogueRollsBackAllTablesWhenPriceHistoryInsertFails(t *testing.T) {
+	s := newTestService(t)
+	if _, err := s.ImportServiceCatalogue(writeCatalogue(t, testCatalogue)); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeCategories := snapshotSQLiteTable(t, s.DB, "service_categories")
+	beforeServices := snapshotSQLiteTable(t, s.DB, "services")
+	beforeHistory := snapshotSQLiteTable(t, s.DB, "service_price_history")
+	changed := strings.Replace(testCatalogue, "20000", "22000", 1)
+	if changed == testCatalogue {
+		t.Fatal("test catalogue price fixture was not changed")
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_catalogue_price_history
+		BEFORE INSERT ON service_price_history WHEN NEW.note='catalogue import'
+		BEGIN SELECT RAISE(ABORT, 'forced price history failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ImportServiceCatalogue(writeCatalogue(t, changed)); err == nil {
+		t.Fatal("catalogue import should fail when a later price-history insert fails")
+	}
+
+	if got := snapshotSQLiteTable(t, s.DB, "service_categories"); got != beforeCategories {
+		t.Fatalf("failed import changed categories: before=%s after=%s", beforeCategories, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "services"); got != beforeServices {
+		t.Fatalf("failed import changed services: before=%s after=%s", beforeServices, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "service_price_history"); got != beforeHistory {
+		t.Fatalf("failed import changed price history: before=%s after=%s", beforeHistory, got)
 	}
 }

@@ -536,3 +536,142 @@ func TestReconciliationAuditFailurePreservesApprovalAndBusinessRows(t *testing.T
 		t.Fatalf("audit failure left reconciliation rows: %d", count)
 	}
 }
+
+func TestClaimAuditFailureRollsBackApprovalConsumption(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DecideActionApproval(approval.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_claim_audit
+		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_claimed'
+		BEGIN SELECT RAISE(ABORT, 'forced claim audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimActionApproval(approval.ID); err == nil {
+		t.Fatal("claim should fail when its audit row cannot be written")
+	}
+	got, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "approved" {
+		t.Fatalf("failed claim consumed approval: status=%q", got.Status)
+	}
+	var count int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='action_approval_claimed' AND target=?`, approval.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("failed claim left audit rows: %d", count)
+	}
+}
+
+func TestClaimExpiryAuditFailureRollsBackExpiry(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DecideActionApproval(approval.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?`, approval.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_expiry_audit
+		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_expired'
+		BEGIN SELECT RAISE(ABORT, 'forced expiry audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimActionApproval(approval.ID); err == nil {
+		t.Fatal("expiry transition should fail when its audit row cannot be written")
+	}
+	got, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "approved" {
+		t.Fatalf("failed expiry audit changed approval state: %q", got.Status)
+	}
+}
+
+func TestClaimStaleTargetAuditFailureRollsBackFailureState(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DecideActionApproval(approval.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	newScope := "Changed after approval"
+	if _, err := s.UpdateDraft(doc.ID, DraftInput{Scope: Opt[string]{Set: true, Val: &newScope}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_stale_approval_audit
+		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_failed'
+		BEGIN SELECT RAISE(ABORT, 'forced stale approval audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimActionApproval(approval.ID); err == nil {
+		t.Fatal("stale-target transition should fail when its audit row cannot be written")
+	}
+	got, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "approved" {
+		t.Fatalf("failed stale-target audit changed approval state: %q", got.Status)
+	}
+}
+
+func TestFinishApprovalAuditFailureRollsBackExecutionResult(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		success     bool
+		auditAction string
+	}{
+		{name: "executed", success: true, auditAction: "action_approval_executed"},
+		{name: "failed", success: false, auditAction: "action_approval_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestService(t)
+			approval := createExecutingApproval(t, s)
+			var before string
+			if err := s.DB.QueryRow("SELECT json_array(status,executed_at,result) FROM action_approvals WHERE id=?", approval.ID).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			trigger := "CREATE TRIGGER fail_finish_audit BEFORE INSERT ON audit_log WHEN NEW.action='" + tc.auditAction + "' BEGIN SELECT RAISE(ABORT, 'forced finish audit failure'); END"
+			if _, err := s.DB.Exec(trigger); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.FinishActionApproval(approval.ID, tc.success, "synthetic execution result"); err == nil {
+				t.Fatal("finish should fail when its audit row cannot be written")
+			}
+			var after string
+			if err := s.DB.QueryRow("SELECT json_array(status,executed_at,result) FROM action_approvals WHERE id=?", approval.ID).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if after != before {
+				t.Fatalf("failed finish changed approval execution fields: before=%s after=%s", before, after)
+			}
+			var count int
+			if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action=? AND target=?", tc.auditAction, approval.ID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Fatalf("failed finish left audit rows: %d", count)
+			}
+		})
+	}
+}
