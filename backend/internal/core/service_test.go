@@ -912,6 +912,11 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 		quote.ID, quote.ID, quote.ID, invoice.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate a record written by an older application before payment
+	// integrity triggers existed. The integrity scanner must still detect it.
+	if _, err := s.DB.Exec("DROP TRIGGER payments_validate_insert"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.DB.Exec("INSERT INTO payments(id,document_id,date,amount_cents,method,reference) VALUES('legacy-payment',?,'2026-11-08',100,'cash','')", quote.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1162,5 +1167,64 @@ func TestReplacementQuotationIssueRollsBackWhenSourceCancellationFails(t *testin
 	}
 	if unchangedSource.Number == nil || *unchangedSource.Number != *issuedSource.Number || unchangedSource.Status != "sent" {
 		t.Fatalf("source quotation changed despite rollback: %+v", unchangedSource)
+	}
+}
+
+func TestPaymentIntegrityTriggersRejectInvalidAndImmutableWrites(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	invoice := draft(t, s, "invoice", client.ID, 10000)
+
+	insertPayment := func(id, documentID string, amount int64) error {
+		_, err := s.DB.Exec(
+			"INSERT INTO payments(id,document_id,date,amount_cents,method,reference) VALUES(?,?,?,?,?,?)",
+			id, documentID, "2026-11-08", amount, "EFT", "DIRECT-SQL",
+		)
+		return err
+	}
+
+	if err := insertPayment("unissued-payment", invoice.ID, 100); err == nil {
+		t.Fatal("database accepted payment for an unissued invoice")
+	}
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := insertPayment("zero-payment", issued.ID, 0); err == nil {
+		t.Fatal("database accepted a zero-value payment")
+	}
+	if _, err := s.AddPayment(issued.ID, PaymentInput{Date: "2026-11-08", AmountCents: 6000, Method: "EFT"}); err != nil {
+		t.Fatalf("valid payment rejected by database trigger: %v", err)
+	}
+	if err := insertPayment("overpayment", issued.ID, 5000); err == nil {
+		t.Fatal("database accepted a payment exceeding the outstanding balance")
+	}
+
+	var paymentID string
+	if err := s.DB.QueryRow("SELECT id FROM payments WHERE document_id=?", issued.ID).Scan(&paymentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE payments SET amount_cents=7000 WHERE id=?", paymentID); err == nil {
+		t.Fatal("database allowed a recorded payment to be modified")
+	}
+	if _, err := s.DB.Exec("DELETE FROM payments WHERE id=?", paymentID); err == nil {
+		t.Fatal("database allowed a recorded payment to be deleted")
+	}
+
+	quotation := draft(t, s, "quotation", client.ID, 1000)
+	issuedQuotation, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := insertPayment("quotation-payment", issuedQuotation.ID, 100); err == nil {
+		t.Fatal("database accepted a payment against a quotation")
+	}
+
+	got, err := s.GetDocument(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "partially_paid" || len(got.Payments) != 1 || got.Payments[0].AmountCents != 6000 {
+		t.Fatalf("invalid direct writes changed invoice/payment state: %+v", got)
 	}
 }

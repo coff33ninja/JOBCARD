@@ -1980,3 +1980,12 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - Focused audit rollback tests and a two-caller concurrency test: `go test -count=10 ./internal/core -run 'Test(List(Pending|Recent)ActionApprovalsExpiryAuditIsAtomic|ConcurrentPendingApprovalExpiryWritesOneAuditEvent)'` - PASS (10 runs). The concurrent readers create exactly one expiry audit event.
 - Full `go test -count=1 ./...`: PASS. `go vet ./...`: PASS. Windows executable build: PASS, SHA-256 `73491F2375ABDFB54073CC0FC19BC8534268EBD0CF6D9F9A319056B9A5F55535`.
 - Updated `docs/mcp.md`: its old `confirm=true` approval description was inaccurate. It now documents the actual app-mediated approval flow, all current tool families, and redacted audit details.
+### SQLite payment-integrity migration checkpoint
+
+- Added append-only migration version 2, `payment_integrity_triggers`, without rewriting the baseline migration.
+- New payment inserts must be positive, target an issued non-cancelled invoice, and remain within the invoice's outstanding balance. Recorded payments cannot be directly updated or deleted.
+- These triggers apply to new writes only. The historical initial-release fixture now includes a zero-value legacy payment and verifies it survives migration unchanged. The integrity scanner can still identify old invalid records; its regression fixture explicitly simulates a pre-trigger legacy write.
+- Added direct-SQL regression coverage for zero-value, unissued-invoice, non-invoice, overpayment, update and delete attempts.
+- Focused payment-trigger and migration tests: PASS. Full `go test -count=1 ./...`: PASS. `go vet ./...`: PASS.
+- Windows executable build: PASS. SHA-256 `D998A7096C3401C6AFAC3F1E764761F63E80ED90757FD18280F3C03C451B90EA`.
+- This is a targeted additive guard for payments, not completion of the full legacy-schema or database-constraint audit. No configured/live database was modified.

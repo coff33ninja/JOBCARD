@@ -17,10 +17,10 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 
 	var version int
 	var name string
-	if err := db.QueryRow("SELECT version,name FROM schema_migrations").Scan(&version, &name); err != nil {
+	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 || name != "baseline_schema_and_legacy_upgrades" {
+	if version != 2 || name != "payment_integrity_triggers" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 
@@ -38,7 +38,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 1 || clients != 1 {
+	if ledgerRows != 2 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -89,7 +89,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -173,6 +173,8 @@ INSERT INTO documents(id,type,number,client_id,issue_date,due_date,reference,wor
 VALUES('legacy-invoice-001','invoice','INV-2026-001','legacy-client-001','2026-11-08','2026-11-15','LEGACY-REF-001','[]','[]',0,10000,10000,'partially_paid','','','','Legacy invoice note','2026-11-08T09:00:00Z','2026-11-08T09:00:00Z');
 INSERT INTO payments(id,document_id,date,amount_cents,method,reference)
 VALUES('legacy-payment-001','legacy-invoice-001','2026-11-09',2500,'EFT','LEGACY-PAY-001');
+INSERT INTO payments(id,document_id,date,amount_cents,method,reference)
+VALUES('legacy-payment-zero','legacy-invoice-001','2026-11-10',0,'EFT','LEGACY-ZERO-ROW');
 INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays":14}');
 `)
 	if err != nil {
@@ -208,11 +210,18 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Number == nil || *doc.Number != "INV-2026-001" || doc.Status != "partially_paid" || doc.TotalCents != 10000 || len(doc.Payments) != 1 {
+	if doc.Number == nil || *doc.Number != "INV-2026-001" || doc.Status != "partially_paid" || doc.TotalCents != 10000 || len(doc.Payments) != 2 {
 		t.Fatalf("legacy invoice/payment data changed during upgrade: %+v", doc)
 	}
 	if doc.Payments[0].Reference != "LEGACY-PAY-001" || doc.FollowUpDate != nil || doc.ArchivedAt != nil || doc.RevisionOfQuotationID != nil {
 		t.Fatalf("legacy invoice fields or newly added defaults are incorrect: %+v", doc)
+	}
+	var legacyZeroPaymentCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM payments WHERE id='legacy-payment-zero' AND amount_cents=0").Scan(&legacyZeroPaymentCount); err != nil {
+		t.Fatal(err)
+	}
+	if legacyZeroPaymentCount != 1 {
+		t.Fatalf("migration rewrote or removed the pre-existing zero-value legacy payment: count=%d", legacyZeroPaymentCount)
 	}
 	if len(doc.IntakeItems) != 0 || len(doc.DiagnosticSections) != 0 || doc.Authorization != (domain.Authorization{}) {
 		t.Fatalf("new report fields did not receive safe defaults: %+v", doc)
@@ -285,14 +294,14 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reopenedDoc.Number == nil || *reopenedDoc.Number != "INV-2026-001" || len(reopenedDoc.Payments) != 1 || reopenedDoc.Payments[0].Reference != "LEGACY-PAY-001" {
+	if reopenedDoc.Number == nil || *reopenedDoc.Number != "INV-2026-001" || len(reopenedDoc.Payments) != 2 || reopenedDoc.Payments[0].Reference != "LEGACY-PAY-001" {
 		t.Fatalf("reopening upgraded legacy database changed business data: %+v", reopenedDoc)
 	}
 	var migrationCount int
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 1 {
+	if migrationCount != 2 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }

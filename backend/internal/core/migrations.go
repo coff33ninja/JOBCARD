@@ -19,6 +19,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "baseline_schema_and_legacy_upgrades",
 		Apply:   migrateBaselineSchema,
 	},
+	{
+		Version: 2,
+		Name:    "payment_integrity_triggers",
+		Apply:   migratePaymentIntegrityTriggers,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -120,4 +125,36 @@ func migrateBaselineSchema(q queryer) error {
 		}
 	}
 	return nil
+}
+
+func migratePaymentIntegrityTriggers(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS payments_validate_insert
+BEFORE INSERT ON payments
+WHEN NEW.amount_cents <= 0
+  OR NOT EXISTS (
+    SELECT 1 FROM documents
+    WHERE id=NEW.document_id AND type='invoice' AND number IS NOT NULL AND status <> 'cancelled'
+  )
+  OR NEW.amount_cents + COALESCE((
+    SELECT SUM(amount_cents) FROM payments
+    WHERE document_id=NEW.document_id AND amount_cents > 0
+  ),0) > COALESCE((
+    SELECT total_cents FROM documents WHERE id=NEW.document_id
+  ),-1)
+BEGIN
+  SELECT RAISE(ABORT, 'payment must be positive, within invoice balance, and belong to an issued invoice');
+END;
+CREATE TRIGGER IF NOT EXISTS payments_immutable_update
+BEFORE UPDATE ON payments
+BEGIN
+  SELECT RAISE(ABORT, 'payments are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS payments_immutable_delete
+BEFORE DELETE ON payments
+BEGIN
+  SELECT RAISE(ABORT, 'payments are immutable');
+END;
+`)
+	return err
 }
