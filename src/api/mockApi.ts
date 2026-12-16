@@ -983,6 +983,9 @@ export class MockApi implements ApiClient {
   async decideActionApproval(_id: string, _approve: boolean): Promise<ActionApproval> {
     throw new ApiError(404, 'NOT_FOUND', 'Approval queue is available in the desktop application only.');
   }
+  async reconcileActionApproval(_id: string, _outcome: 'confirmed_executed' | 'confirmed_not_executed', _explanation: string): Promise<ActionApproval> {
+    throw new ApiError(404, 'NOT_FOUND', 'Approval reconciliation is available in the desktop application only.');
+  }
 
   // --- Settings & Storage ---
   async getSettings(): Promise<Settings> {

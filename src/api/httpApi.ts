@@ -450,6 +450,9 @@ export class HttpApi implements ApiClient {
   async decideActionApproval(id: string, approve: boolean): Promise<ActionApproval> {
     return this.request(`/approvals/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ approve }) });
   }
+  async reconcileActionApproval(id: string, outcome: 'confirmed_executed' | 'confirmed_not_executed', explanation: string): Promise<ActionApproval> {
+    return this.request(`/approvals/${encodeURIComponent(id)}/reconciliation`, { method: 'POST', body: JSON.stringify({ outcome, explanation }) });
+  }
 
   async getDashboard(year?: number): Promise<DashboardSummary> {
     const query = year ? `?year=${year}` : '';

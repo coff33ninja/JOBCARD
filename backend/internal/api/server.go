@@ -70,6 +70,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+v+"/approvals", s.listActionApprovals)
 	mux.HandleFunc("GET "+v+"/approvals/history", s.listActionApprovalHistory)
 	mux.HandleFunc("POST "+v+"/approvals/{id}/decision", s.decideActionApproval)
+	mux.HandleFunc("POST "+v+"/approvals/{id}/reconciliation", s.reconcileActionApproval)
 	mux.HandleFunc("GET "+v+"/settings", s.getSettings)
 	mux.HandleFunc("PUT "+v+"/settings", s.putSettings)
 	mux.HandleFunc("GET "+v+"/storage", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, s.Svc.Storage()) })
@@ -551,6 +552,23 @@ func (s *Server) decideActionApproval(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, approval)
 }
 
+func (s *Server) reconcileActionApproval(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Outcome     string `json:"outcome"`
+		Explanation string `json:"explanation"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, err)
+		return
+	}
+	approval, err := s.Svc.ReconcileActionApproval(r.PathValue("id"), body.Outcome, body.Explanation)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approval)
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 	st, err := s.Svc.GetSettings()
 	if err != nil {
@@ -679,8 +697,11 @@ func safeAuditAction(method, path string) string {
 				appendKnown("history")
 			} else {
 				appendKnown("{id}")
-				if len(parts) >= 5 && parts[4] == "decision" {
-					appendKnown("decision")
+				if len(parts) >= 5 {
+					switch parts[4] {
+					case "decision", "reconciliation":
+						appendKnown(parts[4])
+					}
 				}
 			}
 		}

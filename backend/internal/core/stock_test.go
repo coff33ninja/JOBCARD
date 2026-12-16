@@ -183,3 +183,127 @@ func TestStockAllocatedInvoiceCannotLoseItsLinkedCharges(t *testing.T) {
 	_, err = s.SetStatus(issued.ID, "cancelled")
 	wantStatus(t, err, 409, "STOCK_ALLOCATIONS_ATTACHED")
 }
+
+func TestStockIntakeRollsBackIntakeItemsAndAuditWhenLaterItemInsertFails(t *testing.T) {
+	s := newTestService(t)
+	beforeIntakes := snapshotSQLiteTable(t, s.DB, "stock_intakes")
+	beforeItems := snapshotSQLiteTable(t, s.DB, "stock_items")
+	beforeAudit := snapshotSQLiteTable(t, s.DB, "audit_log")
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_second_stock_item BEFORE INSERT ON stock_items WHEN NEW.description='Second item' BEGIN SELECT RAISE(ABORT, 'forced second stock item failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "purchase", Supplier: "Synthetic Supplier",
+		Items: []StockIntakeLineInput{
+			{Description: "First item", Quantity: 2, UnitCostCents: 1000, MarkupPercent: 8},
+			{Description: "Second item", Quantity: 1, UnitCostCents: 2000, MarkupPercent: 9},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected later stock item insert failure")
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "stock_intakes"); got != beforeIntakes {
+		t.Fatalf("failed intake left intake rows: before=%s after=%s", beforeIntakes, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "stock_items"); got != beforeItems {
+		t.Fatalf("failed intake left stock item rows: before=%s after=%s", beforeItems, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "audit_log"); got != beforeAudit {
+		t.Fatalf("failed intake changed audit history: before=%s after=%s", beforeAudit, got)
+	}
+}
+
+func TestAllocateStockRollsBackNewDraftInvoiceWhenAllocationInsertFails(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 10}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDocs := snapshotSQLiteTable(t, s.DB, "documents")
+	beforeLinks := snapshotSQLiteTable(t, s.DB, "stock_invoice_links")
+	beforeAllocations := snapshotSQLiteTable(t, s.DB, "stock_allocations")
+	beforeAudit := snapshotSQLiteTable(t, s.DB, "audit_log")
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_stock_allocation_insert BEFORE INSERT ON stock_allocations BEGIN SELECT RAISE(ABORT, 'forced allocation insert failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AllocateStock(items[0].ID, client.ID, 1)
+	if err == nil {
+		t.Fatal("expected allocation insert failure")
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "documents"); got != beforeDocs {
+		t.Fatalf("allocation failure left document changes behind: before=%s after=%s", beforeDocs, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "stock_invoice_links"); got != beforeLinks {
+		t.Fatalf("allocation failure left stock link changes behind: before=%s after=%s", beforeLinks, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "stock_allocations"); got != beforeAllocations {
+		t.Fatalf("allocation failure left allocation rows behind: before=%s after=%s", beforeAllocations, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "audit_log"); got != beforeAudit {
+		t.Fatalf("allocation failure changed audit history: before=%s after=%s", beforeAudit, got)
+	}
+	inventory, err := s.ListStockItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory) != 1 || inventory[0].QuantityAvailable != 2 {
+		t.Fatalf("allocation failure changed inventory: %+v", inventory)
+	}
+}
+
+func TestAllocateStockRollsBackExistingDraftInvoiceChangesWhenAllocationInsertFails(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 10}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.AllocateStock(items[0].ID, client.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDocs := snapshotSQLiteTable(t, s.DB, "documents")
+	beforeLinks := snapshotSQLiteTable(t, s.DB, "stock_invoice_links")
+	beforeAllocations := snapshotSQLiteTable(t, s.DB, "stock_allocations")
+	beforeAudit := snapshotSQLiteTable(t, s.DB, "audit_log")
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_second_stock_allocation BEFORE INSERT ON stock_allocations BEGIN SELECT RAISE(ABORT, 'forced second allocation insert failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AllocateStock(items[0].ID, client.ID, 1)
+	if err == nil {
+		t.Fatal("expected allocation insert failure")
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "documents"); got != beforeDocs {
+		t.Fatalf("allocation failure changed existing draft invoice: before=%s after=%s", beforeDocs, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "stock_invoice_links"); got != beforeLinks {
+		t.Fatalf("allocation failure changed stock links: before=%s after=%s", beforeLinks, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "stock_allocations"); got != beforeAllocations {
+		t.Fatalf("allocation failure changed allocations: before=%s after=%s", beforeAllocations, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "audit_log"); got != beforeAudit {
+		t.Fatalf("allocation failure changed audit history: before=%s after=%s", beforeAudit, got)
+	}
+	doc, err := s.GetDocument(first.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Lines) != 1 || doc.TotalCents != first.Document.TotalCents {
+		t.Fatalf("existing stock draft invoice changed after rollback: %+v", doc)
+	}
+	inventory, err := s.ListStockItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory) != 1 || inventory[0].QuantityAvailable != 1 {
+		t.Fatalf("allocation failure changed available inventory: %+v", inventory)
+	}
+}

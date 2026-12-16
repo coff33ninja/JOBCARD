@@ -1,4 +1,4 @@
-﻿# JOBCARD Production Readiness Roadmap
+# JOBCARD Production Readiness Roadmap
 
 This is the working delivery checklist for taking JOBCARD from active development to dependable software for real client records and day-to-day business operations.
 
@@ -12,7 +12,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [x] Bind approval to a 192-bit random request ID, exact stored parameters, a 15-minute expiry, and a fingerprinted snapshot of the affected record. Reject execution if the target record changes after approval.
 - [x] Enforce one-time atomic claiming so concurrent MCP callers cannot execute the same approval twice; record success/failure and keep interrupted requests non-replayable.
 - [x] Show recent approval decisions and in-flight execution states in JobCard, with an explicit warning that `executing` requests may have committed and must never be replayed automatically.
-- [ ] Add a manual reconciliation outcome for interrupted requests after the user inspects the affected records and audit history.
+- [x] Add a manual reconciliation outcome for interrupted requests after the user inspects the affected records and audit history. Core, API, UI, audit, migration, concurrency and isolated browser persistence evidence passed on 2026-12-16.
 - [x] Review every MCP write tool and classify risk: reversible, sensitive, financial, externally consequential, or destructive. A regression test requires every Write-marked tool to appear in the risk register.
 - [x] Verify audit coverage and audit failure behaviour for both HTTP API and MCP writes, including resource-ID redaction, panic recording, duplicate-check exclusion, and non-blocking audit-storage failure.
 - [x] Enforce same-client and type-safe links between job cards, quotations and invoices; prevent client changes that would break inbound/outbound links; revalidate before issue, conversion and replacement.
@@ -20,7 +20,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [x] Add a non-destructive integrity scan for SQLite foreign keys, document links, payment ownership, stock invoice links, and stock allocation bounds; include CLI reporting and regression tests.
 - [x] Run the integrity scan against the configured KUSANAGI installation after a verified pre-scan backup; the 2026-12-16 scan reported zero findings. Evidence is recorded in docs/database-integrity.md.
 - [ ] Review older database schemas and add database-level constraints only where upgrade compatibility and legacy data permit.
-- [ ] Complete the SQLite constraints, transaction-boundary and crash-consistency audit. WAL mode, foreign-key enforcement, 5-second busy timeout, FULL synchronous durability, and cross-process concurrent invoice numbering now have regression coverage.
+- [ ] Complete the SQLite constraints, transaction-boundary and crash-consistency audit. WAL mode, foreign-key enforcement, 5-second busy timeout, FULL synchronous durability, and cross-process concurrent invoice numbering have regression coverage; synthetic rollback tests now cover payment insertion/invoice update, quotation conversion/source update, replacement issuance/source cancellation, stock intake item insertion and stock allocation insertion (2026-12-16). Full audit remains open. Additional synthetic rollback tests cover replacement quotation issue/source cancellation and stock intake header/item atomicity (2026-12-16).
 - [x] Add a consistent SQLite snapshot backup with WAL-safe VACUUM INTO, configured data/client/template folders, SHA-256 manifest, archive verification, SQLite integrity checks, and a CLI backup/verify path. Focused tests pass.
 - [x] Implement verified restore into a separate, previously nonexistent destination: staged extraction, per-file SHA-256 rechecks, SQLite integrity and foreign-key checks, path-overlap refusal, and no modification of the original installation. Unit tests cover round-trip, existing/overlapping destinations, and corrupt archives.
 - [ ] Add scheduled backup/retention and backup status in Settings; installed-app acceptance testing remains open.
@@ -48,8 +48,9 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Perform an end-to-end UI walkthrough at desktop, tablet, and narrow/mobile widths.
 - [ ] Ensure every visible control has a real action, useful validation, loading state, and failure feedback.
 - [ ] Check keyboard navigation, focus handling, labels, contrast, and accessible status announcements.
-- [ ] Verify the selected client is preserved when creating a new document from that client's view; the navigation callback now passes the client ID into the editor, but still needs an end-to-end UI check.
+- [x] Verify the selected client is preserved when creating a new document from that client's view; the navigation callback now passes the client ID into the editor, and the rebuilt desktop executable passed exact-ID browser retests.
 - [ ] Review empty states, search/filter behaviour, destructive-action messaging, and recovery from interrupted editing.
+- [x] Verify synthetic quotation and invoice DOCX/PDF exports structurally: generated files, DOCX package/content and PDF signatures validated on 2026-12-16.
 - [ ] Review document templates and generated DOCX/PDF output visually with realistic sample data.
 
 ## Stage 4: Engineering and production reliability
@@ -85,5 +86,5 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 
 - Branch: go-backend
 - Last published baseline: 37475c9
-- Current focus: Stage 1, legacy relationship scan and SQLite transaction/concurrency/crash-consistency audit. Backup creation, verification and isolated restore are implemented; installed-app acceptance and retention remain open.
+- Current focus: Stage 1 SQLite integrity and transaction-boundary audit. Interrupted approval reconciliation is implemented, independently reviewed and covered by synthetic browser evidence; initial payment/quotation rollback tests pass. Legacy constraints, crash-consistency, backup retention and other Stage 1 items remain open.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.

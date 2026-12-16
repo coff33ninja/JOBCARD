@@ -17,6 +17,125 @@ func approvalTestDoc(t *testing.T, s *Service, typ string) domain.Doc {
 	return draft(t, s, typ, c.ID, 12500)
 }
 
+func createExecutingApproval(t *testing.T, s *Service) ActionApproval {
+	t.Helper()
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID, "amountCents": 12500})
+	a, err := s.CreateActionApproval("add_payment", doc.ID, "Record R125.00 EFT payment", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DecideActionApproval(a.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimActionApproval(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return claimed
+}
+
+func TestReconcileExecutingApprovalBothOutcomes(t *testing.T) {
+	for _, outcome := range []string{"confirmed_executed", "confirmed_not_executed"} {
+		t.Run(outcome, func(t *testing.T) {
+			s := newTestService(t)
+			a := createExecutingApproval(t, s)
+			reconciled, err := s.ReconcileActionApproval(a.ID, outcome, "Operator inspected the record and audit log.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reconciled.Status != "executing" {
+				t.Fatalf("reconciliation changed executable status: %q", reconciled.Status)
+			}
+			if reconciled.Reconciliation == nil || reconciled.Reconciliation.Outcome != outcome {
+				t.Fatalf("reconciliation missing or wrong: %+v", reconciled.Reconciliation)
+			}
+			history, err := s.ListRecentActionApprovals(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history) != 1 || history[0].Reconciliation == nil {
+				t.Fatalf("reconciliation not persisted in history: %+v", history)
+			}
+		})
+	}
+}
+
+func TestReconcileExecutingApprovalValidationAndConcurrency(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+	original, err := s.GetActionApproval(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		outcome string
+		note    string
+	}{
+		{"unknown", "A valid explanation"},
+		{"confirmed_executed", ""},
+		{"confirmed_executed", strings.Repeat("x", 1001)},
+	} {
+		if _, err := s.ReconcileActionApproval(a.ID, tc.outcome, tc.note); err == nil {
+			t.Fatalf("invalid reconciliation accepted: outcome=%q noteLen=%d", tc.outcome, len(tc.note))
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	winners := make(chan bool, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			defer wg.Done()
+			_, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Concurrent operator reconciliation.")
+			winners <- err == nil
+		}()
+	}
+	wg.Wait()
+	close(winners)
+	count := 0
+	for winner := range winners {
+		if winner {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly one reconciliation winner, got %d", count)
+	}
+	got, err := s.GetActionApproval(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != original.Status || string(got.Payload) != string(original.Payload) || string(got.TargetSnapshot) != string(original.TargetSnapshot) || got.DecidedAt == nil {
+		t.Fatal("reconciliation changed immutable approval fields")
+	}
+	if got.Reconciliation == nil || got.Reconciliation.Outcome != "confirmed_executed" {
+		t.Fatalf("unexpected reconciliation: %+v", got.Reconciliation)
+	}
+	if _, err := s.ReconcileActionApproval(a.ID, "confirmed_not_executed", "Second outcome."); err == nil {
+		t.Fatal("second reconciliation must be rejected")
+	}
+}
+
+func TestReconcileRejectsEveryNonExecutingState(t *testing.T) {
+	s := newTestService(t)
+	statuses := []string{"pending", "approved", "rejected", "executed", "failed", "expired"}
+	for _, status := range statuses {
+		doc := approvalTestDoc(t, s, "invoice")
+		payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+		a, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`UPDATE action_approvals SET status=? WHERE id=?`, status, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Operator reviewed the outcome."); err == nil {
+			t.Fatalf("status %q accepted reconciliation", status)
+		}
+	}
+}
+
 func TestActionApprovalLifecycleAndSingleUse(t *testing.T) {
 	s := newTestService(t)
 	doc := approvalTestDoc(t, s, "invoice")
@@ -153,6 +272,148 @@ func TestConcurrentApprovalClaimHasSingleWinner(t *testing.T) {
 	}
 }
 
+func TestReconciliationMigrationFreshAndLegacy(t *testing.T) {
+	s := newTestService(t)
+	var exists int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='action_approval_reconciliations'`).Scan(&exists); err != nil || exists != 1 {
+		t.Fatalf("fresh reconciliation table missing: exists=%d err=%v", exists, err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "legacy-reconciliation.sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE action_approvals (
+		id TEXT PRIMARY KEY, action TEXT NOT NULL, target_id TEXT NOT NULL DEFAULT '',
+		summary TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
+		created_at TEXT NOT NULL, expires_at TEXT NOT NULL, decided_at TEXT,
+		executed_at TEXT, result TEXT NOT NULL DEFAULT '')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureActionApprovalColumns(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureActionApprovalReconciliationTable(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='action_approval_reconciliations'`).Scan(&exists); err != nil || exists != 1 {
+		t.Fatalf("legacy reconciliation table missing: exists=%d err=%v", exists, err)
+	}
+}
+
+func TestReconciliationPreservesApprovalAndAuditIsAtomic(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+	var executedAtBefore, resultBefore sql.NullString
+	var statusBefore, payloadBefore, snapshotBefore string
+	if err := s.DB.QueryRow(`SELECT status,payload,target_snapshot,executed_at,result FROM action_approvals WHERE id=?`, a.ID).
+		Scan(&statusBefore, &payloadBefore, &snapshotBefore, &executedAtBefore, &resultBefore); err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Verified from the affected record and audit log.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statusAfter, payloadAfter, snapshotAfter string
+	var executedAtAfter, resultAfter sql.NullString
+	if err := s.DB.QueryRow(`SELECT status,payload,target_snapshot,executed_at,result FROM action_approvals WHERE id=?`, a.ID).
+		Scan(&statusAfter, &payloadAfter, &snapshotAfter, &executedAtAfter, &resultAfter); err != nil {
+		t.Fatal(err)
+	}
+	if statusAfter != statusBefore || payloadAfter != payloadBefore || snapshotAfter != snapshotBefore ||
+		executedAtAfter != executedAtBefore || resultAfter != resultBefore {
+		t.Fatal("reconciliation changed immutable approval fields")
+	}
+	if reconciled.Reconciliation == nil {
+		t.Fatal("reconciliation missing")
+	}
+	var auditCount int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='action_approval_reconciled' AND target=?`, a.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("expected one reconciliation audit row, got %d", auditCount)
+	}
+	var source, detail string
+	if err := s.DB.QueryRow(`SELECT source,detail FROM audit_log WHERE action='action_approval_reconciled' AND target=?`, a.ID).Scan(&source, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if source != "app" || detail != "outcome=confirmed_executed" {
+		t.Fatalf("unsafe reconciliation audit metadata: source=%q detail=%q", source, detail)
+	}
+}
+
+func TestReconciliationDoesNotMutateAffectedRecords(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+	var documentCount, paymentCount int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM documents`).Scan(&documentCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM payments`).Scan(&paymentCount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Inspected the record and audit log."); err != nil {
+		t.Fatal(err)
+	}
+	var documentCountAfter, paymentCountAfter int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM documents`).Scan(&documentCountAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM payments`).Scan(&paymentCountAfter); err != nil {
+		t.Fatal(err)
+	}
+	if documentCountAfter != documentCount || paymentCountAfter != paymentCount {
+		t.Fatalf("reconciliation mutated business records: documents %d/%d payments %d/%d", documentCount, documentCountAfter, paymentCount, paymentCountAfter)
+	}
+}
+
+func TestReconciliationAuditFailureRollsBackDecision(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_reconciliation_audit
+		BEFORE INSERT ON audit_log
+		BEGIN
+			SELECT RAISE(ABORT, 'forced audit failure');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Inspected the record and audit log."); err == nil {
+		t.Fatal("reconciliation should fail when its audit row cannot be written")
+	}
+	got, err := s.GetActionApproval(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Reconciliation != nil {
+		t.Fatalf("failed reconciliation was persisted: %+v", got.Reconciliation)
+	}
+	var reconciliationCount int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM action_approval_reconciliations WHERE approval_id=?`, a.ID).Scan(&reconciliationCount); err != nil {
+		t.Fatal(err)
+	}
+	if reconciliationCount != 0 {
+		t.Fatalf("failed reconciliation left a durable row: %d", reconciliationCount)
+	}
+}
+
+func TestReconciliationRejectsApprovalDeletion(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+	if _, err := s.ReconcileActionApproval(a.ID, "confirmed_not_executed", "The record and audit history showed no commitment."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`DELETE FROM action_approvals WHERE id=?`, a.ID); err == nil {
+		t.Fatal("approval deletion must be rejected while reconciliation evidence exists")
+	}
+	if _, err := s.GetActionApproval(a.ID); err != nil {
+		t.Fatalf("reconciled approval should remain visible: %v", err)
+	}
+}
+
 func TestApprovalSchemaMigrationAddsSnapshotColumns(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy.sqlite")
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
@@ -187,5 +448,91 @@ func TestApprovalSchemaMigrationAddsSnapshotColumns(t *testing.T) {
 	}
 	if !found["target_hash"] || !found["target_snapshot"] {
 		t.Fatalf("approval migration columns missing: %+v", found)
+	}
+}
+
+// reconciliationBusinessSnapshot captures every persisted business column in the
+// document/payment tables so a row-count-only assertion cannot hide mutations.
+func reconciliationBusinessSnapshot(t *testing.T, s *Service) string {
+	t.Helper()
+	snapshot := func(query string) string {
+		rows, err := s.DB.Query(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		columns, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := make([][]any, 0)
+		for rows.Next() {
+			values := make([]any, len(columns))
+			dest := make([]any, len(columns))
+			for i := range values {
+				dest[i] = &values[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, values)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	return snapshot("SELECT * FROM documents ORDER BY id") + "|" + snapshot("SELECT * FROM payments ORDER BY id")
+}
+
+func TestReconciliationPreservesAllBusinessColumns(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+	before := reconciliationBusinessSnapshot(t, s)
+	if _, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Inspected document and payment history."); err != nil {
+		t.Fatal(err)
+	}
+	after := reconciliationBusinessSnapshot(t, s)
+	if after != before {
+		t.Fatalf("reconciliation changed persisted document/payment values: before=%s after=%s", before, after)
+	}
+}
+
+func TestReconciliationAuditFailurePreservesApprovalAndBusinessRows(t *testing.T) {
+	s := newTestService(t)
+	a := createExecutingApproval(t, s)
+
+	var approvalSnapshotBefore string
+	if err := s.DB.QueryRow(`SELECT json_array(id,action,target_id,summary,payload,target_hash,target_snapshot,status,created_at,expires_at,decided_at,executed_at,result) FROM action_approvals WHERE id=?`, a.ID).Scan(&approvalSnapshotBefore); err != nil {
+		t.Fatal(err)
+	}
+	businessBefore := reconciliationBusinessSnapshot(t, s)
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_reconciliation_audit_snapshot
+		BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReconcileActionApproval(a.ID, "confirmed_not_executed", "Inspected document and payment history."); err == nil {
+		t.Fatal("expected forced audit failure")
+	}
+	var approvalSnapshotAfter string
+	if err := s.DB.QueryRow(`SELECT json_array(id,action,target_id,summary,payload,target_hash,target_snapshot,status,created_at,expires_at,decided_at,executed_at,result) FROM action_approvals WHERE id=?`, a.ID).Scan(&approvalSnapshotAfter); err != nil {
+		t.Fatal(err)
+	}
+	if approvalSnapshotAfter != approvalSnapshotBefore {
+		t.Fatalf("audit failure changed approval row: before=%s after=%s", approvalSnapshotBefore, approvalSnapshotAfter)
+	}
+	if after := reconciliationBusinessSnapshot(t, s); after != businessBefore {
+		t.Fatalf("audit failure changed business rows: before=%s after=%s", businessBefore, after)
+	}
+	var count int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM action_approval_reconciliations WHERE approval_id=?`, a.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("audit failure left reconciliation rows: %d", count)
 	}
 }

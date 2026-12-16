@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const approvalLifetime = 15 * time.Minute
@@ -17,16 +18,25 @@ const approvalLifetime = 15 * time.Minute
 // ActionApproval is a consequential MCP action awaiting a decision in the JobCard UI.
 // Payload is the immutable set of parameters that the user reviews before approval.
 type ActionApproval struct {
-	ID             string          `json:"id"`
-	Action         string          `json:"action"`
-	TargetID       string          `json:"targetId"`
-	Summary        string          `json:"summary"`
-	Payload        json.RawMessage `json:"payload"`
-	TargetSnapshot json.RawMessage `json:"targetSnapshot"`
-	Status         string          `json:"status"`
-	CreatedAt      string          `json:"createdAt"`
-	ExpiresAt      string          `json:"expiresAt"`
-	DecidedAt      *string         `json:"decidedAt,omitempty"`
+	ID             string                        `json:"id"`
+	Action         string                        `json:"action"`
+	TargetID       string                        `json:"targetId"`
+	Summary        string                        `json:"summary"`
+	Payload        json.RawMessage               `json:"payload"`
+	TargetSnapshot json.RawMessage               `json:"targetSnapshot"`
+	Status         string                        `json:"status"`
+	CreatedAt      string                        `json:"createdAt"`
+	ExpiresAt      string                        `json:"expiresAt"`
+	DecidedAt      *string                       `json:"decidedAt,omitempty"`
+	Reconciliation *ActionApprovalReconciliation `json:"reconciliation,omitempty"`
+}
+
+// ActionApprovalReconciliation records an operator's inspected outcome for an interrupted approval.
+type ActionApprovalReconciliation struct {
+	Outcome        string `json:"outcome"`
+	Explanation    string `json:"explanation"`
+	ReconciledAt   string `json:"reconciledAt"`
+	OperatorOrigin string `json:"operatorOrigin"`
 }
 
 var approvalActions = map[string]bool{
@@ -164,6 +174,16 @@ func ensureActionApprovalColumns(db *sql.DB) error {
 	return nil
 }
 
+func ensureActionApprovalReconciliationTable(db *sql.DB) error {
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS action_approval_reconciliations(
+		approval_id TEXT PRIMARY KEY REFERENCES action_approvals(id) ON DELETE RESTRICT,
+		outcome TEXT NOT NULL CHECK(outcome IN ('confirmed_executed','confirmed_not_executed')),
+		explanation TEXT NOT NULL,
+		reconciled_at TEXT NOT NULL,
+		operator_origin TEXT NOT NULL)`)
+	return err
+}
+
 // CreateActionApproval stores a frozen action request. It cannot be approved by the MCP caller.
 func (s *Service) CreateActionApproval(action, targetID, summary string, payload json.RawMessage) (ActionApproval, error) {
 	action, targetID, summary = strings.TrimSpace(action), strings.TrimSpace(targetID), strings.TrimSpace(summary)
@@ -255,6 +275,7 @@ func (s *Service) DecideActionApproval(id string, approve bool) (ActionApproval,
 	return s.GetActionApproval(id)
 }
 
+// GetActionApproval returns an approval and its optional reconciliation record.
 func (s *Service) GetActionApproval(id string) (ActionApproval, error) {
 	var a ActionApproval
 	var payload, targetSnapshot string
@@ -271,7 +292,83 @@ func (s *Service) GetActionApproval(id string) (ActionApproval, error) {
 	if decided.Valid {
 		a.DecidedAt = &decided.String
 	}
+	reconciliation, err := s.getActionApprovalReconciliation(id)
+	if err != nil {
+		return ActionApproval{}, err
+	}
+	a.Reconciliation = reconciliation
 	return a, nil
+}
+
+func (s *Service) getActionApprovalReconciliation(id string) (*ActionApprovalReconciliation, error) {
+	var reconciliation ActionApprovalReconciliation
+	err := s.DB.QueryRow(`SELECT outcome,explanation,reconciled_at,operator_origin
+		FROM action_approval_reconciliations WHERE approval_id=?`, id).
+		Scan(&reconciliation.Outcome, &reconciliation.Explanation, &reconciliation.ReconciledAt, &reconciliation.OperatorOrigin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &reconciliation, nil
+}
+
+// ReconcileActionApproval records an operator's inspected outcome for an interrupted request.
+// It never executes or changes the status of the original approved business operation.
+func (s *Service) ReconcileActionApproval(id, outcome, explanation string) (ActionApproval, error) {
+	id = strings.TrimSpace(id)
+	outcome = strings.TrimSpace(outcome)
+	explanation = strings.TrimSpace(explanation)
+	if id == "" {
+		return ActionApproval{}, invalid("Approval ID is required", nil)
+	}
+	if outcome != "confirmed_executed" && outcome != "confirmed_not_executed" {
+		return ActionApproval{}, invalid("Reconciliation outcome must be confirmed_executed or confirmed_not_executed", map[string]string{"outcome": "Invalid reconciliation outcome"})
+	}
+	if explanation == "" {
+		return ActionApproval{}, invalid("An operator explanation is required", map[string]string{"explanation": "Required"})
+	}
+	if utf8.RuneCountInString(explanation) > 1000 {
+		return ActionApproval{}, invalid("Operator explanation must be 1000 characters or fewer", map[string]string{"explanation": "Too long"})
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return ActionApproval{}, err
+	}
+	defer tx.Rollback()
+	var status string
+	err = tx.QueryRow(`SELECT status FROM action_approvals WHERE id=?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ActionApproval{}, notFound("approval", id)
+	}
+	if err != nil {
+		return ActionApproval{}, err
+	}
+	if status != "executing" {
+		return ActionApproval{}, appErr(409, "APPROVAL_NOT_RECONCILABLE", "Only interrupted requests in executing state can be reconciled")
+	}
+	reconciledAt := nowISO()
+	res, err := tx.Exec(`INSERT INTO action_approval_reconciliations(approval_id,outcome,explanation,reconciled_at,operator_origin)
+		VALUES(?,?,?,?,?)`, id, outcome, explanation, reconciledAt, "jobcard-app")
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "constraint") {
+			return ActionApproval{}, appErr(409, "APPROVAL_ALREADY_RECONCILED", "This request has already been reconciled")
+		}
+		return ActionApproval{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 1 {
+		return ActionApproval{}, appErr(409, "APPROVAL_ALREADY_RECONCILED", "This request has already been reconciled")
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)`,
+		reconciledAt, "app", "action_approval_reconciled", id, "outcome="+outcome); err != nil {
+		return ActionApproval{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ActionApproval{}, err
+	}
+	return s.GetActionApproval(id)
 }
 
 // ClaimActionApproval atomically validates the reviewed record snapshot and consumes the approval once.
@@ -374,13 +471,13 @@ func (s *Service) ListRecentActionApprovals(limit int) ([]ActionApproval, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []ActionApproval{}
 	for rows.Next() {
 		var a ActionApproval
 		var payload, snapshot string
 		var decided sql.NullString
 		if err := rows.Scan(&a.ID, &a.Action, &a.TargetID, &a.Summary, &payload, &snapshot, &a.Status, &a.CreatedAt, &a.ExpiresAt, &decided); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		a.Payload = json.RawMessage(payload)
@@ -390,5 +487,19 @@ func (s *Service) ListRecentActionApprovals(limit int) ([]ActionApproval, error)
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		reconciliation, err := s.getActionApprovalReconciliation(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Reconciliation = reconciliation
+	}
+	return out, nil
 }

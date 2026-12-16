@@ -14,6 +14,9 @@ export const ApprovalQueueView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [reconciliationId, setReconciliationId] = useState<string | null>(null);
+  const [reconciliationOutcome, setReconciliationOutcome] = useState<'confirmed_executed' | 'confirmed_not_executed'>('confirmed_executed');
+  const [reconciliationExplanation, setReconciliationExplanation] = useState('');
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -41,6 +44,32 @@ export const ApprovalQueueView: React.FC = () => {
       await refresh();
       setError(message);
     } finally { setBusyId(null); }
+  };
+
+  const reconcile = async (item: ActionApproval) => {
+    const explanation = reconciliationExplanation.trim();
+    if (!explanation) {
+      setError('A reconciliation explanation is required.');
+      return;
+    }
+    if (Array.from(explanation).length > 1000) {
+      setError('A reconciliation explanation must be 1000 characters or fewer.');
+      return;
+    }
+    setBusyId(item.id);
+    setError('');
+    try {
+      await api.reconcileActionApproval(item.id, reconciliationOutcome, explanation);
+      setReconciliationId(null);
+      setReconciliationExplanation('');
+      await refresh();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'The reconciliation could not be saved.';
+      await refresh();
+      setError(message);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
@@ -101,6 +130,59 @@ export const ApprovalQueueView: React.FC = () => {
               <span className={`text-xs font-bold uppercase ${item.status === 'executed' ? 'text-emerald-700' : item.status === 'executing' ? 'text-amber-700' : item.status === 'failed' ? 'text-red-700' : 'text-slate-500'}`}>{item.status}</span>
             </div>
             {item.status === 'executing' && <p className="mt-2 text-sm text-amber-800">Execution was claimed but not finalized. It may have been interrupted after the business operation ran. Do not retry it. Inspect the affected document and audit history before taking further action.</p>}
+            {item.status === 'executing' && !item.reconciliation && (
+              <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3">
+                {reconciliationId !== item.id ? (
+                  <button
+                    onClick={() => {
+                      setReconciliationId(item.id);
+                      setReconciliationOutcome('confirmed_executed');
+                      setReconciliationExplanation('');
+                    }}
+                    disabled={busyId !== null}
+                    className="text-sm font-semibold text-amber-900 underline"
+                  >
+                    Record manual reconciliation
+                  </button>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-xs text-amber-950">This records only your inspected finding. It does not run or retry the original action.</p>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Outcome
+                      <select
+                        value={reconciliationOutcome}
+                        onChange={(event) => setReconciliationOutcome(event.target.value as 'confirmed_executed' | 'confirmed_not_executed')}
+                        className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                      >
+                        <option value="confirmed_executed">Confirmed executed</option>
+                        <option value="confirmed_not_executed">Confirmed not executed</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Operator explanation
+                      <textarea
+                        value={reconciliationExplanation}
+                        onChange={(event) => setReconciliationExplanation(event.target.value)}
+                        maxLength={1000}
+                        rows={3}
+                        className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </label>
+                    <div className="flex gap-2">
+                      <button onClick={() => void reconcile(item)} disabled={busyId !== null} className="rounded-md bg-amber-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save reconciliation</button>
+                      <button onClick={() => setReconciliationId(null)} disabled={busyId !== null} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {item.reconciliation && (
+              <div className="mt-3 rounded-md border border-slate-300 bg-slate-50 p-3 text-sm">
+                <p className="font-semibold text-slate-800">Reconciled: {item.reconciliation.outcome === 'confirmed_executed' ? 'Confirmed executed' : 'Confirmed not executed'}</p>
+                <p className="mt-1 text-slate-700">{item.reconciliation.explanation}</p>
+                <p className="mt-1 text-xs text-slate-500">Operator origin: {item.reconciliation.operatorOrigin} · {new Date(item.reconciliation.reconciledAt).toLocaleString()}</p>
+              </div>
+            )}
             {item.status === 'approved' && <p className="mt-2 text-sm text-slate-600">Approved and waiting for the MCP client to execute. It cannot be used after expiry.</p>}
             <details className="mt-2"><summary className="cursor-pointer text-xs font-semibold text-slate-600">View request snapshot</summary><pre className="mt-2 max-h-64 overflow-auto rounded-md bg-slate-950 text-slate-100 p-3 text-xs whitespace-pre-wrap break-words">{JSON.stringify(item.targetSnapshot, null, 2)}</pre></details>
           </article>

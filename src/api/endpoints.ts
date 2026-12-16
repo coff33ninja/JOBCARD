@@ -265,6 +265,14 @@ export const ENDPOINTS: EndpointDefinition[] = [
     summary: 'Approve or reject an exact pending MCP action',
   },
   {
+    method: 'POST',
+    path: '/approvals/:id/reconciliation',
+    clientMethod: 'reconcileActionApproval',
+    mcpTool: 'application-only',
+    doc: 'docs/api/approvals/reconciliation.md',
+    summary: 'Record an operator reconciliation for an interrupted approval',
+  },
+  {
     method: 'GET',
     path: '/settings',
     clientMethod: 'getSettings',

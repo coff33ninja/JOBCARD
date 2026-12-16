@@ -1,6 +1,7 @@
 package core
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -999,5 +1000,158 @@ func TestInspectIntegrityReportsStockLinkAndOverAllocationViolations(t *testing.
 		if !found[code] {
 			t.Errorf("integrity report missing %s: %+v", code, report.Findings)
 		}
+	}
+}
+
+// TestAddPaymentRollsBackPaymentInsertWhenInvoiceUpdateFails proves the
+// payment row and invoice status are one atomic business operation.
+func TestAddPaymentRollsBackPaymentInsertWhenInvoiceUpdateFails(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	invoice := draft(t, s, "invoice", client.ID, 10000)
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_invoice_payment_status
+		BEFORE UPDATE ON documents WHEN OLD.id = '` + issued.ID + `'
+		BEGIN SELECT RAISE(ABORT, 'forced invoice update failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddPayment(issued.ID, PaymentInput{Date: "2026-11-08", AmountCents: 2500, Method: "EFT"}); err == nil {
+		t.Fatal("expected invoice update failure")
+	}
+	var paymentCount int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM payments WHERE document_id=?`, issued.ID).Scan(&paymentCount); err != nil {
+		t.Fatal(err)
+	}
+	if paymentCount != 0 {
+		t.Fatalf("payment insert survived failed invoice update: count=%d", paymentCount)
+	}
+	after, err := s.GetDocument(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != "sent" || len(after.Payments) != 0 || after.TotalCents != issued.TotalCents {
+		t.Fatalf("invoice changed despite rolled-back payment: status=%q payments=%d total=%d", after.Status, len(after.Payments), after.TotalCents)
+	}
+}
+
+// TestConvertQuotationRollsBackInvoiceWhenSourceUpdateFails proves the
+// invoice insert and source quotation transition commit or roll back together.
+func TestConvertQuotationRollsBackInvoiceWhenSourceUpdateFails(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	quotation := draft(t, s, "quotation", client.ID, 10000)
+	issued, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_source_quotation_conversion
+		BEFORE UPDATE ON documents WHEN OLD.id = '` + issued.ID + `'
+		BEGIN SELECT RAISE(ABORT, 'forced quotation update failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ConvertQuotation(issued.ID); err == nil {
+		t.Fatal("expected source quotation update failure")
+	}
+	var linkedInvoices int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM documents WHERE type='invoice' AND quotation_id=?`, issued.ID).Scan(&linkedInvoices); err != nil {
+		t.Fatal(err)
+	}
+	if linkedInvoices != 0 {
+		t.Fatalf("invoice insert survived failed quotation update: count=%d", linkedInvoices)
+	}
+	after, err := s.GetDocument(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != "sent" || after.Number == nil || *after.Number != *issued.Number {
+		t.Fatalf("quotation changed despite rolled-back conversion: status=%q number=%v", after.Status, after.Number)
+	}
+}
+
+func snapshotSQLiteTable(t *testing.T, db *sql.DB, table string) string {
+	t.Helper()
+	rows, err := db.Query("SELECT * FROM " + table + " ORDER BY rowid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := make([][]any, 0)
+	for rows.Next() {
+		values := make([]any, len(columns))
+		dest := make([]any, len(columns))
+		for i := range values {
+			dest[i] = &values[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatal(err)
+		}
+		for i, value := range values {
+			if bytes, ok := value.([]byte); ok {
+				values[i] = string(bytes)
+			}
+		}
+		all = append(all, values)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func TestReplacementQuotationIssueRollsBackWhenSourceCancellationFails(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	source := draft(t, s, "quotation", client.ID, 12500)
+	issuedSource, err := s.IssueDocument(source.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := s.CreateReplacementQuotation(issuedSource.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDocuments := snapshotSQLiteTable(t, s.DB, "documents")
+	beforeRevisions := snapshotSQLiteTable(t, s.DB, "document_revisions")
+	beforeAudit := snapshotSQLiteTable(t, s.DB, "audit_log")
+	trigger := "CREATE TRIGGER fail_replacement_source_cancel BEFORE UPDATE ON documents WHEN OLD.id='" + issuedSource.ID + "' BEGIN SELECT RAISE(ABORT, 'forced source cancellation failure'); END"
+	if _, err := s.DB.Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IssueDocument(replacement.ID, "2026-11-09"); err == nil {
+		t.Fatal("expected source cancellation failure")
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "documents"); got != beforeDocuments {
+		t.Fatalf("replacement issue/source cancellation failure changed documents: before=%s after=%s", beforeDocuments, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "document_revisions"); got != beforeRevisions {
+		t.Fatalf("replacement issue failure changed document history: before=%s after=%s", beforeRevisions, got)
+	}
+	if got := snapshotSQLiteTable(t, s.DB, "audit_log"); got != beforeAudit {
+		t.Fatalf("replacement issue failure changed audit history: before=%s after=%s", beforeAudit, got)
+	}
+	unchangedReplacement, err := s.GetDocument(replacement.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchangedReplacement.Number != nil || unchangedReplacement.Status != "draft" {
+		t.Fatalf("replacement was partially issued: %+v", unchangedReplacement)
+	}
+	unchangedSource, err := s.GetDocument(issuedSource.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchangedSource.Number == nil || *unchangedSource.Number != *issuedSource.Number || unchangedSource.Status != "sent" {
+		t.Fatalf("source quotation changed despite rollback: %+v", unchangedSource)
 	}
 }

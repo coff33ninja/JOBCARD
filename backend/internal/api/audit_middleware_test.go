@@ -60,3 +60,24 @@ func TestAuditWritesRecordsPanicsAsServerErrors(t *testing.T) {
 		t.Fatal("audit entry leaked a path identifier or panic value")
 	}
 }
+
+func TestAuditWritesRedactsApprovalReconciliationPath(t *testing.T) {
+	svc := auditTestService(t)
+	handler := (&Server{Svc: svc}).auditWrites(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/apr-private/reconciliation", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	entries, err := svc.ListAudit(10)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("audit entries: %+v, %v", entries, err)
+	}
+	if entries[0].Action != "POST /api/v1/approvals/{id}/reconciliation" {
+		t.Fatalf("unsafe reconciliation audit action: %q", entries[0].Action)
+	}
+	if strings.Contains(entries[0].Action, "apr-private") {
+		t.Fatal("reconciliation approval ID leaked into audit action")
+	}
+}

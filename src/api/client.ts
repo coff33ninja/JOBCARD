@@ -69,6 +69,7 @@ export interface ApiClient {
   listActionApprovals(): Promise<ActionApproval[]>;
   listApprovalHistory(limit?: number): Promise<ActionApproval[]>;
   decideActionApproval(id: string, approve: boolean): Promise<ActionApproval>;
+  reconcileActionApproval(id: string, outcome: 'confirmed_executed' | 'confirmed_not_executed', explanation: string): Promise<ActionApproval>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;

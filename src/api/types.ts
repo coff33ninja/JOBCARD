@@ -188,6 +188,12 @@ export interface ActionApproval {
   createdAt: string;
   expiresAt: string;
   decidedAt?: string;
+  reconciliation?: {
+    outcome: 'confirmed_executed' | 'confirmed_not_executed';
+    explanation: string;
+    reconciledAt: string;
+    operatorOrigin: string;
+  };
 }
 
 export interface DocumentRevision {
