@@ -2052,3 +2052,25 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - Added failure injection around the document UPDATE performed by `IssueDocument`, after number selection and status/date preparation.
 - The regression test proves a failed issue leaves the document as a draft with no number or issue date, and the next successful issue receives `INV-2026-001` rather than skipping a number.
 - Focused test passed. Full `go test -count=1 ./...` and `go vet ./...` passed; the Windows executable built successfully at 25,629,696 bytes, SHA-256 `A392FB039BC21F7EC202595F8C6BD06378F2843489F8BD5D847C4E2DAFAB7CA0`.
+# CHATGPT IMPLEMENTATION TURN - 2026-12-16 - REPLACEMENT QUOTATION RETRY SAFETY
+
+## Scope completed
+
+- Added migration version 8, `replacement_quotation_uniqueness`, with SQLite insert/update triggers preventing a second active, unissued replacement draft for the same source quotation.
+- Existing rows are not rewritten or removed by the migration. The guard applies to future writes.
+- `CreateReplacementQuotation` now returns the existing active draft when the caller retries after an uncertain response. This also works after service restart because the lookup uses persisted document relationships/state.
+- Added a direct-SQL regression proving the database trigger rejects a duplicate active replacement while preserving the original.
+- Added a concurrent service-level regression. Fifty repeated runs verified two simultaneous replacement requests return the same draft and leave exactly one active replacement.
+- The API lifecycle regression verifies an HTTP retry returns the same replacement ID.
+- Updated the replacement endpoint contract and migration documentation to describe retry behaviour and migration v8.
+
+## Verification
+
+- `go test -count=50 ./internal/core -run '^TestConcurrentReplacementQuotationRetriesReturnSingleDraft$'`: PASS.
+- `go test -count=20 ./internal/core -run '^TestReplacementQuotationRetryReturnsExistingDraftAndTriggerBlocksDuplicates$'`: PASS.
+- Full backend suite, `go vet`, and Windows executable build passed before the additional concurrency stress test; rerun all after final documentation and test edits before publishing this checkpoint.
+- No configured/live database was opened or changed. Tests use isolated synthetic SQLite databases.
+
+## Remaining scope
+
+This closes replacement-quotation duplicate submission at the service/database boundary. It does not complete the full Stage 1 SQLite audit or the installed-app workflow acceptance in TODO.md.

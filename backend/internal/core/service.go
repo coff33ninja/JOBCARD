@@ -1342,6 +1342,26 @@ func (s *Service) CreateReplacementQuotation(id string) (domain.Doc, error) {
 	if err := s.checkLink(tx, "quotationId", source.QuotationID, "quotation", source.ClientID); err != nil {
 		return domain.Doc{}, err
 	}
+	// A retry after an uncertain response must return the existing active
+	// replacement instead of creating a second draft for the same source.
+	var existingReplacementID string
+	err = tx.QueryRow(`SELECT id FROM documents
+		WHERE revision_of_quotation_id=? AND number IS NULL
+		  AND archived_at IS NULL AND status='draft'
+		ORDER BY created_at DESC LIMIT 1`, source.ID).Scan(&existingReplacementID)
+	if err == nil {
+		existing, err := s.getDoc(tx, existingReplacementID)
+		if err != nil {
+			return domain.Doc{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return domain.Doc{}, err
+		}
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return domain.Doc{}, err
+	}
 	now := nowISO()
 	revisionOf := source.ID
 	replacement := domain.Doc{

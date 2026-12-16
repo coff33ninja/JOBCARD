@@ -49,6 +49,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "document_relationship_integrity_triggers",
 		Apply:   migrateDocumentRelationshipIntegrityTriggers,
 	},
+	{
+		Version: 8,
+		Name:    "replacement_quotation_uniqueness",
+		Apply:   migrateReplacementQuotationUniqueness,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -517,6 +522,51 @@ END;
 `)
 	if err != nil {
 		return fmt.Errorf("create document relationship integrity triggers: %w", err)
+	}
+	return nil
+}
+
+func migrateReplacementQuotationUniqueness(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS documents_prevent_duplicate_active_revision_insert
+BEFORE INSERT ON documents
+WHEN NEW.type='quotation'
+ AND NEW.revision_of_quotation_id IS NOT NULL
+ AND NEW.number IS NULL
+ AND NEW.archived_at IS NULL
+ AND NEW.status='draft'
+ AND EXISTS (
+   SELECT 1 FROM documents existing
+   WHERE existing.revision_of_quotation_id=NEW.revision_of_quotation_id
+     AND existing.number IS NULL
+     AND existing.archived_at IS NULL
+     AND existing.status='draft'
+ )
+BEGIN
+ SELECT RAISE(ABORT, 'an active draft replacement quotation already exists for this source');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_prevent_duplicate_active_revision_update
+BEFORE UPDATE OF type,revision_of_quotation_id,number,archived_at,status ON documents
+WHEN NEW.type='quotation'
+ AND NEW.revision_of_quotation_id IS NOT NULL
+ AND NEW.number IS NULL
+ AND NEW.archived_at IS NULL
+ AND NEW.status='draft'
+ AND EXISTS (
+   SELECT 1 FROM documents existing
+   WHERE existing.id<>NEW.id
+     AND existing.revision_of_quotation_id=NEW.revision_of_quotation_id
+     AND existing.number IS NULL
+     AND existing.archived_at IS NULL
+     AND existing.status='draft'
+ )
+BEGIN
+ SELECT RAISE(ABORT, 'an active draft replacement quotation already exists for this source');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create replacement quotation uniqueness triggers: %w", err)
 	}
 	return nil
 }

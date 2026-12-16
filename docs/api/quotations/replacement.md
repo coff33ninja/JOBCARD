@@ -22,7 +22,7 @@ No request body is required.
 
 - Status: `201 Created`
 - Type: `Doc`
-- Returns a new quotation draft linked to the source by `revisionOfQuotationId`.
+- Returns the active replacement quotation draft linked to the source by `revisionOfQuotationId`. The first request creates it; an identical retry returns the existing active draft instead of creating another one.
 
 ## Errors
 
@@ -34,6 +34,7 @@ No request body is required.
 ## Rules and side effects
 
 - The source quotation remains open when the replacement draft is created.
+- Only one active, unissued replacement draft may exist for a source quotation. Repeated requests return that draft, including after an application restart. SQLite triggers enforce the uniqueness rule for direct SQL and concurrent writers; historical rows are not rewritten by the migration.
 - The replacement copies the source quotation's client, job-card link, and quote content. It has no number until issued.
 - Issuing the replacement cancels the source quotation in the same transaction. The source remains stored as a reference record and is excluded from active totals.
 - If the source quotation is no longer open when the replacement is issued, issuing the replacement is rejected.

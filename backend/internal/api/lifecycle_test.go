@@ -108,6 +108,16 @@ func TestDocumentLifecycleThroughAPI(t *testing.T) {
 	if replacementResponse.StatusCode != http.StatusCreated {
 		t.Fatalf("create replacement draft: status %d", replacementResponse.StatusCode)
 	}
+	retryResponse := do(t, http.MethodPost, base+"/quotations/"+quoteID+"/replacement", "", nil)
+	var retry struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(retryResponse.Body).Decode(&retry); err != nil {
+		t.Fatal(err)
+	}
+	if retryResponse.StatusCode != http.StatusCreated || retry.ID != replacement.ID {
+		t.Fatalf("replacement retry created another draft: status=%d first=%s retry=%s", retryResponse.StatusCode, replacement.ID, retry.ID)
+	}
 	issue(replacement.ID)
 	sourceResponse := do(t, http.MethodGet, base+"/documents/"+quoteID, "", nil)
 	var source struct {

@@ -445,6 +445,13 @@ func TestReplacementQuotationCopiesFieldsAndCancelsSourceOnIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	retriedReplacement, err := s.CreateReplacementQuotation(source.ID)
+	if err != nil {
+		t.Fatalf("replacement retry failed: %v", err)
+	}
+	if retriedReplacement.ID != replacement.ID {
+		t.Fatalf("replacement retry created a second draft: first=%s retry=%s", replacement.ID, retriedReplacement.ID)
+	}
 	if replacement.Number != nil || replacement.Status != "draft" ||
 		replacement.RevisionOfQuotationID == nil || *replacement.RevisionOfQuotationID != source.ID ||
 		replacement.ClientID != source.ClientID || replacement.Scope != source.Scope ||
@@ -1487,5 +1494,94 @@ func TestIssueDocumentRollsBackNumberAndStatusWhenUpdateFails(t *testing.T) {
 	}
 	if issued.Number == nil || *issued.Number != "INV-2026-001" || issued.Status != "sent" {
 		t.Fatalf("failed issue consumed a number or changed state: %+v", issued)
+	}
+}
+
+func TestReplacementQuotationRetryReturnsExistingDraftAndTriggerBlocksDuplicates(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	source := draft(t, s, "quotation", client.ID, 12000)
+	issued, err := s.IssueDocument(source.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.CreateReplacementQuotation(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.CreateReplacementQuotation(issued.ID)
+	if err != nil {
+		t.Fatalf("replacement retry failed: %v", err)
+	}
+	if retry.ID != first.ID {
+		t.Fatalf("replacement retry created a second draft: first=%s retry=%s", first.ID, retry.ID)
+	}
+
+	_, err = s.DB.Exec(`INSERT INTO documents(id,type,client_id,revision_of_quotation_id,reference,status,created_at,updated_at)
+		VALUES('duplicate-active-replacement','quotation',?,?,'','draft','2026-11-08T00:00:00Z','2026-11-08T00:00:00Z')`,
+		client.ID, issued.ID)
+	if err == nil {
+		t.Fatal("database accepted a second active replacement quotation for the same source")
+	}
+	var activeReplacements int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE revision_of_quotation_id=? AND number IS NULL AND archived_at IS NULL AND status='draft'", issued.ID).Scan(&activeReplacements); err != nil {
+		t.Fatal(err)
+	}
+	if activeReplacements != 1 {
+		t.Fatalf("active replacement count = %d, want 1", activeReplacements)
+	}
+}
+
+func TestConcurrentReplacementQuotationRetriesReturnSingleDraft(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	source := draft(t, s, "quotation", client.ID, 18000)
+	issued, err := s.IssueDocument(source.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan domain.Doc, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			replacement, err := s.CreateReplacementQuotation(issued.ID)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- replacement
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent replacement retry failed: %v", err)
+	}
+
+	var replacementID string
+	for replacement := range results {
+		if replacementID == "" {
+			replacementID = replacement.ID
+		} else if replacement.ID != replacementID {
+			t.Fatalf("concurrent retries returned different drafts: %s and %s", replacementID, replacement.ID)
+		}
+	}
+	if replacementID == "" {
+		t.Fatal("concurrent requests returned no replacement")
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE revision_of_quotation_id=? AND number IS NULL AND archived_at IS NULL AND status='draft'", issued.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("active replacement count = %d, want 1", count)
 	}
 }
