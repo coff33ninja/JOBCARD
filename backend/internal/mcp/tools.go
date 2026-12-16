@@ -4,6 +4,7 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -43,8 +44,6 @@ func obj(props map[string]any, required ...string) map[string]any {
 	}
 	return m
 }
-
-var confirmProp = boolean("Legacy compatibility field only. This value is not human approval and cannot authorize the operation.")
 
 var draftProps = func() map[string]any {
 	return map[string]any{
@@ -121,11 +120,6 @@ func decode(args json.RawMessage, v any) error {
 	return nil
 }
 
-func needConfirm(_ bool, what string) error {
-	return &core.AppError{Status: 403, Code: "HUMAN_APPROVAL_REQUIRED",
-		Message: what + " cannot be performed through MCP. The confirm flag is not human approval. Complete this action directly in the JobCard app after reviewing the exact details."}
-}
-
 type idArgs struct {
 	ID string `json:"id"`
 }
@@ -157,27 +151,23 @@ func (s *Server) tools() []tool {
 				}
 				return svc.CreateStockIntake(in)
 			}},
-		{Name: "allocate_stock", Description: "Assign available stock to a client. This reduces inventory and adds the all-in stock price to that client's draft invoice; it does not issue the invoice. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
+		{Name: "allocate_stock", Description: "Request approval to assign available stock to a client. The app shows the item, client and quantity. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
 				"itemId":   str("Stock item ID from list_stock_items"),
 				"clientId": str("Existing client ID"),
 				"quantity": integer("Quantity to allocate from available stock"),
-				"confirm":  confirmProp,
-			}, "itemId", "clientId", "quantity", "confirm"),
+			}, "itemId", "clientId", "quantity"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ItemID   string `json:"itemId"`
 					ClientID string `json:"clientId"`
 					Quantity int    `json:"quantity"`
-					Confirm  bool   `json:"confirm"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Stock allocation"); err != nil {
-					return nil, err
-				}
-				return svc.AllocateStock(in.ItemID, in.ClientID, in.Quantity)
+				return requestActionApproval(svc, "allocate_stock", in.ItemID,
+					approvalStockSummary(svc, in.ItemID, in.ClientID, in.Quantity), a)
 			}},
 		{Name: "list_archived_clients", Description: "List archived clients, including those with existing documents.", Schema: obj(map[string]any{}),
 			Run: func(_ json.RawMessage) (any, error) { return svc.ListArchivedClients() }},
@@ -311,50 +301,38 @@ func (s *Server) tools() []tool {
 				}
 				return svc.UpdateDraft(id.ID, in)
 			}},
-		{Name: "archive_draft", Description: "Archive an unissued draft so it is preserved for reference but removed from the active register. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
-			Schema: obj(map[string]any{"id": str("Draft ID"), "confirm": confirmProp}, "id", "confirm"),
+		{Name: "archive_draft", Description: "Request app approval to archive an unissued draft. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Draft ID")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Confirm bool   `json:"confirm"`
+					ID string `json:"id"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Archiving a draft"); err != nil {
-					return nil, err
-				}
-				return svc.ArchiveDraft(in.ID)
+				return requestActionApproval(svc, "archive_draft", in.ID, approvalDocumentSummary(svc, "Archive", in.ID), a)
 			}},
-		{Name: "restore_draft", Description: "Restore an archived draft to the active register. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
-			Schema: obj(map[string]any{"id": str("Draft ID"), "confirm": confirmProp}, "id", "confirm"),
+		{Name: "restore_draft", Description: "Request app approval to restore an archived draft. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Draft ID")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Confirm bool   `json:"confirm"`
+					ID string `json:"id"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Restoring a draft"); err != nil {
-					return nil, err
-				}
-				return svc.RestoreDraft(in.ID)
+				return requestActionApproval(svc, "restore_draft", in.ID, approvalDocumentSummary(svc, "Restore", in.ID), a)
 			}},
-		{Name: "delete_draft", Description: "PERMANENT. Delete an unissued draft. Issued documents cannot be deleted, and linked drafts cannot be removed. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
-			Schema: obj(map[string]any{"id": str("Draft ID"), "confirm": confirmProp}, "id", "confirm"),
+		{Name: "delete_draft", Description: "PERMANENT. Request app approval to delete an unissued draft. Issued or linked drafts cannot be removed. After approval, execute the returned ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Draft ID")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Confirm bool   `json:"confirm"`
+					ID string `json:"id"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Permanently deleting a draft"); err != nil {
-					return nil, err
-				}
-				return svc.DeleteDraft(in.ID)
+				return requestActionApproval(svc, "delete_draft", in.ID, approvalDocumentSummary(svc, "Permanently delete", in.ID), a)
 			}},
 		{Name: "create_replacement_quotation", Description: "Create a replacement draft from an open issued quotation. The source remains open until the replacement is issued, when the source is marked cancelled and retained for reference.", Write: true,
 			Schema: obj(map[string]any{"id": str("Source quotation ID")}, "id"),
@@ -365,23 +343,19 @@ func (s *Server) tools() []tool {
 				}
 				return svc.CreateReplacementQuotation(id.ID)
 			}},
-		{Name: "update_quotation_revision", Description: "PERMANENT. Revise fields in an open issued quotation in place. Its number and status stay unchanged; the previous version is saved in revision history. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
+		{Name: "update_quotation_revision", Description: "PERMANENT. Request app approval to revise an open issued quotation in place. The previous version is saved in revision history. After approval, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(withProps(draftProps(), map[string]any{
-				"id": str("Issued quotation ID"), "clientId": str("Client ID"), "confirm": confirmProp,
-			}), "id", "confirm"),
+				"id": str("Issued quotation ID"), "clientId": str("Client ID"),
+			}), "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Confirm bool   `json:"confirm"`
+					ID string `json:"id"`
 					core.DraftInput
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Revising an issued quotation"); err != nil {
-					return nil, err
-				}
-				return svc.UpdateIssuedQuotation(in.ID, in.DraftInput, true)
+				return requestActionApproval(svc, "update_quotation_revision", in.ID, approvalDocumentSummary(svc, "Revise issued quotation", in.ID), a)
 			}},
 		{Name: "list_quotation_revisions", Description: "Read the saved pre-edit versions of a quotation, newest first.", Schema: obj(map[string]any{"id": str("Quotation ID")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
@@ -391,25 +365,17 @@ func (s *Server) tools() []tool {
 				}
 				return svc.ListQuotationRevisions(id.ID)
 			}},
-		{Name: "issue_document", Description: "PERMANENT. Issue a draft: assigns its permanent number (JC-/QUO-/INV-), sets dates, locks it. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
-			Schema: obj(map[string]any{"id": str("Document ID"), "issueDate": str("YYYY-MM-DD, defaults to today"), "confirm": confirmProp}, "id", "confirm"),
+		{Name: "issue_document", Description: "PERMANENT. Request app approval to issue a draft. Issuing assigns its permanent number and locks it. After approval, execute the returned ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Document ID"), "issueDate": str("YYYY-MM-DD, defaults to today")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID        string `json:"id"`
 					IssueDate string `json:"issueDate"`
-					Confirm   bool   `json:"confirm"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Issuing a document"); err != nil {
-					return nil, err
-				}
-				d, err := svc.IssueDocument(in.ID, in.IssueDate)
-				if err == nil {
-					_, _ = svc.EnsureClientFolder(d.ClientID)
-				}
-				return d, err
+				return requestActionApproval(svc, "issue_document", in.ID, approvalDocumentSummary(svc, "Issue", in.ID), a)
 			}},
 		{Name: "set_follow_up", Description: "Set or clear a reminder date on an issued, non-cancelled invoice.", Write: true,
 			Schema: obj(map[string]any{
@@ -426,57 +392,47 @@ func (s *Server) tools() []tool {
 				}
 				return svc.SetFollowUpDate(in.ID, in.FollowUpDate)
 			}},
-		{Name: "add_payment", Description: "PERMANENT. Record a payment against an issued invoice. Payments cannot be deleted. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
+		{Name: "add_payment", Description: "PERMANENT. Request app approval to record a payment against an issued invoice. Payments cannot be deleted. After approval, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
 				"id": str("Invoice ID"), "date": str("Payment date YYYY-MM-DD"), "amountCents": integer("Amount in cents, greater than 0"),
-				"method": str("e.g. EFT, cash"), "reference": str("Bank or transaction reference"), "confirm": confirmProp,
-			}, "id", "date", "amountCents", "confirm"),
+				"method": str("e.g. EFT, cash"), "reference": str("Bank or transaction reference"),
+			}, "id", "date", "amountCents"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Confirm bool   `json:"confirm"`
+					ID string `json:"id"`
 					core.PaymentInput
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Recording a payment"); err != nil {
-					return nil, err
-				}
-				return svc.AddPayment(in.ID, in.PaymentInput)
+				return requestActionApproval(svc, "add_payment", in.ID,
+					fmt.Sprintf("Record payment of R%d.%02d against %s", in.AmountCents/100, in.AmountCents%100, approvalDocumentSummary(svc, "", in.ID)), a)
 			}},
-		{Name: "update_status", Description: "Change a document's status (quotation: accepted/declined/cancelled; invoice: cancelled; job card: open, in_progress, completed, invoiced, closed). Cancellation is blocked through MCP until app-mediated human approval is implemented.", Write: true,
-			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status"), "confirm": boolean("Legacy compatibility field only. This value is not human approval and cannot authorize cancellation.")}, "id", "status"),
+		{Name: "update_status", Description: "Change a document's status. Cancellation creates a pending app approval request; after the user approves, execute the returned ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status")}, "id", "status"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Status  string `json:"status"`
-					Confirm bool   `json:"confirm"`
+					ID     string `json:"id"`
+					Status string `json:"status"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
 				if in.Status == "cancelled" {
-					if err := needConfirm(in.Confirm, "Cancelling a document"); err != nil {
-						return nil, err
-					}
+					return requestActionApproval(svc, "cancel_document", in.ID, approvalDocumentSummary(svc, "Cancel", in.ID), a)
 				}
 				return svc.SetStatus(in.ID, in.Status)
 			}},
-		{Name: "convert_quotation", Description: "PERMANENT. Create a draft invoice from an issued quotation and mark the quotation converted. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
-			Schema: obj(map[string]any{"id": str("Quotation ID"), "confirm": confirmProp}, "id", "confirm"),
+		{Name: "convert_quotation", Description: "PERMANENT. Request app approval to create a draft invoice from an issued quotation and mark the quotation converted. After approval, execute the returned ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Quotation ID")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID      string `json:"id"`
-					Confirm bool   `json:"confirm"`
+					ID string `json:"id"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := needConfirm(in.Confirm, "Converting a quotation"); err != nil {
-					return nil, err
-				}
-				return svc.ConvertQuotation(in.ID)
+				return requestActionApproval(svc, "convert_quotation", in.ID, approvalDocumentSummary(svc, "Convert quotation into invoice", in.ID), a)
 			}},
 		{Name: "export_document", Description: "Render an issued document from its template and save it into the client's folder. Returns the saved path (not the file contents).", Write: true,
 			Schema: obj(map[string]any{"id": str("Document ID"), "format": enum("File format", "pdf", "docx")}, "id", "format"),
@@ -588,6 +544,17 @@ func (s *Server) tools() []tool {
 				}
 				return map[string]any{"savedPath": p, "bytes": len(data)}, nil
 			}},
+		{Name: "execute_approved_action", Description: "Execute one exact action after the user has approved it in the JobCard app. Supply the approval ID returned by the original action tool. Requests expire after 15 minutes and can execute only once.", Write: true,
+			Schema: obj(map[string]any{"approvalId": str("Approval request ID returned by the original action tool")}, "approvalId"),
+			Run: func(a json.RawMessage) (any, error) {
+				var in struct {
+					ApprovalID string `json:"approvalId"`
+				}
+				if err := decode(a, &in); err != nil {
+					return nil, err
+				}
+				return s.executeApprovedAction(in.ApprovalID)
+			}},
 		{Name: "get_audit_log", Description: "Recent changes made through the API and MCP (newest first). Use it to tell the user what was changed.",
 			Schema: obj(map[string]any{"limit": integer("Max entries (default 50, max 500)")}),
 			Run: func(a json.RawMessage) (any, error) {
@@ -645,4 +612,151 @@ func (s *Server) call(name string, args json.RawMessage) (map[string]any, bool) 
 		return result(string(b), false), true
 	}
 	return nil, false
+}
+
+// executeApprovedAction consumes an app-approved immutable request and runs its allowlisted operation once.
+func (s *Server) executeApprovedAction(id string) (any, error) {
+	a, err := s.Svc.ClaimActionApproval(id)
+	if err != nil {
+		return nil, err
+	}
+	var result any
+	switch a.Action {
+	case "allocate_stock":
+		var in struct {
+			ItemID   string `json:"itemId"`
+			ClientID string `json:"clientId"`
+			Quantity int    `json:"quantity"`
+		}
+		err = decode(a.Payload, &in)
+		if err == nil {
+			result, err = s.Svc.AllocateStock(in.ItemID, in.ClientID, in.Quantity)
+		}
+	case "archive_draft", "restore_draft", "delete_draft":
+		var in idArgs
+		err = decode(a.Payload, &in)
+		if err == nil {
+			switch a.Action {
+			case "archive_draft":
+				result, err = s.Svc.ArchiveDraft(in.ID)
+			case "restore_draft":
+				result, err = s.Svc.RestoreDraft(in.ID)
+			case "delete_draft":
+				result, err = s.Svc.DeleteDraft(in.ID)
+			}
+		}
+	case "update_quotation_revision":
+		var in struct {
+			ID string `json:"id"`
+			core.DraftInput
+		}
+		err = decode(a.Payload, &in)
+		if err == nil {
+			result, err = s.Svc.UpdateIssuedQuotation(in.ID, in.DraftInput, true)
+		}
+	case "issue_document":
+		var in struct {
+			ID        string `json:"id"`
+			IssueDate string `json:"issueDate"`
+		}
+		err = decode(a.Payload, &in)
+		if err == nil {
+			var doc domain.Doc
+			doc, err = s.Svc.IssueDocument(in.ID, in.IssueDate)
+			if err == nil {
+				_, _ = s.Svc.EnsureClientFolder(doc.ClientID)
+				result = doc
+			}
+		}
+	case "add_payment":
+		var in struct {
+			ID string `json:"id"`
+			core.PaymentInput
+		}
+		err = decode(a.Payload, &in)
+		if err == nil {
+			result, err = s.Svc.AddPayment(in.ID, in.PaymentInput)
+		}
+	case "cancel_document":
+		var in struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		err = decode(a.Payload, &in)
+		if err == nil && in.Status != "cancelled" {
+			err = &core.AppError{Status: 400, Code: "APPROVAL_PAYLOAD_MISMATCH", Message: "Approved cancellation payload is invalid"}
+		}
+		if err == nil {
+			result, err = s.Svc.SetStatus(in.ID, "cancelled")
+		}
+	case "convert_quotation":
+		var in idArgs
+		err = decode(a.Payload, &in)
+		if err == nil {
+			result, err = s.Svc.ConvertQuotation(in.ID)
+		}
+	default:
+		err = &core.AppError{Status: 400, Code: "UNSUPPORTED_APPROVED_ACTION", Message: "This approved action type is not supported"}
+	}
+	if err != nil {
+		_ = s.Svc.FinishActionApproval(id, false, "execution failed")
+		return nil, err
+	}
+	if err := s.Svc.FinishActionApproval(id, true, "completed"); err != nil {
+		return nil, &core.AppError{Status: 500, Code: "APPROVAL_RESULT_RECORD_FAILED", Message: "The action ran, but its approval record could not be finalized. Do not retry it; inspect the document and audit history."}
+	}
+	return result, nil
+}
+
+func approvalDocumentSummary(svc *core.Service, action, id string) string {
+	doc, err := svc.GetDocument(id)
+	if err != nil {
+		return fmt.Sprintf("%s document %s", action, id)
+	}
+	clientName := "client " + doc.ClientID
+	if client, err := svc.GetClient(doc.ClientID); err == nil {
+		clientName = client.Name
+	}
+	ref := doc.Reference
+	if doc.Number != nil {
+		ref = *doc.Number
+	}
+	if action == "" {
+		return fmt.Sprintf("%s for %s: %s", doc.Type, clientName, ref)
+	}
+	return fmt.Sprintf("%s %s for %s: %s", action, doc.Type, clientName, ref)
+}
+
+func approvalStockSummary(svc *core.Service, itemID, clientID string, quantity int) string {
+	description := "stock item " + itemID
+	if items, err := svc.ListStockItems(); err == nil {
+		for _, item := range items {
+			if item.ID == itemID {
+				description = item.Description
+				break
+			}
+		}
+	}
+	clientName := "client " + clientID
+	if client, err := svc.GetClient(clientID); err == nil {
+		clientName = client.Name
+	}
+	return fmt.Sprintf("Allocate %d × %s to %s", quantity, description, clientName)
+}
+
+type approvalRequestResult struct {
+	ApprovalID string `json:"approvalId"`
+	Action     string `json:"action"`
+	Summary    string `json:"summary"`
+	Status     string `json:"status"`
+	ExpiresAt  string `json:"expiresAt"`
+}
+
+func requestActionApproval(svc *core.Service, action, targetID, summary string, payload json.RawMessage) (any, error) {
+	a, err := svc.CreateActionApproval(action, targetID, summary, payload)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the full client/document snapshot in the app-only approval API response, not in model context.
+	return approvalRequestResult{ApprovalID: a.ID, Action: a.Action, Summary: a.Summary, Status: a.Status, ExpiresAt: a.ExpiresAt}, nil
 }

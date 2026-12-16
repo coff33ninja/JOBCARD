@@ -18,6 +18,7 @@ import {
   StockAllocationResult,
   StockIntakeInput,
   StockItem,
+  ActionApproval,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -65,6 +66,9 @@ export interface AddPaymentInput {
 }
 
 export interface ApiClient {
+  listActionApprovals(): Promise<ActionApproval[]>;
+  listApprovalHistory(limit?: number): Promise<ActionApproval[]>;
+  decideActionApproval(id: string, approve: boolean): Promise<ActionApproval>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;

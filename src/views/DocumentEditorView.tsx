@@ -32,6 +32,7 @@ import { getApiClient } from '../api/factory.ts';
 export interface DocumentEditorViewProps {
   docId?: string | null;
   initialType?: DocType;
+  initialClientId?: string;
   onBack: () => void;
   onSaved: (docId: string) => void;
 }
@@ -39,6 +40,7 @@ export interface DocumentEditorViewProps {
 export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   docId,
   initialType = 'invoice',
+  initialClientId,
   onBack,
   onSaved,
 }) => {
@@ -137,7 +139,9 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         } else {
           setClients(activeClients);
           // Defaults for new draft
-          if (activeClients.length > 0) {
+          if (initialClientId && activeClients.some((client) => client.id === initialClientId)) {
+            setClientId(initialClientId);
+          } else if (activeClients.length > 0) {
             setClientId(activeClients[0].id);
           }
           if (initialType === 'invoice') {
@@ -163,7 +167,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [docId, initialType]);
+  }, [docId, initialType, initialClientId]);
 
   // Live calculated totals using domain pure functions
   const taxRate = settings?.taxRate || 0;

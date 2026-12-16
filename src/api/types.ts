@@ -177,6 +177,19 @@ export interface StockAllocationResult {
   quantityAssigned: number;
 }
 
+export interface ActionApproval {
+  id: string;
+  action: string;
+  targetId: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  targetSnapshot: Record<string, unknown>;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt?: string;
+}
+
 export interface DocumentRevision {
   id: string;
   documentId: string;

@@ -12,6 +12,7 @@ import { DocumentDetailView } from './views/DocumentDetailView.tsx';
 import { ClientsView } from './views/ClientsView.tsx';
 import { InventoryView } from './views/InventoryView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
+import { ApprovalQueueView } from './views/ApprovalQueueView.tsx';
 import { DocType } from './api/types.ts';
 
 export default function App() {
@@ -19,6 +20,7 @@ export default function App() {
   const [currentDocId, setCurrentDocId] = useState<string | null>(null);
   const [editorInitialType, setEditorInitialType] = useState<DocType>('invoice');
   const [registerStatusFilter, setRegisterStatusFilter] = useState<string | undefined>(undefined);
+  const [editorInitialClientId, setEditorInitialClientId] = useState<string | undefined>(undefined);
 
   const handleNavigate = (tab: ActiveTab, docId?: string) => {
     if (docId) {
@@ -29,6 +31,7 @@ export default function App() {
 
   const handleNewDoc = (type: DocType = 'invoice') => {
     setCurrentDocId(null);
+    setEditorInitialClientId(undefined);
     setEditorInitialType(type);
     setActiveTab('editor');
   };
@@ -77,6 +80,7 @@ export default function App() {
             onOpenDocument={handleOpenDoc}
             onNewDocumentForClient={(clientId) => {
               setCurrentDocId(null);
+              setEditorInitialClientId(clientId);
               setEditorInitialType('invoice');
               setActiveTab('editor');
             }}
@@ -85,12 +89,15 @@ export default function App() {
 
         {activeTab === 'inventory' && <InventoryView />}
 
+        {activeTab === 'approvals' && <ApprovalQueueView />}
+
         {activeTab === 'settings' && <SettingsView />}
 
         {activeTab === 'editor' && (
           <DocumentEditorView
             docId={currentDocId}
             initialType={editorInitialType}
+            initialClientId={editorInitialClientId}
             onBack={() => setActiveTab('register')}
             onSaved={(savedId) => {
               setCurrentDocId(savedId);

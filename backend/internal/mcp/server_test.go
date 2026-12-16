@@ -156,16 +156,24 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	}
 
 	text, isErr = call(t, s, 3, "allocate_stock", map[string]any{
-		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1,
-	})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("allocate_stock must require app-mediated approval: %s", text)
-	}
-	text, isErr = call(t, s, 4, "allocate_stock", map[string]any{
 		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1, "confirm": true,
 	})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("confirm=true must not authorize stock allocation: %s", text)
+	if isErr {
+		t.Fatalf("allocation request should be queued: %s", text)
+	}
+	var approval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &approval); err != nil || approval.Status != "pending" || approval.ApprovalID == "" {
+		t.Fatalf("allocation approval request: %s (%v)", text, err)
+	}
+	if strings.Contains(text, "targetSnapshot") {
+		t.Fatal("MCP approval response must not expose the full client/document snapshot")
+	}
+	if _, err := s.Svc.DecideActionApproval(approval.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = call(t, s, 4, "execute_approved_action", map[string]any{"approvalId": approval.ApprovalID})
+	if isErr {
+		t.Fatalf("approved allocation failed: %s", text)
 	}
 
 	text, isErr = call(t, s, 5, "list_stock_items", map[string]any{})
@@ -175,8 +183,8 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &items); err != nil {
 		t.Fatalf("decode stock list: %v; text: %s", err, text)
 	}
-	if len(items) != 1 || items[0].QuantityAvailable != 2 {
-		t.Fatalf("stock quantity changed despite rejected MCP allocation: %+v", items)
+	if len(items) != 1 || items[0].QuantityAvailable != 1 {
+		t.Fatalf("approved stock allocation did not update inventory: %+v", items)
 	}
 }
 
@@ -210,14 +218,25 @@ func TestLifecycleToolsAreRegisteredAndRequireAppApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, isErr := call(t, s, 2, "delete_draft", map[string]any{"id": doc.ID, "confirm": false}); !isErr {
-		t.Fatal("delete_draft must reject calls without explicit confirmation")
+	text, isErr := call(t, s, 2, "delete_draft", map[string]any{"id": doc.ID, "confirm": true})
+	if isErr {
+		t.Fatalf("delete request should be queued: %s", text)
 	}
-	if text, isErr := call(t, s, 3, "delete_draft", map[string]any{"id": doc.ID, "confirm": true}); !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("confirm=true must not authorize delete_draft: %s", text)
+	var approval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &approval); err != nil || approval.Status != "pending" {
+		t.Fatalf("delete approval request: %s (%v)", text, err)
 	}
 	if _, err := s.Svc.GetDocument(doc.ID); err != nil {
-		t.Fatalf("draft must remain after rejected MCP deletion: %v", err)
+		t.Fatalf("draft deleted before approval: %v", err)
+	}
+	if _, err := s.Svc.DecideActionApproval(approval.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	if text, isErr = call(t, s, 3, "execute_approved_action", map[string]any{"approvalId": approval.ApprovalID}); isErr {
+		t.Fatalf("approved delete failed: %s", text)
+	}
+	if _, err := s.Svc.GetDocument(doc.ID); err == nil {
+		t.Fatal("draft remains after approved delete")
 	}
 }
 
@@ -394,32 +413,55 @@ func TestDraftThenConfirmedIssueAndPayment(t *testing.T) {
 		t.Fatalf("server must compute money and leave drafts unnumbered: %s", text)
 	}
 
-	// issuing without approval is refused and changes nothing
+	// The MCP tool creates a pending request. It cannot issue until the app records approval.
 	text, isErr = call(t, s, 3, "issue_document", map[string]any{"id": d.ID})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("issue without app approval: %v %s", isErr, text)
+	if isErr {
+		t.Fatalf("issue request: %s", text)
+	}
+	var issueApproval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &issueApproval); err != nil {
+		t.Fatal(err)
 	}
 	if got, _ := s.Svc.GetDocument(d.ID); got.Number != nil {
-		t.Fatal("document was issued without confirmation")
+		t.Fatal("document issued before approval")
 	}
-	text, isErr = call(t, s, 4, "issue_document", map[string]any{"id": d.ID, "confirm": true})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("confirm=true must not authorize issuing: %v %s", isErr, text)
+	if _, err := s.Svc.DecideActionApproval(issueApproval.ApprovalID, true); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := s.Svc.GetDocument(d.ID); got.Number != nil {
-		t.Fatal("document was issued despite missing app-mediated approval")
+	text, isErr = call(t, s, 4, "execute_approved_action", map[string]any{"approvalId": issueApproval.ApprovalID})
+	if isErr || !strings.Contains(text, "INV-2026-001") {
+		t.Fatalf("approved issue: %v %s", isErr, text)
 	}
-	text, isErr = call(t, s, 5, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("payment without app approval: %s", text)
+
+	text, isErr = call(t, s, 5, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000, "reference": "EFT 1"})
+	if isErr {
+		t.Fatalf("payment request: %s", text)
 	}
-	text, isErr = call(t, s, 6, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000, "confirm": true, "reference": "EFT 1"})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("confirm=true must not authorize payment recording: %s", text)
+	var paymentApproval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &paymentApproval); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := s.Svc.DecideActionApproval(paymentApproval.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = call(t, s, 6, "execute_approved_action", map[string]any{"approvalId": paymentApproval.ApprovalID})
+	if isErr || !strings.Contains(text, "partially_paid") {
+		t.Fatalf("approved payment: %v %s", isErr, text)
+	}
+
 	text, isErr = call(t, s, 8, "update_status", map[string]any{"id": d.ID, "status": "cancelled"})
-	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
-		t.Fatalf("cancellation without app approval: %s", text)
+	if isErr {
+		t.Fatalf("cancel request: %s", text)
+	}
+	var cancelApproval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &cancelApproval); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Svc.DecideActionApproval(cancelApproval.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, isErr = call(t, s, 9, "execute_approved_action", map[string]any{"approvalId": cancelApproval.ApprovalID}); !isErr {
+		t.Fatal("cancelling an invoice with payments must still fail")
 	}
 
 	// everything written through MCP is in the audit log

@@ -20,6 +20,7 @@ import {
   StockItem,
   ApiError,
   ISODate,
+  ActionApproval,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import { getTodayISO, addDays, calculateDaysOverdue, parseISODate } from '../domain/dates.ts';
@@ -973,6 +974,14 @@ export class MockApi implements ApiClient {
         invoice: this.getNextNumber('invoice', targetYear),
       },
     };
+  }
+
+  async listActionApprovals(): Promise<ActionApproval[]> { return []; }
+
+  async listApprovalHistory(_limit = 50): Promise<ActionApproval[]> { return []; }
+
+  async decideActionApproval(_id: string, _approve: boolean): Promise<ActionApproval> {
+    throw new ApiError(404, 'NOT_FOUND', 'Approval queue is available in the desktop application only.');
   }
 
   // --- Settings & Storage ---

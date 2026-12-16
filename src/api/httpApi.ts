@@ -13,6 +13,7 @@ import {
   Storage,
   Capabilities,
   DashboardSummary,
+  ActionApproval,
   ApiError,
   ISODate,
   DocumentRevision,
@@ -436,6 +437,18 @@ export class HttpApi implements ApiClient {
 
   async revealFolder(id: string): Promise<{ success: boolean; path: string }> {
     return this.request(`/documents/${id}/reveal`, { method: 'POST' });
+  }
+
+  async listActionApprovals(): Promise<ActionApproval[]> {
+    return this.request('/approvals', { method: 'GET' });
+  }
+
+  async listApprovalHistory(limit = 50): Promise<ActionApproval[]> {
+    return this.request(`/approvals/history?limit=${limit}`, { method: 'GET' });
+  }
+
+  async decideActionApproval(id: string, approve: boolean): Promise<ActionApproval> {
+    return this.request(`/approvals/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify({ approve }) });
   }
 
   async getDashboard(year?: number): Promise<DashboardSummary> {

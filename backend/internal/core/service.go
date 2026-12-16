@@ -122,6 +122,13 @@ CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEX
 CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, source TEXT NOT NULL,
   action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS action_approvals(
+  id TEXT PRIMARY KEY, action TEXT NOT NULL, target_id TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL, payload TEXT NOT NULL, target_hash TEXT NOT NULL, target_snapshot TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','executing','executed','failed','expired')),
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+  decided_at TEXT, executed_at TEXT, result TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_action_approvals_status ON action_approvals(status, created_at);
 `
 
 func NewService(dataDir, clientsDir string, today func() string) (*Service, error) {
@@ -161,6 +168,10 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 	if err := ensureServiceTables(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate service catalogue tables: %w", err)
+	}
+	if err := ensureActionApprovalColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate action approval columns: %w", err)
 	}
 	s := &Service{DB: db, Today: today, DataDir: dataDir, DBPath: dbPath, ClientsDir: clientsDir}
 	def, _ := json.Marshal(defaultSettings())

@@ -8,8 +8,11 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 
 - [x] Stop MCP write audit entries from persisting raw tool arguments or raw error messages.
 - [x] Add regression tests proving client contact details, addresses, notes, and validation payloads are not written to MCP audit details.
-- [ ] Implement a trustworthy app-mediated approval boundary for high-impact MCP actions. Approval must be tied to the exact action, target and consequential values, not a free-form boolean supplied by the model.
-- [x] Contain the unsafe MCP confirmation gap: approval-gated MCP operations now fail closed with HUMAN_APPROVAL_REQUIRED, and regression tests verify confirm=true cannot issue, delete, allocate stock or record payments. This is a temporary safety control, not the final approval workflow.
+- [x] Implement app-mediated approval for consequential MCP actions: requests are persisted in SQLite, reviewed in the JobCard Approvals screen, and executed only after an explicit app decision.
+- [x] Bind approval to a 192-bit random request ID, exact stored parameters, a 15-minute expiry, and a fingerprinted snapshot of the affected record. Reject execution if the target record changes after approval.
+- [x] Enforce one-time atomic claiming so concurrent MCP callers cannot execute the same approval twice; record success/failure and keep interrupted requests non-replayable.
+- [x] Show recent approval decisions and in-flight execution states in JobCard, with an explicit warning that `executing` requests may have committed and must never be replayed automatically.
+- [ ] Add a manual reconciliation outcome for interrupted requests after the user inspects the affected records and audit history.
 - [ ] Review every MCP write tool and classify risk: reversible, sensitive, financial, externally consequential, or destructive.
 - [ ] Verify audit coverage and audit failure behaviour for both HTTP API and MCP writes.
 - [ ] Verify document relationship integrity: linked job cards, quotations, invoices, clients, revisions, and stock allocations must not cross-link incorrectly.
@@ -37,7 +40,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Perform an end-to-end UI walkthrough at desktop, tablet, and narrow/mobile widths.
 - [ ] Ensure every visible control has a real action, useful validation, loading state, and failure feedback.
 - [ ] Check keyboard navigation, focus handling, labels, contrast, and accessible status announcements.
-- [ ] Make client/document context explicit throughout navigation to prevent accidental cross-client work.
+- [ ] Verify the selected client is preserved when creating a new document from that client's view; the navigation callback now passes the client ID into the editor, but still needs an end-to-end UI check.
 - [ ] Review empty states, search/filter behaviour, destructive-action messaging, and recovery from interrupted editing.
 - [ ] Review document templates and generated DOCX/PDF output visually with realistic sample data.
 
@@ -73,6 +76,6 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 ## Current delivery checkpoint
 
 - Branch: go-backend
-- Last published baseline: 5025a2f
-- Current focus: Stage 1, design and implement the real app-mediated MCP approval workflow. The MCP safety block is temporary and must remain until that workflow is tested.
+- Last published baseline: f65d386
+- Current focus: Stage 1, finish approval crash-reconciliation visibility and continue the data-integrity audit.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.

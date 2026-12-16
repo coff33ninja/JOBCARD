@@ -67,6 +67,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+v+"/documents/{id}/export", s.exportDoc)
 	mux.HandleFunc("POST "+v+"/documents/{id}/reveal", s.reveal)
 	mux.HandleFunc("GET "+v+"/dashboard", s.dashboard)
+	mux.HandleFunc("GET "+v+"/approvals", s.listActionApprovals)
+	mux.HandleFunc("GET "+v+"/approvals/history", s.listActionApprovalHistory)
+	mux.HandleFunc("POST "+v+"/approvals/{id}/decision", s.decideActionApproval)
 	mux.HandleFunc("GET "+v+"/settings", s.getSettings)
 	mux.HandleFunc("PUT "+v+"/settings", s.putSettings)
 	mux.HandleFunc("GET "+v+"/storage", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, s.Svc.Storage()) })
@@ -499,6 +502,53 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, d)
+}
+
+func (s *Server) listActionApprovals(w http.ResponseWriter, _ *http.Request) {
+	approvals, err := s.Svc.ListPendingActionApprovals()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approvals)
+}
+
+func (s *Server) listActionApprovalHistory(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 200 {
+			writeErr(w, bad("limit must be an integer from 1 to 200"))
+			return
+		}
+		limit = n
+	}
+	approvals, err := s.Svc.ListRecentActionApprovals(limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approvals)
+}
+
+func (s *Server) decideActionApproval(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Approve *bool `json:"approve"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if body.Approve == nil {
+		writeErr(w, bad("approve must be provided as a boolean"))
+		return
+	}
+	approval, err := s.Svc.DecideActionApproval(r.PathValue("id"), *body.Approve)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approval)
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
