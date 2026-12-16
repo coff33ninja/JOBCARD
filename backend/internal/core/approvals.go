@@ -225,23 +225,67 @@ func (s *Service) CreateActionApproval(action, targetID, summary string, payload
 	return a, nil
 }
 
+// expireActionApprovals atomically transitions expired requests and records each audit event.
+func expireActionApprovals(tx *sql.Tx, fromStatus, now string) error {
+	rows, err := tx.Query("SELECT id FROM action_approvals WHERE status=? AND expires_at <= ? ORDER BY created_at ASC", fromStatus, now)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		result, err := tx.Exec("UPDATE action_approvals SET status='expired' WHERE id=? AND status=? AND expires_at <= ?", id, fromStatus, now)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 1 {
+			if err := insertApprovalAudit(tx, "app", "action_approval_expired", id, "expired from "+fromStatus+" state"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ListPendingActionApprovals returns only requests that are still actionable.
 func (s *Service) ListPendingActionApprovals() ([]ActionApproval, error) {
-	now := nowISO()
-	if _, err := s.DB.Exec(`UPDATE action_approvals SET status='expired' WHERE status='pending' AND expires_at <= ?`, now); err != nil {
-		return nil, err
-	}
-	rows, err := s.DB.Query(`SELECT id,action,target_id,summary,payload,target_snapshot,status,created_at,expires_at,decided_at FROM action_approvals WHERE status='pending' ORDER BY created_at ASC`)
+	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	if err := expireActionApprovals(tx, "pending", nowISO()); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT id,action,target_id,summary,payload,target_snapshot,status,created_at,expires_at,decided_at FROM action_approvals WHERE status='pending' ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
 	out := []ActionApproval{}
 	for rows.Next() {
 		var a ActionApproval
 		var payload, targetSnapshot string
 		var decided sql.NullString
 		if err := rows.Scan(&a.ID, &a.Action, &a.TargetID, &a.Summary, &payload, &targetSnapshot, &a.Status, &a.CreatedAt, &a.ExpiresAt, &decided); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		a.Payload = json.RawMessage(payload)
@@ -251,7 +295,17 @@ func (s *Service) ListPendingActionApprovals() ([]ActionApproval, error) {
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // DecideActionApproval is called only by the secured application API.
@@ -492,11 +546,15 @@ func (s *Service) ListRecentActionApprovals(limit int) ([]ActionApproval, error)
 	if limit > 200 {
 		limit = 200
 	}
-	now := nowISO()
-	if _, err := s.DB.Exec(`UPDATE action_approvals SET status='expired' WHERE status='approved' AND expires_at <= ?`, now); err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.Query(`SELECT id,action,target_id,summary,payload,target_snapshot,status,created_at,expires_at,decided_at
+	defer tx.Rollback()
+	if err := expireActionApprovals(tx, "approved", nowISO()); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT id,action,target_id,summary,payload,target_snapshot,status,created_at,expires_at,decided_at
 		FROM action_approvals WHERE status <> 'pending' ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -522,6 +580,9 @@ func (s *Service) ListRecentActionApprovals(limit int) ([]ActionApproval, error)
 		return nil, err
 	}
 	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	for i := range out {

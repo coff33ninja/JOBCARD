@@ -44,36 +44,33 @@ Example:
 }
 ```
 
-| Tool | What it does | Needs `confirm=true` |
+| Tool | What it does | JobCard app approval |
 |---|---|---|
-| `list_clients`, `list_archived_clients` | List active or archived clients | no |
-| `create_client`, `update_client` | Create or edit client details | no |
-| `archive_client`, `restore_client` | Archive a client without deleting its documents, or restore it | no |
-| `list_documents`, `get_document` | Read quotations, invoices, job cards | no |
-| `list_archived_documents` | List archived drafts, excluded from the active register and dashboard totals | no |
-| `create_draft`, `update_draft` | Create and edit drafts (no number yet) | no |
-| `archive_draft`, `restore_draft` | Preserve a draft outside the active register, or restore it | **yes** |
-| `delete_draft` | Permanently delete an unissued draft that has no linked documents or payments | **yes** |
+| `list_clients`, `list_archived_clients`, `list_documents`, `list_archived_documents`, `get_document` | Read clients and documents | no |
+| `find_duplicate_clients` | Check active and archived clients for possible duplicates | no |
+| `create_client`, `update_client`, `archive_client`, `restore_client` | Create, edit, archive or restore client records | no |
+| `create_draft`, `update_draft`, `add_services` | Create or edit unissued drafts and add catalogue services | no |
+| `create_replacement_quotation` | Create a replacement draft from an open issued quotation | no; issuing the replacement requires approval |
+| `archive_draft`, `restore_draft`, `delete_draft` | Archive, restore or permanently delete an eligible draft | **yes** |
+| `update_quotation_revision` | Revise an open issued quotation while preserving its previous version | **yes** |
 | `issue_document` | Assign the permanent number and lock the document | **yes** |
-| `create_replacement_quotation` | Create a linked replacement draft from an open issued quotation | no |
-| `update_quotation_revision` | Edit an open issued quotation in place, saving its previous version | **yes** |
-| `list_quotation_revisions` | Read saved pre-edit versions of a quotation, newest first | no |
+| `add_payment` | Record a payment against an issued invoice; payments cannot be deleted | **yes** |
+| `convert_quotation` | Create a draft invoice and mark the source quotation converted | **yes** |
+| `update_status` | Accept/decline, update job-card progress, or cancel | only when cancelling |
 | `set_follow_up` | Set or clear a reminder date on an issued invoice | no |
-| `add_payment` | Record a payment on an issued invoice (cannot be deleted) | **yes** |
-| `convert_quotation` | Draft invoice from an issued quotation | **yes** |
-| `update_status` | Accept/decline, job card progress, cancel | only when cancelling |
-| `export_document` | Render docx or pdf from the template, save into the client folder, return the path | no |
-| `reveal_folder` | Open the client folder in Explorer | no |
-| `get_dashboard`, `get_settings`, `get_storage`, `get_capabilities` | Read-only information | no |
-| `export_register_spreadsheet` | Write the register `.xlsx` to `<data-dir>\Exports` | no |
-| `get_audit_log` | Recent changes made through the API and MCP | no |
+| `create_stock_intake`, `allocate_stock` | Record received stock or allocate stock to a client | **yes** |
+| `list_stock_items`, `list_services`, `list_quotation_revisions` | Read inventory, service catalogue and saved quotation revisions | no |
+| `export_document`, `export_register_spreadsheet` | Generate document or register files | no |
+| `reveal_folder` | Open a document's client folder in Explorer | no |
+| `get_dashboard`, `get_settings`, `get_storage`, `get_capabilities`, `get_audit_log` | Read-only application information | no |
+| `execute_approved_action` | Consume and execute one previously approved request | **requires an existing app approval** |
 
 ## Safety design
 
-- **Drafts first.** The AI fills in drafts; permanent steps (issue, payment, convert, cancel) are refused unless the call carries `confirm=true`, and the server instructions tell the model to get your approval for that exact document first. The check is enforced in the server, not only in the prompt.
+- **App-mediated approval.** Consequential actions first create a persisted approval request containing the exact action payload and a fingerprinted snapshot of the affected record. The user reviews it in JobCard → Approvals. Only then may `execute_approved_action` consume the returned approval ID. Requests expire after 15 minutes, can be claimed once, and are rejected if the target record changes after approval. `confirm=true` or a chat message is never sufficient approval.
 - **No settings access.** Business and bank details can be read but not changed over MCP (`update_settings` is deliberately not exposed). Change them in the app.
 - **No permanent client deletes.** Archiving hides a client from active lists and new documents; existing documents stay linked, and `restore_client` reverses the archive.
 - **Document lifecycle.** Archive keeps unissued drafts available in `list_archived_documents`; restoration returns them to the active register. Permanent draft deletion is blocked when another document or a payment references it. Issued documents cannot be deleted.
 - **Quotation revisions.** `create_replacement_quotation` copies an open issued quotation into a linked draft. The source remains open until the replacement is issued; issuing it marks the source cancelled but retains it for reference. `update_quotation_revision` changes an open issued quotation in place only after explicit approval and saves the previous version, available through `list_quotation_revisions`.
-- **Audit log.** Every write through MCP (and every POST/PUT/DELETE through the API) is recorded with time, source, action and arguments. Ask for `get_audit_log` to see what changed.
+- **Audit log.** Writes through MCP and POST/PUT/DELETE API operations are recorded with time, source, action and safe redacted details. Raw tool arguments and client contact/address/note values are not copied into audit details. Approval expiry transitions are audited in the same SQLite transaction as the status change. Ask for `get_audit_log` to review activity.
 - **Errors are readable.** Failures come back as `{"error":{"code","message","fields"}}` so the model can correct itself.

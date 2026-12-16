@@ -741,3 +741,128 @@ func TestDecideApprovalAuditFailureRollsBackDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestListPendingActionApprovalsExpiryAuditIsAtomic(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue invoice", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", approval.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_pending_expiry_audit
+		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_expired'
+		BEGIN SELECT RAISE(ABORT, 'forced pending expiry audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.ListPendingActionApprovals(); err == nil {
+		t.Fatal("expected pending expiry audit failure")
+	}
+	afterFailure, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterFailure.Status != "pending" {
+		t.Fatalf("audit failure changed pending approval state: %+v", afterFailure)
+	}
+	var auditCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='action_approval_expired' AND target=?", approval.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 0 {
+		t.Fatalf("failed expiry wrote %d audit entries", auditCount)
+	}
+
+	if _, err := s.DB.Exec("DROP TRIGGER fail_pending_expiry_audit"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.ListPendingActionApprovals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("expired approval remained actionable: %+v", pending)
+	}
+	afterSuccess, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterSuccess.Status != "expired" {
+		t.Fatalf("pending approval was not expired: %+v", afterSuccess)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='action_approval_expired' AND target=?", approval.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("successful expiry wrote %d audit entries, want 1", auditCount)
+	}
+}
+
+func TestListRecentActionApprovalsExpiryAuditIsAtomic(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue invoice", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DecideActionApproval(approval.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", approval.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_approved_expiry_audit
+		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_expired'
+		BEGIN SELECT RAISE(ABORT, 'forced approved expiry audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.ListRecentActionApprovals(50); err == nil {
+		t.Fatal("expected approved expiry audit failure")
+	}
+	afterFailure, err := s.GetActionApproval(approval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterFailure.Status != "approved" {
+		t.Fatalf("audit failure changed approved state: %+v", afterFailure)
+	}
+	var auditCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='action_approval_expired' AND target=?", approval.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 0 {
+		t.Fatalf("failed expiry wrote %d audit entries", auditCount)
+	}
+
+	if _, err := s.DB.Exec("DROP TRIGGER fail_approved_expiry_audit"); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := s.ListRecentActionApprovals(50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, item := range recent {
+		if item.ID == approval.ID {
+			found = true
+			if item.Status != "expired" {
+				t.Fatalf("recent approval status = %q, want expired", item.Status)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expired approval missing from recent history: %+v", recent)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='action_approval_expired' AND target=?", approval.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("successful expiry wrote %d audit entries, want 1", auditCount)
+	}
+}
