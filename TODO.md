@@ -80,6 +80,6 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 ## Current delivery checkpoint
 
 - Branch: go-backend
-- Last published baseline: e9bfc54
+- Last published baseline: c35ff75
 - Current focus: Stage 1, legacy relationship scan and SQLite transaction/concurrency/crash-consistency audit. Backup creation, verification and isolated restore are implemented; installed-app acceptance and retention remain open.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.
