@@ -2047,3 +2047,8 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - Final document-link checkpoint validation: `go test -count=1 ./...` PASS across all backend packages; `go vet ./...` PASS; Windows Go build PASS, 25,629,696 bytes, SHA-256 `8F5461D1BF0FDFE58B8A651D4E07F7A9652E58249FAA6429F8ED6C1C352298D8`.
 - Frontend typecheck PASS and all 67 tests PASS. Vite browser build and embedded desktop asset build PASS. The seed integrity assertion reports zero findings after the corrected relationship data and two-pass seed import.
 - The version 7 migration has been tested only on isolated synthetic databases. It has not been applied to the configured live JobCard database.
+### Invoice issue transaction rollback checkpoint
+
+- Added failure injection around the document UPDATE performed by `IssueDocument`, after number selection and status/date preparation.
+- The regression test proves a failed issue leaves the document as a draft with no number or issue date, and the next successful issue receives `INV-2026-001` rather than skipping a number.
+- Focused test passed. Full `go test -count=1 ./...` and `go vet ./...` passed; the Windows executable built successfully at 25,629,696 bytes, SHA-256 `A392FB039BC21F7EC202595F8C6BD06378F2843489F8BD5D847C4E2DAFAB7CA0`.

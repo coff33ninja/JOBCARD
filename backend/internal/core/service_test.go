@@ -1448,3 +1448,44 @@ func TestDocumentRelationshipTriggersRejectInvalidLinksAndProtectReferences(t *t
 		t.Fatalf("rejected relationship changes altered valid revision link: %+v", quote)
 	}
 }
+
+func TestIssueDocumentRollsBackNumberAndStatusWhenUpdateFails(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	invoice := draft(t, s, "invoice", client.ID, 5000)
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_issue_document_update
+		BEFORE UPDATE OF number ON documents
+		WHEN OLD.id='` + invoice.ID + `'
+		BEGIN SELECT RAISE(ABORT, 'injected issue update failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.IssueDocument(invoice.ID, "2026-11-08"); err == nil {
+		t.Fatal("issue unexpectedly succeeded despite injected update failure")
+	}
+	stillDraft, err := s.GetDocument(invoice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillDraft.Number != nil || stillDraft.Status != "draft" || stillDraft.IssueDate != nil {
+		t.Fatalf("failed issue left a partially issued document: %+v", stillDraft)
+	}
+	var numbered int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE type='invoice' AND number IS NOT NULL").Scan(&numbered); err != nil {
+		t.Fatal(err)
+	}
+	if numbered != 0 {
+		t.Fatalf("failed issue consumed an invoice number: count=%d", numbered)
+	}
+
+	if _, err := s.DB.Exec("DROP TRIGGER fail_issue_document_update"); err != nil {
+		t.Fatal(err)
+	}
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatalf("issue after removing failure injection: %v", err)
+	}
+	if issued.Number == nil || *issued.Number != "INV-2026-001" || issued.Status != "sent" {
+		t.Fatalf("failed issue consumed a number or changed state: %+v", issued)
+	}
+}
