@@ -17,7 +17,7 @@ func TestAuditFailureIsLoggedWithoutLeakingCallerDataOrPanicking(t *testing.T) {
 	log.SetOutput(&output)
 	defer log.SetOutput(previous)
 	s.Audit("mcp", "create_client", "", "succeeded")
-	if !strings.Contains(output.String(), "audit:") {
+	if !strings.Contains(output.String(), "event=audit_write_failed") || !strings.Contains(output.String(), "error_type=") {
 		t.Fatalf("audit failure was not reported: %q", output.String())
 	}
 	if strings.Contains(output.String(), "succeeded") || strings.Contains(output.String(), "client name") {

@@ -76,14 +76,14 @@ func (s *Service) ExportDocument(id, format string, tpls export.Templates) (*Exp
 	}
 	tpl, err := tpls.Load(d.Type)
 	if err != nil {
-		log.Printf("template load: %v", err)
+		log.Printf("event=export_template_load_failed document_type=%s error_type=%T", d.Type, err)
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not read the "+d.Type+" template")
 	}
 	data, warn, err := export.Render(tpl, ctx)
 	if err != nil {
-		log.Printf("template %s: %v", tpls.File(d.Type), err)
+		log.Printf("event=export_template_render_failed document_type=%s error_type=%T", d.Type, err)
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED",
-			fmt.Sprintf("The %s template cannot be used (%v). Fix it, or delete %s to restore the default.", d.Type, err, tpls.File(d.Type)))
+			"The document template cannot be used. Check or restore the template and try again.")
 	}
 	if len(warn) > 0 {
 		log.Printf("template %s has unknown placeholders: %v", tpls.File(d.Type), warn)
@@ -91,23 +91,23 @@ func (s *Service) ExportDocument(id, format string, tpls export.Templates) (*Exp
 	mime := "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	if format == "pdf" {
 		if data, err = export.DocxToPDF(data); err != nil {
-			log.Printf("pdf export failed: %v", err)
+			log.Printf("event=export_pdf_conversion_failed error_type=%T", err)
 			return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "PDF conversion failed")
 		}
 		mime = "application/pdf"
 	}
 	folder, err := s.EnsureClientFolder(d.ClientID)
 	if err != nil {
-		log.Printf("client folder: %v", err)
+		log.Printf("event=export_client_folder_failed error_type=%T", err)
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not create the client folder")
 	}
 	saved := filepath.Join(folder, fmt.Sprintf("%s_%s_%s.%s", filePrefix[d.Type], *d.Number, strings.ReplaceAll(SafeName(ctx.Client.Name), " ", "_"), format))
 	if err := os.WriteFile(saved, data, 0o600); err != nil {
-		log.Printf("save copy: %v", err)
+		log.Printf("event=export_save_copy_failed error_type=%T", err)
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not save a copy to the client folder")
 	}
 	if err := RestrictFilePermissions(saved); err != nil {
-		log.Printf("restrict export permissions: %v", err)
+		log.Printf("event=export_permissions_failed error_type=%T", err)
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not secure the saved client document")
 	}
 	return &ExportResult{Data: data, Mime: mime, Filename: *d.Number + "." + format, SavedPath: saved}, nil
@@ -127,7 +127,7 @@ func (s *Service) RevealFolder(id string) (string, error) {
 		return "", err
 	}
 	if err := export.Reveal(folder); err != nil {
-		log.Printf("reveal: %v", err)
+		log.Printf("event=reveal_folder_failed error_type=%T", err)
 		return "", appErr(http.StatusInternalServerError, "INTERNAL_ERROR", "Could not open the folder")
 	}
 	return folder, nil
@@ -146,7 +146,7 @@ func (s *Service) RegisterSpreadsheet() ([]byte, string, error) {
 	today := s.Today()
 	data, err := export.RegisterXLSX(docs, clients, today)
 	if err != nil {
-		log.Printf("register xlsx: %v", err)
+		log.Printf("event=register_export_failed error_type=%T", err)
 		return nil, "", appErr(http.StatusInternalServerError, "INTERNAL_ERROR", "Spreadsheet generation failed")
 	}
 	return data, fmt.Sprintf("register-%s.xlsx", today[:4]), nil

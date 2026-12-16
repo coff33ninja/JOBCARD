@@ -96,7 +96,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeErr(w http.ResponseWriter, err error) {
 	var ae *core.AppError
 	if !errors.As(err, &ae) {
-		log.Printf("internal error: %v", err)
+		log.Printf("event=api_internal_error error_type=%T", err)
 		ae = &core.AppError{Status: 500, Code: "INTERNAL_ERROR", Message: "Internal server error"}
 	}
 	body := map[string]any{"code": ae.Code, "message": ae.Message}
@@ -383,7 +383,7 @@ func (s *Server) issue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ferr := s.Svc.EnsureClientFolder(d.ClientID); ferr != nil {
-		log.Printf("could not create client folder: %v", ferr) // numbering already committed; folder is retried on export
+		log.Printf("event=client_folder_create_failed error_type=%T", ferr) // numbering already committed; folder is retried on export
 	}
 	writeJSON(w, 200, d)
 }

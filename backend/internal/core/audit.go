@@ -19,7 +19,7 @@ func (s *Service) Audit(source, action, target, detail string) {
 	}
 	if _, err := s.DB.Exec(`INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)`,
 		nowISO(), source, action, target, detail); err != nil {
-		log.Printf("audit: %v", err)
+		log.Printf("event=audit_write_failed error_type=%T", err)
 	}
 }
 

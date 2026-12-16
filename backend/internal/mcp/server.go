@@ -81,7 +81,7 @@ func (s *Server) send(out io.Writer, resp response) {
 	resp.JSONRPC = "2.0"
 	b, err := json.Marshal(resp)
 	if err != nil {
-		log.Printf("mcp: marshal: %v", err)
+		log.Printf("event=mcp_response_marshal_failed error_type=%T", err)
 		return
 	}
 	s.mu.Lock()

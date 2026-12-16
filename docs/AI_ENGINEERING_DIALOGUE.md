@@ -1845,3 +1845,40 @@ No live database, client data, or external action was used. No commit or push ha
 The Stage 4 item for representative integration tests against the real Go HTTP API and SQLite is now marked complete. The existing API suite covers client archive/restore and duplicate detection, document archive/revision/replacement lifecycle, invoice payment lifecycle, stock intake/allocation, approvals, follow-up, service selection, security and audit middleware. The new invoice payment integration test strengthens the financial workflow with persisted partial/final payments, overpayment non-mutation and paid-invoice cancellation refusal.
 
 The separate concurrency/idempotency item remains open. Existing evidence covers cross-process invoice numbering, atomic concurrent approval claiming, failure-injection rollback and SQLite process-termination recovery. Duplicate-submission/idempotency semantics still need an explicit product/API policy and dedicated tests.
+
+
+# CHATGPT BACKEND HARDENING - SANITIZE INTERNAL ERROR LOGGING AND EXPORT FAILURES - 2026-12-16
+
+**Owner:** ChatGPT
+**Base commit:** `32ac88de488a7eff746887cc52aad2f87735c07c`
+**Scope:** Reduce the chance that internal error strings, filesystem paths, customer folder names or template-renderer details appear in API responses or application logs.
+
+## Changes
+
+- API writeErr now records a safe event name and error type for unexpected internal failures instead of logging the raw error message. The API continues to return a generic INTERNAL_ERROR response.
+- Document export failures now log safe event names, document type where appropriate, and error type only. Raw filesystem/renderer error strings are no longer logged from these paths.
+- Template-render failures now return a generic repair-oriented message instead of embedding the renderer error and template path in the API response.
+- Client-folder creation, audit persistence and MCP response-marshal failure logs now use safe event names and error types rather than raw error strings.
+- Added TestWriteErrDoesNotLogOrReturnInternalErrorDetails. Updated the audit failure test to assert the safe event format while continuing to verify caller data is absent.
+
+This is a targeted sanitization pass, not completion of the structured logging project. CLI/tray logs still need a separate review, and a structured logging format and correlation strategy have not yet been standardized.
+
+## Validation
+
+- Focused API, core and MCP tests: PASS after updating the audit log assertion.
+- Full backend suite: `go test -count=1 ./...` - PASS across all packages; branding has no test files.
+- Static analysis: `go vet ./...` - PASS.
+- Windows executable build: `go build -o %TEMP%/jobcard-logging-validation.exe ./cmd/jobcard` - PASS. Temporary executable SHA-256: `EBB10D8C9328692689570E26630E2B94DBACB809D01741274118B45F8B9AFE77`; temporary file removed.
+
+## Files changed
+
+- `backend/internal/api/server.go`
+- `backend/internal/api/errors_test.go` (new)
+- `backend/internal/core/export.go`
+- `backend/internal/core/audit.go`
+- `backend/internal/core/audit_test.go`
+- `backend/internal/mcp/server.go`
+- `TODO.md`
+- This engineering dialogue (appended)
+
+No live customer data or configured database was accessed. No commit or push has been performed for this slice yet.
