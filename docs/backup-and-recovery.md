@@ -48,3 +48,9 @@ Because restore writes to a new independent location, the original JobCard insta
 - SQLite is transactionally consistent. Filesystem folders are checked file-by-file for changes during backup, not captured as one global filesystem transaction.
 - Symlinks are skipped during backup.
 - The manifest records original configured paths. Review it before sharing an archive.
+
+## Live recovery acceptance: KUSANAGI, 2026-12-16
+
+A backup of the configured live database, client files, and templates was created while the MCP process remained running. The archive was independently verified: 12 entries, 882,274 bytes, SHA-256 manifest checks passed, and SQLite integrity/foreign-key checks passed.
+
+The archive was then restored into a new temporary destination. The restored database passed JobCard's relationship integrity scan with zero findings. The original database and source folders remained present. The temporary restore copy was removed after the test. This verifies the backup/restore path against the actual configured data set, but does not yet count as a full installed desktop UI upgrade/restore acceptance test.

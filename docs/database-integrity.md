@@ -22,3 +22,11 @@ The report deliberately omits client names, contact details, payment references,
 ## Important
 
 This is a diagnostic, not a repair tool. Do not edit the database by hand based only on a finding code. Make a verified backup first, inspect the affected records in JobCard, and determine the intended business relationship before repairing legacy data. Database-level constraints will be considered only after the scan has been run against real installations and any legacy exceptions are understood.
+
+## Live installation result: KUSANAGI, 2026-12-16
+
+A verified pre-scan backup was created from the configured live database before running the scanner. The scan then completed with **zero findings**. The backup was created using the backup package against a separate SQLite connection, so the backup operation did not invoke JobCard schema migrations before the snapshot.
+
+The verified archive contained 12 entries and was 882,274 bytes. The isolated restore test also completed successfully; the restored database passed the integrity scan with zero findings. The original database and configured client/template folders remained present and untouched by restore. The temporary restored copy was removed after verification.
+
+This result applies to the KUSANAGI installation checked on this date. It does not establish that every older installation or future database is clean.
