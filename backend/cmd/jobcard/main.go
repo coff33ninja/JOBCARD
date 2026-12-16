@@ -45,6 +45,8 @@ func main() {
 		importServices   = flag.String("import-services", "", "import or update the service catalogue from this JSON file, then exit")
 		backupPath       = flag.String("backup", "", "create a backup archive at this path, then exit")
 		verifyBackupPath = flag.String("verify-backup", "", "verify a backup archive, then exit")
+		restorePath      = flag.String("restore", "", "restore a verified backup into a new directory, then exit")
+		restoreTo        = flag.String("restore-to", "", "new, unused parent directory for --restore")
 		todayFlag        = flag.String("today", "", "override today's date (YYYY-MM-DD) for testing")
 		static           = flag.String("static", "", "override the embedded UI with a folder on disk (development only)")
 		showTray         = flag.Bool("tray", runtime.GOOS == "windows", "show a tray icon with Open and Exit actions on supported platforms")
@@ -52,11 +54,32 @@ func main() {
 		token            = flag.String("token", "", "require this bearer token on every API request (or set JOBCARD_TOKEN); mandatory when --addr is not localhost")
 	)
 	flag.Parse()
+	if *restorePath != "" && *restoreTo == "" {
+		fatalStartup("--restore requires --restore-to with a new, unused directory")
+	}
+	if *restorePath == "" && *restoreTo != "" {
+		fatalStartup("--restore-to can only be used with --restore")
+	}
+	if *restorePath != "" && (*backupPath != "" || *verifyBackupPath != "" || *seedPath != "" || *importServices != "" || *mcpMode) {
+		fatalStartup("--restore cannot be combined with other maintenance modes")
+	}
 	if *backupPath != "" && (*seedPath != "" || *importServices != "" || *mcpMode) {
 		fatalStartup("--backup cannot be combined with --seed, --import-services, or --mcp")
 	}
 	if *backupPath != "" && *verifyBackupPath != "" {
 		fatalStartup("Use either --backup or --verify-backup, not both")
+	}
+	if *restorePath != "" {
+		result, err := backup.Restore(context.Background(), *restorePath, *restoreTo)
+		if err != nil {
+			fatalStartup(fmt.Sprintf("Restore failed: %v", err))
+		}
+		fmt.Printf("Backup restored and verified in %s\n", result.Destination)
+		fmt.Println("Restored folders:")
+		fmt.Println("  data: " + result.DataDir)
+		fmt.Println("  clients: " + result.ClientsDir)
+		fmt.Println("  templates: " + result.TemplatesDir)
+		return
 	}
 	if *verifyBackupPath != "" {
 		manifest, err := backup.Verify(context.Background(), *verifyBackupPath)

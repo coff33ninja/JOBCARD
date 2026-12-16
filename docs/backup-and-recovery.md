@@ -1,32 +1,50 @@
 ﻿# JobCard backup and recovery
 
-JobCard supports creating and verifying a portable backup archive from the command line.
+JobCard supports creating, verifying, and restoring portable backup archives from the command line.
 
 ## Create a backup
 
-Close is not required for backup creation. SQLite produces a consistent database snapshot using VACUUM INTO, which includes committed data even when the live database is using WAL mode. The live -wal and -shm sidecars are never copied.
+A running JobCard instance can create a consistent SQLite snapshot using VACUUM INTO. This includes committed data even when the live database is using WAL mode. The live -wal and -shm sidecars are never copied.
 
-    JobCard.exe --backup "D:\JobCard-Backups\jobcard-2026-12-16.zip"
+    JobCard.exe --backup "D:\JobCard-Backups\jobcard.zip"
 
 The archive contains:
 - A standalone SQLite database snapshot.
 - Files under the configured data directory, including attachments and exports.
 - Files under the configured client-files directory.
 - Files under the configured editable-templates directory.
-- A manifest with the configured root paths, file sizes, and SHA-256 hashes.
+- A manifest with configured root paths, file sizes, and SHA-256 hashes.
 
-Overlapping configured folders are deduplicated. Files that change while being copied cause the backup to fail rather than silently publishing a potentially inconsistent archive. The archive is written to a temporary file and only published after it has been finalized. On Unix-like systems, the archive file is created with owner-only permissions.
+Overlapping configured folders are deduplicated. Files that change while being copied cause the backup to fail rather than silently publishing a potentially inconsistent archive. The archive is written to a temporary file and published only after it is finalized. On Unix-like systems, the archive file is created with owner-only permissions.
 
 ## Verify a backup
 
-    JobCard.exe --verify-backup "D:\JobCard-Backups\jobcard-2026-12-16.zip"
+    JobCard.exe --verify-backup "D:\JobCard-Backups\jobcard.zip"
 
 Verification checks the archive structure, manifest, every entry's size and SHA-256 hash, and the database's SQLite integrity_check and foreign_key_check.
 
-## Important limitations
+## Restore to a new location
 
-- Backup creation and verification are implemented. **Restore is not yet implemented.**
-- Do not manually replace jobcard.sqlite while JobCard or an MCP client is running. A live process may still hold database connections or WAL state.
-- Backups contain client records, documents, attachments, exports, and templates. Store them as confidential business data, protect removable drives, and keep an off-device copy.
-- The configured folders are captured independently. SQLite is transactionally consistent; the filesystem folders are checked file-by-file for changes during the backup, not captured as one global filesystem transaction.
-- The manifest records original configured paths to support a future guided restore. Review it before sharing an archive.
+Restore never replaces the current data directory. It requires a destination path that does not already exist and must be separate from all original backup folders.
+
+    JobCard.exe --restore "D:\JobCard-Backups\jobcard.zip" --restore-to "D:\JobCard-Restored"
+
+Restore verifies the archive first, extracts into a private staging directory beside the destination, checks every extracted file's hash again, runs SQLite integrity and foreign-key checks on the extracted database, writes restore-config.json, and only then publishes the new directory.
+
+The resulting layout is:
+- data\jobcard.sqlite and other data/export files.
+- clients\ for client files.
+- templates\ for editable Word templates.
+- restore-config.json with the exact paths to use.
+
+The command prints the startup arguments. Start the restored copy explicitly with those --data-dir, --clients-dir, and --templates-dir values. The existing launcher configuration is deliberately not changed. This lets you inspect and test the restored copy before deciding to use it.
+
+Because restore writes to a new independent location, the original JobCard instance can remain open and its database is never replaced. If a restore is interrupted, the original data is untouched; a hidden staging directory may remain beside the destination and can be removed after confirming the restore process has stopped.
+
+## Important limitations and handling
+
+- Restore does not automatically switch the running application or rewrite launcher settings.
+- Backups contain client records, documents, attachments, exports, and templates. Treat archives as confidential business data and keep them protected and off-device.
+- SQLite is transactionally consistent. Filesystem folders are checked file-by-file for changes during backup, not captured as one global filesystem transaction.
+- Symlinks are skipped during backup.
+- The manifest records original configured paths. Review it before sharing an archive.

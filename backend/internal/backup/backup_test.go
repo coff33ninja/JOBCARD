@@ -142,3 +142,141 @@ func TestCreateBackupInsideDataDirDoesNotArchiveItsOwnTemporaryFile(t *testing.T
 		t.Fatal(err)
 	}
 }
+
+func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	clients := filepath.Join(root, "clients-original")
+	templates := filepath.Join(root, "templates-original")
+	for _, dir := range []string{data, clients, templates} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, value := range map[string]string{
+		filepath.Join(data, "export.csv"):        "export-data",
+		filepath.Join(clients, "customer.docx"):  "client-document",
+		filepath.Join(templates, "invoice.docx"): "template-data",
+	} {
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbPath := filepath.Join(data, "jobcard.sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO records(value) VALUES ('restore-me')"); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "backup.zip")
+	if _, err := Create(context.Background(), Options{DB: db, DatabasePath: dbPath, DataDir: data, ClientsDir: clients, TemplatesDir: templates, OutputPath: archive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	destination := filepath.Join(root, "restored")
+	result, err := Restore(context.Background(), archive, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		filepath.Join(result.DataDir, "export.csv"):        "export-data",
+		filepath.Join(result.ClientsDir, "customer.docx"):  "client-document",
+		filepath.Join(result.TemplatesDir, "invoice.docx"): "template-data",
+	} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("restored file %s = %q, %v; want %q", path, got, err, want)
+		}
+	}
+	restoredDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(result.DataDir, "jobcard.sqlite"))+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restoredDB.Close()
+	var value string
+	if err := restoredDB.QueryRow("SELECT value FROM records WHERE id=1").Scan(&value); err != nil || value != "restore-me" {
+		t.Fatalf("restored database value = %q, %v", value, err)
+	}
+	if _, err := os.Stat(filepath.Join(destination, "restore-config.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreRefusesExistingOrOriginalOverlappingDestination(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	if err := os.MkdirAll(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(data, "jobcard.sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE records (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "backup.zip")
+	if _, err := Create(context.Background(), Options{DB: db, DatabasePath: dbPath, DataDir: data, OutputPath: archive}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	existing := filepath.Join(root, "existing")
+	if err := os.Mkdir(existing, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(existing, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(context.Background(), archive, existing); err == nil {
+		t.Fatal("expected existing destination to be rejected")
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep" {
+		t.Fatalf("existing destination changed: %q, %v", got, err)
+	}
+	if _, err := Restore(context.Background(), archive, filepath.Join(data, "restore-inside-source")); err == nil {
+		t.Fatal("expected destination inside original data root to be rejected")
+	}
+}
+
+func TestRestoreRejectsCorruptArchiveWithoutPublishingDestination(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	if err := os.MkdirAll(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(data, "jobcard.sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE records (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "broken.zip")
+	if _, err := Create(context.Background(), Options{DB: db, DatabasePath: dbPath, DataDir: data, OutputPath: archive}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	info, err := os.Stat(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(archive, info.Size()/2); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "must-not-exist")
+	if _, err := Restore(context.Background(), archive, destination); err == nil {
+		t.Fatal("expected corrupt backup to be rejected")
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatalf("destination unexpectedly published: %v", err)
+	}
+}

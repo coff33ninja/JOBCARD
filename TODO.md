@@ -1,4 +1,4 @@
-# JOBCARD Production Readiness Roadmap
+﻿# JOBCARD Production Readiness Roadmap
 
 This is the working delivery checklist for taking JOBCARD from active development to dependable software for real client records and day-to-day business operations.
 
@@ -20,8 +20,8 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Complete a legacy-data relationship scan and add database-level constraints or repair guidance for any existing invalid links/orphaned stock allocations.
 - [ ] Review SQLite constraints, transaction boundaries, concurrent writes, and crash consistency.
 - [x] Add a consistent SQLite snapshot backup with WAL-safe VACUUM INTO, configured data/client/template folders, SHA-256 manifest, archive verification, SQLite integrity checks, and a CLI backup/verify path. Focused tests pass.
-- [ ] Implement offline restore with process-exclusion safeguards, staged extraction, rollback/recovery, and interrupted-restore tests.
-- [ ] Add scheduled backup/retention, backup status in Settings, and tested restore instructions.
+- [x] Implement verified restore into a separate, previously nonexistent destination: staged extraction, per-file SHA-256 rechecks, SQLite integrity and foreign-key checks, path-overlap refusal, and no modification of the original installation. Unit tests cover round-trip, existing/overlapping destinations, and corrupt archives.
+- [ ] Add scheduled backup/retention and backup status in Settings; installed-app acceptance testing remains open.
 - [x] Apply owner-only Unix permissions to data/client directories, SQLite database, client exports, register spreadsheets, config directory and application logs; permission regression tests added.
 - [ ] Validate Windows ACLs for default and custom data/client paths. Windows currently relies on inherited NTFS ACLs, which must be verified rather than assumed.
 - [ ] Review API authentication, token provisioning, network binding, CORS, and secret exposure in built frontend assets.
@@ -81,5 +81,6 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 
 - Branch: go-backend
 - Last published baseline: 7eb4abc
-- Current focus: Stage 1, offline backup restore and crash-safe recovery; backup creation and verification are implemented but restore is not yet available.
+- Current focus: Stage 1, legacy relationship scan and SQLite transaction/concurrency/crash-consistency audit. Backup creation, verification and isolated restore are implemented; installed-app acceptance and retention remain open.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.
+
