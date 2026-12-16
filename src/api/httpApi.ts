@@ -292,9 +292,10 @@ export class HttpApi implements ApiClient {
     }, z.array(StockItemSchema));
   }
 
-  async allocateStock(itemId: string, clientId: string, quantity: number): Promise<StockAllocationResult> {
+  async allocateStock(itemId: string, clientId: string, quantity: number, idempotencyKey?: string): Promise<StockAllocationResult> {
     return this.request(`/stock/items/${encodeURIComponent(itemId)}/assign`, {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
       body: JSON.stringify({ clientId, quantity }),
     }, StockAllocationResultSchema);
   }

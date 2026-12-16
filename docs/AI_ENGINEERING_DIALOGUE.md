@@ -2016,3 +2016,14 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - Final full backend validation after the strict-key change: `go test -count=1 ./...` PASS, `go vet ./...` PASS, Windows Go executable build PASS.
 - Final Vite browser build and embedded desktop asset build PASS. Rebuilt the Go executable after the final embedded assets were generated: 25,603,584 bytes, SHA-256 `F407107D130005623A7EE25ABB0962FC40C80D519D40DABC3924F9FCCAE298E7`.
 - The backup-worker cleanup race fix remains covered by the full suite. No configured/live database was migrated or changed.
+### Stock-allocation retry safety checkpoint
+
+- Added SQLite migration version 5 with nullable `stock_allocations.idempotency_key` and `request_fingerprint` columns plus a partial unique index. Existing allocation rows are preserved; a synthetic pre-migration allocation test verifies all original fields remain unchanged and retry metadata stays null.
+- The HTTP assignment endpoint accepts an optional `Idempotency-Key`. Its fingerprint binds the key to the exact stock item, client and quantity. Identical retries return the existing allocation and current item/invoice state without decrementing inventory or adding invoice lines again. Reusing the key for another item/client/quantity returns HTTP 409 `IDEMPOTENCY_KEY_REUSED`.
+- Inventory assignment now retains the same key when retrying an unchanged request after an uncertain result. Changing the selected client or quantity creates a new key. HttpApi sends the key in the header; MockApi mirrors the behaviour.
+- Added core tests for identical replay, key reuse conflicts, concurrent requests and service restart; added an HTTP API test verifying inventory and invoice lines change exactly once; added frontend mock coverage.
+- Focused core idempotency tests passed 10 repetitions; HTTP API tests passed 5 repetitions; migration and legacy-row preservation tests passed.
+- Frontend typecheck and all 67 tests passed. Vite browser and embedded desktop asset builds passed.
+- Full `go test -count=1 ./...`, `go vet ./...`, and Windows executable build passed. The Windows build was 25,615,872 bytes, SHA-256 `B2A11A194B8FB15BF8948D91352E18B94D9FC2126B36FA826374DED1ABC61EAE`.
+- No configured/live database was modified. HTTP stock allocation retries are protected; the MCP write path and other operations still need separate idempotency review.
+- After the desktop asset bundle completed, the embedded Go executable was rebuilt once more to ensure the binary contains the exact final frontend assets: 25,617,408 bytes, SHA-256 `3ABD2C29F5F220E69EADDEBABA9810210E6C8045F19BBE91784BBD97E346EB41`.

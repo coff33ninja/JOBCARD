@@ -40,6 +40,7 @@ export const InventoryView: React.FC = () => {
   const [rows, setRows] = useState<IntakeRow[]>([newIntakeRow()]);
   const [selectedClients, setSelectedClients] = useState<Record<string, string>>({});
   const [assignmentQuantities, setAssignmentQuantities] = useState<Record<string, string>>({});
+  const [assignmentRetries, setAssignmentRetries] = useState<Record<string, { fingerprint: string; key: string }>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -149,9 +150,21 @@ export const InventoryView: React.FC = () => {
       return;
     }
 
+    const fingerprint = JSON.stringify({ itemId: item.id, clientId, quantity });
+    const retry = assignmentRetries[item.id];
+    const idempotencyKey = retry?.fingerprint === fingerprint ? retry.key : createIntakeIdempotencyKey();
+    if (retry?.fingerprint !== fingerprint) {
+      setAssignmentRetries((current) => ({ ...current, [item.id]: { fingerprint, key: idempotencyKey } }));
+    }
+
     setSaving(true);
     try {
-      const result = await api.allocateStock(item.id, clientId, quantity);
+      const result = await api.allocateStock(item.id, clientId, quantity, idempotencyKey);
+      setAssignmentRetries((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
       const client = clients.find((candidate) => candidate.id === clientId);
       setNotice(`${quantity} × ${item.description} added to ${client?.name || 'the client'}'s draft invoice.`);
       setAssignmentQuantities((current) => ({ ...current, [item.id]: '1' }));

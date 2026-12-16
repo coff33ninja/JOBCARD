@@ -34,6 +34,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "stock_intake_idempotency",
 		Apply:   migrateStockIntakeIdempotency,
 	},
+	{
+		Version: 5,
+		Name:    "stock_allocation_idempotency",
+		Apply:   migrateStockAllocationIdempotency,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -242,5 +247,47 @@ func migrateStockIntakeIdempotency(q queryer) error {
 		}
 	}
 	_, err := q.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_intakes_idempotency_key ON stock_intakes(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''")
+	return err
+}
+
+func migrateStockAllocationIdempotency(q queryer) error {
+	for _, column := range []struct {
+		name        string
+		declaration string
+	}{
+		{name: "idempotency_key", declaration: "TEXT"},
+		{name: "request_fingerprint", declaration: "TEXT"},
+	} {
+		rows, err := q.Query("PRAGMA table_info(stock_allocations)")
+		if err != nil {
+			return err
+		}
+		found := false
+		for rows.Next() {
+			var cid, notNull, primaryKey int
+			var name, columnType string
+			var defaultValue sql.NullString
+			if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == column.name {
+				found = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if !found {
+			if _, err := q.Exec(fmt.Sprintf("ALTER TABLE stock_allocations ADD COLUMN %s %s", column.name, column.declaration)); err != nil {
+				return fmt.Errorf("add stock allocation %s column: %w", column.name, err)
+			}
+		}
+	}
+	_, err := q.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_allocations_idempotency_key ON stock_allocations(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''")
 	return err
 }

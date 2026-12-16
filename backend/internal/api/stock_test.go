@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -132,5 +133,102 @@ func TestStockIntakeAPIIdempotencyHeaderPreventsDuplicateInventory(t *testing.T)
 	}
 	if len(items) != 1 || items[0].Description != "SSD" || items[0].QuantityReceived != 2 {
 		t.Fatalf("idempotent retry duplicated or changed inventory: %+v", items)
+	}
+}
+
+func TestStockAllocationAPIIdempotencyHeaderPreventsDuplicateCharges(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1"
+	clientResponse := do(t, http.MethodPost, base+"/clients", `{"name":"Allocation Retry Client"}`, jsonHdr)
+	if clientResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("create client status = %d", clientResponse.StatusCode)
+	}
+	var client domain.Client
+	if err := json.NewDecoder(clientResponse.Body).Decode(&client); err != nil {
+		t.Fatal(err)
+	}
+	clientResponse.Body.Close()
+
+	intake := do(t, http.MethodPost, base+"/stock/intakes",
+		`{"source":"on_hand","supplier":"","couriered":false,"courierCostCents":0,"items":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":9}]}`,
+		jsonHdr)
+	if intake.StatusCode != http.StatusCreated {
+		t.Fatalf("create stock intake status = %d", intake.StatusCode)
+	}
+	var items []core.StockItem
+	if err := json.NewDecoder(intake.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	intake.Body.Close()
+	if len(items) != 1 {
+		t.Fatalf("created stock items = %d, want 1", len(items))
+	}
+
+	send := func(quantity int) *http.Response {
+		t.Helper()
+		body := `{"clientId":"` + client.ID + `","quantity":` + fmt.Sprint(quantity) + `}`
+		req, err := http.NewRequest(http.MethodPost, base+"/stock/items/"+items[0].ID+"/assign", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "stock-api-allocation-001")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	first := send(1)
+	if first.StatusCode != http.StatusCreated {
+		t.Fatalf("first allocation status = %d", first.StatusCode)
+	}
+	var firstResult core.StockAllocationResult
+	if err := json.NewDecoder(first.Body).Decode(&firstResult); err != nil {
+		t.Fatal(err)
+	}
+	first.Body.Close()
+
+	replay := send(1)
+	if replay.StatusCode != http.StatusCreated {
+		t.Fatalf("identical allocation retry status = %d", replay.StatusCode)
+	}
+	var replayResult core.StockAllocationResult
+	if err := json.NewDecoder(replay.Body).Decode(&replayResult); err != nil {
+		t.Fatal(err)
+	}
+	replay.Body.Close()
+	if firstResult.Document.ID != replayResult.Document.ID || firstResult.Item.ID != replayResult.Item.ID ||
+		firstResult.Item.QuantityAvailable != 1 || replayResult.Item.QuantityAvailable != 1 {
+		t.Fatalf("allocation retry duplicated stock or invoice changes: first=%+v replay=%+v", firstResult, replayResult)
+	}
+
+	changed := send(2)
+	if changed.StatusCode != http.StatusConflict {
+		t.Fatalf("changed allocation with reused key status = %d, want %d", changed.StatusCode, http.StatusConflict)
+	}
+	changed.Body.Close()
+
+	inventory := do(t, http.MethodGet, base+"/stock", "", nil)
+	var current []core.StockItem
+	if err := json.NewDecoder(inventory.Body).Decode(&current); err != nil {
+		t.Fatal(err)
+	}
+	inventory.Body.Close()
+	if len(current) != 1 || current[0].QuantityAvailable != 1 {
+		t.Fatalf("idempotent retry changed available inventory more than once: %+v", current)
+	}
+	docResponse := do(t, http.MethodGet, base+"/documents/"+firstResult.Document.ID, "", nil)
+	if docResponse.StatusCode != http.StatusOK {
+		t.Fatalf("get allocation invoice status = %d", docResponse.StatusCode)
+	}
+	var doc domain.Doc
+	if err := json.NewDecoder(docResponse.Body).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	docResponse.Body.Close()
+	if len(doc.Lines) != 1 || doc.Lines[0].Qty != 1 {
+		t.Fatalf("idempotent retry duplicated invoice lines: %+v", doc.Lines)
 	}
 }

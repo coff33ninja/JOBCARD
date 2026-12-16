@@ -38,6 +38,7 @@ export class MockApi implements ApiClient {
   private quotationRevisions: DocumentRevision[] = [];
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
   private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
+  private readonly stockAllocationIdempotency = new Map<string, { itemId: string; documentId: string; quantity: number; fingerprint: string }>();
   private settings: Settings;
   private storage: Storage;
   private capabilities: Capabilities;
@@ -196,7 +197,26 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(created));
   }
 
-  async allocateStock(itemId: string, clientId: string, quantity: number): Promise<StockAllocationResult> {
+  async allocateStock(itemId: string, clientId: string, quantity: number, rawIdempotencyKey = ''): Promise<StockAllocationResult> {
+    const idempotencyKey = rawIdempotencyKey.trim();
+    if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid stock allocation idempotency key');
+    }
+    const fingerprint = JSON.stringify({ itemId, clientId, quantity });
+    if (idempotencyKey) {
+      const previous = this.stockAllocationIdempotency.get(idempotencyKey);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) {
+          throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different stock allocation');
+        }
+        const item = this.stockItems.find((stockItem) => stockItem.id === previous.itemId);
+        const document = this.documents.find((doc) => doc.id === previous.documentId);
+        if (!item || !document) {
+          throw new ApiError(409, 'ALLOCATION_RESULT_UNAVAILABLE', 'The original stock allocation is no longer available');
+        }
+        return JSON.parse(JSON.stringify({ item, document, quantityAssigned: previous.quantity }));
+      }
+    }
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1_000_000) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Assignment quantity must be between 1 and 1,000,000');
     }
@@ -262,6 +282,9 @@ export class MockApi implements ApiClient {
     const document = await this.updateDraft(invoice.id, { lines: [...invoice.lines, ...invoiceLines] });
     item.quantityAvailable -= quantity;
     this.allocatedCourierCents.set(itemId, (this.allocatedCourierCents.get(itemId) || 0) + courierShare);
+    if (idempotencyKey) {
+      this.stockAllocationIdempotency.set(idempotencyKey, { itemId, documentId: document.id, quantity, fingerprint });
+    }
     return JSON.parse(JSON.stringify({ item, document, quantityAssigned: quantity }));
   }
 

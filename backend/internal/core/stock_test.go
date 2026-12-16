@@ -448,3 +448,161 @@ func TestStockIntakeIdempotencySurvivesServiceRestart(t *testing.T) {
 		t.Fatalf("idempotency did not survive service restart: first=%+v replay=%+v", first, replayed)
 	}
 }
+
+func TestAllocateStockIdempotencyReplaysAndRejectsKeyReuse(t *testing.T) {
+	s := newTestService(t)
+	clientA := mustClient(t, s)
+	clientB := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "SSD", Quantity: 3, UnitCostCents: 10000, MarkupPercent: 9}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "stock-allocation-request-001"
+	first, err := s.AllocateStockWithIdempotency(items[0].ID, clientA.ID, 1, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.AllocateStockWithIdempotency(items[0].ID, clientA.ID, 1, key)
+	if err != nil {
+		t.Fatalf("identical allocation retry failed: %v", err)
+	}
+	if first.Document.ID != replayed.Document.ID || first.QuantityAssigned != replayed.QuantityAssigned ||
+		first.Item.ID != replayed.Item.ID || replayed.Item.QuantityAvailable != 2 {
+		t.Fatalf("retry duplicated allocation or changed result: first=%+v replay=%+v", first, replayed)
+	}
+
+	if _, err := s.AllocateStockWithIdempotency(items[0].ID, clientA.ID, 2, key); err == nil {
+		t.Fatal("reusing allocation key with a different quantity was accepted")
+	} else {
+		var appError *AppError
+		if !errors.As(err, &appError) || appError.Status != http.StatusConflict || appError.Code != "IDEMPOTENCY_KEY_REUSED" {
+			t.Fatalf("key reuse error = %v, want IDEMPOTENCY_KEY_REUSED conflict", err)
+		}
+	}
+	if _, err := s.AllocateStockWithIdempotency(items[0].ID, clientB.ID, 1, key); err == nil {
+		t.Fatal("reusing allocation key for another client was accepted")
+	}
+	if _, err := s.AllocateStockWithIdempotency(items[0].ID, clientA.ID, 1, "        "); err == nil {
+		t.Fatal("whitespace-only allocation key was silently treated as absent")
+	}
+
+	var allocations int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocations").Scan(&allocations); err != nil {
+		t.Fatal(err)
+	}
+	if allocations != 1 {
+		t.Fatalf("idempotent allocation created %d rows, want 1", allocations)
+	}
+}
+
+func TestConcurrentAllocateStockWithSameIdempotencyKeyCreatesOneAllocation(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "RAM", Quantity: 3, UnitCostCents: 5000, MarkupPercent: 8}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	results := make(chan StockAllocationResult, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			result, err := s.AllocateStockWithIdempotency(items[0].ID, client.ID, 1, "stock-allocation-concurrent-001")
+			results <- result
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var firstDocID string
+	for result := range results {
+		if result.QuantityAssigned != 1 || result.Item.QuantityAvailable != 2 {
+			t.Fatalf("concurrent retry returned unexpected allocation result: %+v", result)
+		}
+		if firstDocID == "" {
+			firstDocID = result.Document.ID
+		} else if result.Document.ID != firstDocID {
+			t.Fatalf("concurrent retry returned different invoices: %s and %s", firstDocID, result.Document.ID)
+		}
+	}
+	var allocations int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocations").Scan(&allocations); err != nil {
+		t.Fatal(err)
+	}
+	if allocations != 1 {
+		t.Fatalf("concurrent retry created %d allocation rows, want 1", allocations)
+	}
+	doc, err := s.GetDocument(firstDocID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Lines) != 1 || doc.Lines[0].Qty != 1 {
+		t.Fatalf("concurrent retry duplicated invoice lines: %+v", doc.Lines)
+	}
+}
+
+func TestStockAllocationIdempotencySurvivesServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Allocation Restart Client")})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "Keyboard", Quantity: 2, UnitCostCents: 1500, MarkupPercent: 8}},
+	})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	first, err := s.AllocateStockWithIdempotency(items[0].ID, client.ID, 1, "stock-allocation-restart-001")
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	replayed, err := reopened.AllocateStockWithIdempotency(items[0].ID, client.ID, 1, "stock-allocation-restart-001")
+	if err != nil {
+		t.Fatalf("allocation retry after service restart failed: %v", err)
+	}
+	if first.Document.ID != replayed.Document.ID || replayed.Item.QuantityAvailable != 1 {
+		t.Fatalf("allocation idempotency did not survive restart: first=%+v replay=%+v", first, replayed)
+	}
+	var allocations int
+	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM stock_allocations").Scan(&allocations); err != nil {
+		t.Fatal(err)
+	}
+	if allocations != 1 {
+		t.Fatalf("retry after restart created %d allocation rows, want 1", allocations)
+	}
+}

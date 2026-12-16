@@ -40,7 +40,7 @@ func (s *Server) assignStock(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	result, err := s.Svc.AllocateStock(r.PathValue("id"), in.ClientID, in.Quantity)
+	result, err := s.Svc.AllocateStockWithIdempotency(r.PathValue("id"), in.ClientID, in.Quantity, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeErr(w, err)
 		return

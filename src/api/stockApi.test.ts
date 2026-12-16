@@ -81,3 +81,31 @@ test('MockApi prevents duplicate stock intake retries and rejects idempotency ke
   );
   assert.equal((await api.listStockItems()).length, 1);
 });
+
+test('MockApi prevents duplicate stock allocation retries and rejects idempotency key reuse', async () => {
+  const api = new MockApi(undefined, '2026-11-08');
+  const client = await api.createClient({ name: 'Allocation Retry Client' });
+  const [item] = await api.createStockIntake({
+    source: 'on_hand',
+    supplier: '',
+    couriered: false,
+    courierCostCents: 0,
+    items: [{ description: 'SSD', quantity: 3, unitCostCents: 10000, markupPercent: 9 }],
+  });
+  const first = await api.allocateStock(item.id, client.id, 1, 'stock-allocation-mock-001');
+  const replay = await api.allocateStock(item.id, client.id, 1, 'stock-allocation-mock-001');
+  assert.equal(first.document.id, replay.document.id);
+  assert.equal(first.item.quantityAvailable, 2);
+  assert.equal(replay.item.quantityAvailable, 2);
+  assert.equal(replay.document.lines.length, 1);
+
+  await assert.rejects(
+    api.allocateStock(item.id, client.id, 2, 'stock-allocation-mock-001'),
+    (error: unknown) => error instanceof Error && /different stock allocation/i.test(error.message),
+  );
+  await assert.rejects(
+    api.allocateStock(item.id, client.id, 1, '        '),
+    (error: unknown) => error instanceof Error && /invalid stock allocation idempotency key/i.test(error.message),
+  );
+  assert.equal((await api.listStockItems())[0].quantityAvailable, 2);
+});

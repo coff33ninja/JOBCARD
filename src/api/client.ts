@@ -76,7 +76,7 @@ export interface ApiClient {
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;
-  allocateStock(itemId: string, clientId: string, quantity: number): Promise<StockAllocationResult>;
+  allocateStock(itemId: string, clientId: string, quantity: number, idempotencyKey?: string): Promise<StockAllocationResult>;
   listArchivedClients(): Promise<Client[]>;
   findPotentialDuplicateClients(input: CreateClientInput): Promise<ClientDuplicateMatch[]>;
   createClient(input: CreateClientInput): Promise<Client>;

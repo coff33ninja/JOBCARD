@@ -20,8 +20,18 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 4 || name != "stock_intake_idempotency" {
+	if version != 5 || name != "stock_allocation_idempotency" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
+	}
+	var allocationColumns, allocationIndex int
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('stock_allocations') WHERE name IN ('idempotency_key','request_fingerprint')").Scan(&allocationColumns); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_stock_allocations_idempotency_key'").Scan(&allocationIndex); err != nil {
+		t.Fatal(err)
+	}
+	if allocationColumns != 2 || allocationIndex != 1 {
+		t.Fatalf("stock allocation idempotency migration missing columns/index: columns=%d index=%d", allocationColumns, allocationIndex)
 	}
 
 	if _, err := db.Exec("INSERT INTO clients(id,name,created_at) VALUES('migration-client','Preserved Client','2026-12-16T00:00:00Z')"); err != nil {
@@ -38,7 +48,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 4 || clients != 1 {
+	if ledgerRows != 5 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -89,7 +99,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -311,7 +321,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 4 {
+	if migrationCount != 5 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }
@@ -354,5 +364,47 @@ func TestStockIntakeIdempotencyMigrationPreservesLegacyRows(t *testing.T) {
 	}
 	if indexCount != 1 {
 		t.Fatalf("stock intake idempotency index count = %d, want 1", indexCount)
+	}
+}
+
+func TestStockAllocationIdempotencyMigrationPreservesLegacyRows(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if _, err := db.Exec(`CREATE TABLE stock_allocations(
+		id TEXT PRIMARY KEY,
+		item_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		quantity INTEGER NOT NULL,
+		courier_cost_cents INTEGER NOT NULL DEFAULT 0,
+		invoice_id TEXT,
+		created_at TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at) VALUES('legacy-allocation','item-legacy','client-legacy',2,150,'invoice-legacy','2026-11-08T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateStockAllocationIdempotency(db); err != nil {
+		t.Fatalf("migrate legacy stock allocations: %v", err)
+	}
+
+	var itemID, clientID, createdAt string
+	var quantity int
+	var courierCost int64
+	var invoiceID, key, fingerprint sql.NullString
+	if err := db.QueryRow("SELECT item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at,idempotency_key,request_fingerprint FROM stock_allocations WHERE id='legacy-allocation'").
+		Scan(&itemID, &clientID, &quantity, &courierCost, &invoiceID, &createdAt, &key, &fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if itemID != "item-legacy" || clientID != "client-legacy" || quantity != 2 || courierCost != 150 ||
+		!invoiceID.Valid || invoiceID.String != "invoice-legacy" || createdAt != "2026-11-08T00:00:00Z" || key.Valid || fingerprint.Valid {
+		t.Fatalf("legacy allocation changed during migration: item=%q client=%q quantity=%d courier=%d invoice=%+v created=%q key=%+v fingerprint=%+v",
+			itemID, clientID, quantity, courierCost, invoiceID, createdAt, key, fingerprint)
+	}
+	var indexCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_stock_allocations_idempotency_key'").Scan(&indexCount); err != nil {
+		t.Fatal(err)
+	}
+	if indexCount != 1 {
+		t.Fatalf("stock allocation idempotency index count = %d, want 1", indexCount)
 	}
 }

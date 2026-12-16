@@ -336,14 +336,68 @@ ORDER BY i.rowid`)
 
 // AllocateStock removes available stock and adds its all-in price to the client's stock draft invoice.
 func (s *Service) AllocateStock(itemID, clientID string, quantity int) (StockAllocationResult, error) {
+	return s.AllocateStockWithIdempotency(itemID, clientID, quantity, "")
+}
+
+// AllocateStockWithIdempotency safely replays an identical allocation request after an uncertain response.
+func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity int, idempotencyKey string) (StockAllocationResult, error) {
 	if quantity < 1 || quantity > 1_000_000 {
 		return StockAllocationResult{}, invalid("Assignment quantity must be between 1 and 1,000,000", map[string]string{"quantity": "Out of range"})
+	}
+	rawKey := idempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
+		return StockAllocationResult{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	fingerprint := ""
+	if key != "" {
+		encoded, err := json.Marshal(struct {
+			ItemID   string `json:"itemId"`
+			ClientID string `json:"clientId"`
+			Quantity int    `json:"quantity"`
+		}{ItemID: itemID, ClientID: clientID, Quantity: quantity})
+		if err != nil {
+			return StockAllocationResult{}, fmt.Errorf("encode stock allocation request fingerprint: %w", err)
+		}
+		sum := sha256.Sum256(encoded)
+		fingerprint = hex.EncodeToString(sum[:])
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return StockAllocationResult{}, err
 	}
 	defer tx.Rollback()
+
+	if key != "" {
+		var existingItemID, existingClientID, existingFingerprint string
+		var existingQuantity int
+		var existingInvoiceID sql.NullString
+		err := tx.QueryRow("SELECT item_id,client_id,quantity,invoice_id,request_fingerprint FROM stock_allocations WHERE idempotency_key=?", key).
+			Scan(&existingItemID, &existingClientID, &existingQuantity, &existingInvoiceID, &existingFingerprint)
+		if err == nil {
+			if existingFingerprint != fingerprint || existingItemID != itemID || existingClientID != clientID || existingQuantity != quantity {
+				return StockAllocationResult{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different stock allocation")
+			}
+			if !existingInvoiceID.Valid || existingInvoiceID.String == "" {
+				return StockAllocationResult{}, appErr(http.StatusConflict, "ALLOCATION_RESULT_UNAVAILABLE", "The original stock allocation no longer has an associated invoice")
+			}
+			item, _, _, err := getStockItem(tx, itemID)
+			if err != nil {
+				return StockAllocationResult{}, err
+			}
+			doc, err := s.getDoc(tx, existingInvoiceID.String)
+			if err != nil {
+				return StockAllocationResult{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return StockAllocationResult{}, err
+			}
+			return StockAllocationResult{Item: item, Document: doc, QuantityAssigned: existingQuantity}, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return StockAllocationResult{}, err
+		}
+	}
 
 	if _, err := getActiveClient(tx, clientID); err != nil {
 		var appError *AppError
@@ -405,8 +459,13 @@ ON CONFLICT(client_id) DO UPDATE SET invoice_id=excluded.invoice_id,updated_at=e
 		clientID, doc.ID, doc.UpdatedAt); err != nil {
 		return StockAllocationResult{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at) VALUES(?,?,?,?,?,?,?)`,
-		newID("stock-allocation"), itemID, clientID, quantity, courierShare, doc.ID, nowISO()); err != nil {
+	var storedKey, storedFingerprint any
+	if key != "" {
+		storedKey = key
+		storedFingerprint = fingerprint
+	}
+	if _, err := tx.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at,idempotency_key,request_fingerprint) VALUES(?,?,?,?,?,?,?,?,?)`,
+		newID("stock-allocation"), itemID, clientID, quantity, courierShare, doc.ID, nowISO(), storedKey, storedFingerprint); err != nil {
 		return StockAllocationResult{}, err
 	}
 
