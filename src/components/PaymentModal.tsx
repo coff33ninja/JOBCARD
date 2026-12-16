@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, CreditCard, AlertCircle } from 'lucide-react';
 import { Doc, Cents } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
@@ -8,8 +8,15 @@ export interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   doc: Doc;
-  onSubmit: (payment: { date: string; amountCents: Cents; method: string; reference: string }) => Promise<void>;
+  onSubmit: (payment: { date: string; amountCents: Cents; method: string; reference: string; idempotencyKey: string }) => Promise<void>;
 }
+
+const createPaymentIdempotencyKey = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `payment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({
   isOpen,
@@ -21,8 +28,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [amountStr, setAmountStr] = useState('');
   const [method, setMethod] = useState('EFT');
   const [reference, setReference] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(createPaymentIdempotencyKey);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    setIdempotencyKey(createPaymentIdempotencyKey());
+  }, [date, amountStr, method, reference]);
 
   if (!isOpen) return null;
 
@@ -51,7 +63,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         amountCents: enteredCents,
         method,
         reference: reference.trim(),
+        idempotencyKey,
       });
+      setIdempotencyKey(createPaymentIdempotencyKey());
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to record payment');

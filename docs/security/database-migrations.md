@@ -8,13 +8,16 @@ The first migration is a baseline migration. It creates the current base schema 
 
 The second migration adds database triggers for payment integrity. New payment rows must be positive, belong to an issued non-cancelled invoice, and not exceed its outstanding balance. Existing payment rows are not rewritten or rejected during migration, and recorded payments are now immutable through direct SQL UPDATE/DELETE operations. This allows the application to preserve unusual historical rows while preventing new invalid financial records.
 
+The third migration adds a nullable `idempotency_key` column and a partial unique index. Existing payment rows retain a null key. New API requests may supply an `Idempotency-Key` header so a retry after an uncertain network result can return the original payment rather than insert a duplicate. The key is globally unique across the payment ledger.
+
 The migration registry is append-only. Future schema changes must add a new, higher version with a new migration function. Do not edit or renumber a migration after it has shipped. The application rejects a non-contiguous ledger, verifies each recorded migration name against the registered name for that version, and refuses to open a database whose recorded version is newer than the application supports.
 
 ## Verification
 
 Synthetic tests cover:
 
-- Applying the baseline and payment-integrity migrations and recording versions 1 and 2.
+- Applying the baseline, payment-integrity, and payment-idempotency migrations and recording versions 1, 2, and 3.
+- Preserving historical payment rows without idempotency keys.
 - Rejecting direct SQL inserts for zero/negative payments, unissued or non-invoice documents, and payments above the outstanding balance.
 - Rejecting direct SQL updates/deletes of recorded payments.
 - Preserving a pre-existing zero-value payment row from the synthetic initial-release database while applying the new triggers only to future writes.
@@ -23,7 +26,7 @@ Synthetic tests cover:
 - Rejecting a non-contiguous version ledger before creating application tables.
 - Rejecting a ledger whose recorded migration name does not match the registered name for that version, before creating application tables.
 - Reopening unversioned legacy databases with selected older document/client columns removed, preserving existing records while restoring the required columns.
-- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1 and 2, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
+- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1, 2, and 3, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
 - Existing approval migration tests continue to cover older approval-table layouts.
 
 The historical initial-release fixture is synthetic and based on the first Go service schema found in Git history. It is stronger than a hand-picked missing-column fixture, but does not cover every release or every possible user-modified database. The focused historical-upgrade test passed on 2026-12-16. The full backend test suite, go vet, and Windows Go executable build passed after introducing the migration framework on 2026-12-16. Detailed command results are in docs/AI_ENGINEERING_DIALOGUE.md.

@@ -64,6 +64,8 @@ export interface AddPaymentInput {
   amountCents: Cents;
   method: string;
   reference?: string;
+  /** Reuse this key when retrying the same payment after an uncertain network result. */
+  idempotencyKey?: string;
 }
 
 export interface ApiClient {

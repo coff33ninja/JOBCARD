@@ -235,6 +235,49 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     assert.equal(fullPaid.status, 'paid');
   });
 
+  test(`[${name}] Payment idempotency prevents duplicate retries and rejects key reuse`, async () => {
+    const api = createClient();
+    const clients = await api.listClients();
+    const draft = await api.createDraft({
+      type: 'invoice',
+      clientId: clients[0].id,
+      reference: 'Payment Idempotency Contract',
+      lines: [{ description: 'Remote support', qty: 1, unitPriceCents: 25000, totalCents: 25000 }],
+    });
+    const issued = await api.issueDocument(draft.id, '2026-11-08');
+    const payment = {
+      date: '2026-11-08',
+      amountCents: 10000,
+      method: 'EFT',
+      reference: 'RETRY-SAFE-001',
+      idempotencyKey: 'contract-payment-key-001',
+    };
+    const first = await api.addPayment(issued.id, payment);
+    const retry = await api.addPayment(issued.id, payment);
+    assert.equal(first.payments.length, 1);
+    assert.equal(retry.payments.length, 1);
+    assert.equal(retry.payments[0].id, first.payments[0].id);
+
+    await assert.rejects(
+      () => api.addPayment(issued.id, { ...payment, amountCents: 11000 }),
+      (err: unknown) => {
+        const apiErr = err as ApiError;
+        assert.equal(apiErr.status, 409);
+        assert.equal(apiErr.code, 'IDEMPOTENCY_KEY_REUSED');
+        return true;
+      }
+    );
+    await assert.rejects(
+      () => api.addPayment(issued.id, { ...payment, idempotencyKey: 'bad key' }),
+      (err: unknown) => {
+        const apiErr = err as ApiError;
+        assert.equal(apiErr.status, 400);
+        return true;
+      }
+    );
+    assert.equal((await api.getDocument(issued.id)).payments.length, 1);
+  });
+
   test(`[${name}] Quotation conversion to invoice`, async () => {
     const api = createClient();
     const clients = await api.listClients();

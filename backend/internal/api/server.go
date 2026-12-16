@@ -428,6 +428,7 @@ func (s *Server) addPayment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	d, err := s.Svc.AddPayment(r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, err)

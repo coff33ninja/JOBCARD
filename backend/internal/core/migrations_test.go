@@ -20,7 +20,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 || name != "payment_integrity_triggers" {
+	if version != 3 || name != "payment_idempotency_keys" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 
@@ -38,7 +38,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 2 || clients != 1 {
+	if ledgerRows != 3 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -89,7 +89,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -223,6 +223,16 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if legacyZeroPaymentCount != 1 {
 		t.Fatalf("migration rewrote or removed the pre-existing zero-value legacy payment: count=%d", legacyZeroPaymentCount)
 	}
+	var idempotencyColumn, idempotencyIndex int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM pragma_table_info('payments') WHERE name='idempotency_key'").Scan(&idempotencyColumn); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_payments_idempotency_key'").Scan(&idempotencyIndex); err != nil {
+		t.Fatal(err)
+	}
+	if idempotencyColumn != 1 || idempotencyIndex != 1 {
+		t.Fatalf("payment idempotency migration missing column/index: column=%d index=%d", idempotencyColumn, idempotencyIndex)
+	}
 	if len(doc.IntakeItems) != 0 || len(doc.DiagnosticSections) != 0 || doc.Authorization != (domain.Authorization{}) {
 		t.Fatalf("new report fields did not receive safe defaults: %+v", doc)
 	}
@@ -301,7 +311,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 2 {
+	if migrationCount != 3 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }

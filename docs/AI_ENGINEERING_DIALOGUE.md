@@ -1989,3 +1989,13 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - Focused payment-trigger and migration tests: PASS. Full `go test -count=1 ./...`: PASS. `go vet ./...`: PASS.
 - Windows executable build: PASS. SHA-256 `D998A7096C3401C6AFAC3F1E764761F63E80ED90757FD18280F3C03C451B90EA`.
 - This is a targeted additive guard for payments, not completion of the full legacy-schema or database-constraint audit. No configured/live database was modified.
+### Payment retry safety and backup-worker shutdown checkpoint
+
+- Added SQLite migration version 3 with nullable `payments.idempotency_key` and a partial unique index. Existing payment records are preserved with null keys.
+- `POST /documents/{id}/payments` now accepts an optional `Idempotency-Key` header. Identical retries return the original invoice/payment state; reusing a key with a different invoice or payload returns HTTP 409 `IDEMPOTENCY_KEY_REUSED`.
+- The payment dialog generates one key per exact input payload and retains it when a request fails, allowing a user to retry safely after a timeout or uncertain response. Changing the date, amount, method, or reference creates a new key.
+- Added service tests for replay, key/payload conflicts, invalid keys, concurrent same-key requests and retry after service restart; added HTTP API coverage and shared frontend API-contract coverage for MockApi and configured HttpApi runs.
+- Focused backend idempotency tests passed 10 repetitions; API idempotency tests passed 5 repetitions; migration tests passed. Full `go test -count=1 ./...`, `go vet ./...`, and Windows executable build passed. Build SHA-256: `2252FB60781BE4BCD7AE69B0AD8AB49D7CE2053F0683A7348C45FED1B51642A4`.
+- The first full-suite run exposed a reproducible pre-existing backup-manager test cleanup race: the scheduled goroutine could still write into a `t.TempDir()` after the test returned. Added `Manager.Wait()` and use it after context cancellation in both the test and application shutdown, so backup work is joined before temporary or service resources are released. The affected test passed 10 repetitions and the full backend suite passed afterward.
+- Frontend typecheck and all 65 frontend/API/documentation tests passed. Vite browser and embedded desktop asset builds were run after the final UI changes.
+- No configured/live customer database was modified. This is payment idempotency, not a blanket idempotency guarantee for every write endpoint.

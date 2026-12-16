@@ -147,7 +147,10 @@ func TestManagerRunsImmediatelyWhenAutomaticScheduleIsEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	defer func() {
+		cancel()
+		manager.Wait()
+	}()
 	manager.Start(ctx)
 
 	deadline := time.Now().Add(5 * time.Second)

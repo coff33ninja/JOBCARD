@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1226,5 +1227,141 @@ func TestPaymentIntegrityTriggersRejectInvalidAndImmutableWrites(t *testing.T) {
 	}
 	if got.Status != "partially_paid" || len(got.Payments) != 1 || got.Payments[0].AmountCents != 6000 {
 		t.Fatalf("invalid direct writes changed invoice/payment state: %+v", got)
+	}
+}
+
+func TestAddPaymentIdempotencyReplaysAndRejectsKeyReuse(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	invoice := draft(t, s, "invoice", client.ID, 10000)
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PaymentInput{
+		Date: "2026-11-08", AmountCents: 3000, Method: "EFT",
+		Reference: "IDEMPOTENT-001", IdempotencyKey: "payment-request-001",
+	}
+	first, err := s.AddPayment(issued.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.AddPayment(issued.ID, input)
+	if err != nil {
+		t.Fatalf("identical retry was not accepted: %v", err)
+	}
+	if len(first.Payments) != 1 || len(replayed.Payments) != 1 || replayed.Payments[0].ID != first.Payments[0].ID {
+		t.Fatalf("idempotent retry created another payment: first=%+v replay=%+v", first.Payments, replayed.Payments)
+	}
+
+	changed := input
+	changed.AmountCents = 4000
+	if _, err := s.AddPayment(issued.ID, changed); err == nil {
+		t.Fatal("reusing an idempotency key with a different amount was accepted")
+	} else {
+		var appError *AppError
+		if !errors.As(err, &appError) || appError.Status != http.StatusConflict || appError.Code != "IDEMPOTENCY_KEY_REUSED" {
+			t.Fatalf("key reuse error = %v, want IDEMPOTENCY_KEY_REUSED conflict", err)
+		}
+	}
+
+	otherInvoice := draft(t, s, "invoice", client.ID, 5000)
+	otherIssued, err := s.IssueDocument(otherInvoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddPayment(otherIssued.ID, input); err == nil {
+		t.Fatal("reusing an idempotency key for another invoice was accepted")
+	}
+
+	invalidKey := input
+	invalidKey.IdempotencyKey = "bad key"
+	if _, err := s.AddPayment(issued.ID, invalidKey); err == nil {
+		t.Fatal("invalid idempotency key was accepted")
+	}
+}
+
+func TestConcurrentAddPaymentWithSameIdempotencyKeyCreatesOnePayment(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	invoice := draft(t, s, "invoice", client.ID, 10000)
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PaymentInput{
+		Date: "2026-11-08", AmountCents: 3000, Method: "EFT",
+		Reference: "CONCURRENT-IDEMPOTENCY", IdempotencyKey: "payment-concurrent-001",
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := s.AddPayment(issued.ID, input)
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := s.GetDocument(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Payments) != 1 || got.Payments[0].Reference != input.Reference || got.Status != "partially_paid" {
+		t.Fatalf("concurrent retry created duplicate or inconsistent payment: %+v", got)
+	}
+}
+
+func TestAddPaymentIdempotencySurvivesServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Restart Idempotency Client")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoice := draft(t, s, "invoice", client.ID, 10000)
+	issued, err := s.IssueDocument(invoice.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PaymentInput{
+		Date: "2026-11-08", AmountCents: 2500, Method: "EFT",
+		Reference: "RESTART-RETRY", IdempotencyKey: "payment-restart-001",
+	}
+	if _, err := s.AddPayment(issued.ID, input); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	replayed, err := reopened.AddPayment(issued.ID, input)
+	if err != nil {
+		t.Fatalf("retry after application restart failed: %v", err)
+	}
+	if len(replayed.Payments) != 1 || replayed.Payments[0].Reference != input.Reference {
+		t.Fatalf("idempotency key did not survive restart: %+v", replayed.Payments)
 	}
 }

@@ -24,6 +24,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "payment_integrity_triggers",
 		Apply:   migratePaymentIntegrityTriggers,
 	},
+	{
+		Version: 3,
+		Name:    "payment_idempotency_keys",
+		Apply:   migratePaymentIdempotencyKeys,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -156,5 +161,39 @@ BEGIN
   SELECT RAISE(ABORT, 'payments are immutable');
 END;
 `)
+	return err
+}
+
+func migratePaymentIdempotencyKeys(q queryer) error {
+	rows, err := q.Query("PRAGMA table_info(payments)")
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "idempotency_key" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !found {
+		if _, err := q.Exec("ALTER TABLE payments ADD COLUMN idempotency_key TEXT"); err != nil {
+			return fmt.Errorf("add payment idempotency key column: %w", err)
+		}
+	}
+	_, err = q.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency_key ON payments(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''")
 	return err
 }

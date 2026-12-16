@@ -40,6 +40,7 @@ type Manager struct {
 	mu         sync.Mutex
 	persistMu  sync.Mutex
 	runMu      sync.Mutex
+	wg         sync.WaitGroup
 	status     Status
 }
 
@@ -61,7 +62,9 @@ func NewManager(provider Provider, statusPath string) (*Manager, error) {
 }
 
 func (m *Manager) Start(ctx context.Context) {
+	m.wg.Add(1)
 	go func() {
+		defer m.wg.Done()
 		m.checkAndRun(ctx)
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -74,6 +77,12 @@ func (m *Manager) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// Wait blocks until all scheduled backup work has stopped. Call it after
+// cancelling the context passed to Start when shutting down the application.
+func (m *Manager) Wait() {
+	m.wg.Wait()
 }
 
 func (m *Manager) checkAndRun(ctx context.Context) {

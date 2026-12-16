@@ -1535,10 +1535,24 @@ func (s *Service) IssueDocument(id, issueDate string) (domain.Doc, error) {
 }
 
 type PaymentInput struct {
-	Date        string `json:"date"`
-	AmountCents int64  `json:"amountCents"`
-	Method      string `json:"method"`
-	Reference   string `json:"reference"`
+	Date           string `json:"date"`
+	AmountCents    int64  `json:"amountCents"`
+	Method         string `json:"method"`
+	Reference      string `json:"reference"`
+	IdempotencyKey string `json:"-"`
+}
+
+func validPaymentIdempotencyKey(key string) bool {
+	if len(key) < 8 || len(key) > 128 {
+		return false
+	}
+	for _, char := range key {
+		if !((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || strings.ContainsRune("._:-", char)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) AddPayment(id string, in PaymentInput) (domain.Doc, error) {
@@ -1547,6 +1561,39 @@ func (s *Service) AddPayment(id string, in PaymentInput) (domain.Doc, error) {
 		return domain.Doc{}, err
 	}
 	defer tx.Rollback()
+
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if key != "" && !validPaymentIdempotencyKey(key) {
+		return domain.Doc{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	method := strings.TrimSpace(in.Method)
+	if method == "" {
+		method = "EFT"
+	}
+	if key != "" {
+		var existingDocumentID, existingDate, existingMethod, existingReference string
+		var existingAmount int64
+		err := tx.QueryRow("SELECT document_id,date,amount_cents,method,reference FROM payments WHERE idempotency_key=?", key).
+			Scan(&existingDocumentID, &existingDate, &existingAmount, &existingMethod, &existingReference)
+		if err == nil {
+			if existingDocumentID != id || existingDate != in.Date || existingAmount != in.AmountCents ||
+				existingMethod != method || existingReference != in.Reference {
+				return domain.Doc{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different payment request")
+			}
+			d, err := s.getDoc(tx, id)
+			if err != nil {
+				return domain.Doc{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return domain.Doc{}, err
+			}
+			return d, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return domain.Doc{}, err
+		}
+	}
+
 	d, err := s.getDoc(tx, id)
 	if err != nil {
 		return d, err
@@ -1572,12 +1619,12 @@ func (s *Service) AddPayment(id string, in PaymentInput) (domain.Doc, error) {
 		return d, appErr(http.StatusUnprocessableEntity, "OVERPAYMENT_REJECTED",
 			fmt.Sprintf("Payment of %d cents exceeds outstanding balance of %d cents", in.AmountCents, balance))
 	}
-	method := strings.TrimSpace(in.Method)
-	if method == "" {
-		method = "EFT"
+	var idempotencyKey any
+	if key != "" {
+		idempotencyKey = key
 	}
-	if _, err := tx.Exec(`INSERT INTO payments(id,document_id,date,amount_cents,method,reference) VALUES(?,?,?,?,?,?)`,
-		newID("pay"), id, in.Date, in.AmountCents, method, in.Reference); err != nil {
+	if _, err := tx.Exec(`INSERT INTO payments(id,document_id,date,amount_cents,method,reference,idempotency_key) VALUES(?,?,?,?,?,?,?)`,
+		newID("pay"), id, in.Date, in.AmountCents, method, in.Reference, idempotencyKey); err != nil {
 		return d, err
 	}
 	if in.AmountCents == balance {

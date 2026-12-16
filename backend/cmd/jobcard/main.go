@@ -253,8 +253,11 @@ func main() {
 		fatalStartup("Cannot initialize backup status.")
 	}
 	backupCtx, backupCancel := context.WithCancel(context.Background())
-	defer backupCancel()
 	backupManager.Start(backupCtx)
+	defer func() {
+		backupCancel()
+		backupManager.Wait()
+	}()
 
 	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("JobCard API on %s | data: %s | clients: %s | templates: %s", apiURL(*addr, tlsEnabled), *dataDir, *clientsDir, *templatesDir)

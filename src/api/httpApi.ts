@@ -407,9 +407,11 @@ export class HttpApi implements ApiClient {
   }
 
   async addPayment(id: string, input: AddPaymentInput): Promise<Doc> {
+    const { idempotencyKey, ...payment } = input;
     return this.request(`/documents/${id}/payments`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+      body: JSON.stringify(payment),
     }, DocSchema);
   }
 

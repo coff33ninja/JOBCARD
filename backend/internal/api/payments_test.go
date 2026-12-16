@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"jobcard/internal/domain"
@@ -122,4 +123,73 @@ func getInvoiceThroughAPI(t *testing.T, base, id string) domain.Doc {
 		t.Fatal(err)
 	}
 	return doc
+}
+
+func TestPaymentAPIIdempotencyHeaderPreventsDuplicateAndRejectsKeyReuse(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1"
+
+	clientResponse := do(t, http.MethodPost, base+"/clients", `{"name":"Payment Idempotency API"}`, jsonHdr)
+	if clientResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("create client: status %d", clientResponse.StatusCode)
+	}
+	var client struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(clientResponse.Body).Decode(&client); err != nil {
+		t.Fatal(err)
+	}
+	draftResponse := do(t, http.MethodPost, base+"/documents",
+		`{"type":"invoice","clientId":"`+client.ID+`","reference":"IDEMPOTENCY-API","lines":[{"description":"Repair","qty":1,"unitPriceCents":10000}]}`,
+		jsonHdr)
+	if draftResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("create invoice: status %d", draftResponse.StatusCode)
+	}
+	var draft domain.Doc
+	if err := json.NewDecoder(draftResponse.Body).Decode(&draft); err != nil {
+		t.Fatal(err)
+	}
+	issue := do(t, http.MethodPost, base+"/documents/"+draft.ID+"/issue", "", nil)
+	if issue.StatusCode != http.StatusOK {
+		t.Fatalf("issue invoice: status %d", issue.StatusCode)
+	}
+
+	sendPayment := func(body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+"/documents/"+draft.ID+"/payments", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "payment-api-request-001")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	body := `{"date":"2026-11-08","amountCents":4000,"method":"EFT","reference":"IDEMPOTENCY-API-001"}`
+	first := sendPayment(body)
+	if first.StatusCode != http.StatusCreated {
+		t.Fatalf("first payment status = %d", first.StatusCode)
+	}
+	first.Body.Close()
+
+	replay := sendPayment(body)
+	if replay.StatusCode != http.StatusCreated {
+		t.Fatalf("identical retry status = %d", replay.StatusCode)
+	}
+	replay.Body.Close()
+
+	changed := sendPayment(`{"date":"2026-11-08","amountCents":5000,"method":"EFT","reference":"IDEMPOTENCY-API-001"}`)
+	if changed.StatusCode != http.StatusConflict {
+		t.Fatalf("changed request with reused key status = %d, want %d", changed.StatusCode, http.StatusConflict)
+	}
+	changed.Body.Close()
+
+	after := getInvoiceThroughAPI(t, base, draft.ID)
+	if len(after.Payments) != 1 || after.Payments[0].AmountCents != 4000 || after.Payments[0].Reference != "IDEMPOTENCY-API-001" {
+		t.Fatalf("idempotent payment API produced duplicate or changed records: %+v", after.Payments)
+	}
 }

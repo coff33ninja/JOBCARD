@@ -36,6 +36,7 @@ export class MockApi implements ApiClient {
   private readonly stockInvoiceIds = new Map<string, string>();
   private readonly allocatedCourierCents = new Map<string, number>();
   private quotationRevisions: DocumentRevision[] = [];
+  private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
   private settings: Settings;
   private storage: Storage;
   private capabilities: Capabilities;
@@ -716,6 +717,22 @@ export class MockApi implements ApiClient {
       throw new ApiError(404, 'NOT_FOUND', `Document ${id} not found`);
     }
     const doc = this.documents[idx];
+    const idempotencyKey = input.idempotencyKey?.trim() || '';
+    const method = input.method?.trim() || 'EFT';
+    const reference = input.reference || '';
+    const fingerprint = JSON.stringify({ date: input.date, amountCents: input.amountCents, method, reference });
+    if (idempotencyKey) {
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+        throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid payment idempotency key');
+      }
+      const previous = this.paymentIdempotency.get(idempotencyKey);
+      if (previous) {
+        if (previous.documentId !== id || previous.fingerprint !== fingerprint) {
+          throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different payment request');
+        }
+        return JSON.parse(JSON.stringify(doc));
+      }
+    }
     if (doc.type !== 'invoice') {
       throw new ApiError(400, 'INVALID_DOCUMENT_TYPE', 'Payments can only be added to invoices');
     }
@@ -739,8 +756,8 @@ export class MockApi implements ApiClient {
       id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       date: input.date,
       amountCents: input.amountCents,
-      method: input.method || 'EFT',
-      reference: input.reference || '',
+      method,
+      reference,
     };
 
     const updatedPayments = [...(doc.payments || []), payment];
@@ -762,6 +779,9 @@ export class MockApi implements ApiClient {
     };
 
     this.documents[idx] = updatedDoc;
+    if (idempotencyKey) {
+      this.paymentIdempotency.set(idempotencyKey, { documentId: id, fingerprint });
+    }
     return JSON.parse(JSON.stringify(updatedDoc));
   }
 
