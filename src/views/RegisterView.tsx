@@ -15,27 +15,32 @@ import { formatCents } from '../domain/money.ts';
 import { calculateDaysOverdue, getTodayISO } from '../domain/dates.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus } from '../domain/status.ts';
 import { getApiClient } from '../api/factory.ts';
+import type { RegisterNavigationState } from '../navigation.ts';
 
 export interface RegisterViewProps {
-  initialStatusFilter?: string;
+  navigationState: import('../navigation.ts').RegisterNavigationState;
+  onNavigationStateChange: (patch: Partial<import('../navigation.ts').RegisterNavigationState>) => void;
   onOpenDocument: (docId: string) => void;
   onNewDocument: (type?: DocType) => void;
 }
 
 export const RegisterView: React.FC<RegisterViewProps> = ({
-  initialStatusFilter,
+  navigationState,
+  onNavigationStateChange,
   onOpenDocument,
   onNewDocument,
 }) => {
   const [documents, setDocuments] = useState<Doc[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
-  const [showingArchived, setShowingArchived] = useState(false);
-  const [typeFilter, setTypeFilter] = useState<'all' | 'invoice' | 'quotation' | 'jobcard'>('all');
-  const [statusFilter, setStatusFilter] = useState<string>(initialStatusFilter || 'all');
-  const [clientIdFilter, setClientIdFilter] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [dateFrom, setDateFrom] = useState<string>('');
-  const [dateTo, setDateTo] = useState<string>('');
+  const { showingArchived, typeFilter, statusFilter, clientIdFilter, searchQuery, dateFrom, dateTo } = navigationState;
+  const setShowingArchived = (value: boolean | ((current: boolean) => boolean)) =>
+    onNavigationStateChange({ showingArchived: typeof value === 'function' ? value(showingArchived) : value });
+  const setTypeFilter = (value: RegisterNavigationState['typeFilter']) => onNavigationStateChange({ typeFilter: value });
+  const setStatusFilter = (value: string) => onNavigationStateChange({ statusFilter: value });
+  const setClientIdFilter = (value: string) => onNavigationStateChange({ clientIdFilter: value });
+  const setSearchQuery = (value: string) => onNavigationStateChange({ searchQuery: value });
+  const setDateFrom = (value: string) => onNavigationStateChange({ dateFrom: value });
+  const setDateTo = (value: string) => onNavigationStateChange({ dateTo: value });
   const [loading, setLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,11 +48,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const api = getApiClient();
   const today = getTodayISO();
 
-  useEffect(() => {
-    if (initialStatusFilter !== undefined) {
-      setStatusFilter(initialStatusFilter);
-    }
-  }, [initialStatusFilter]);
 
   useEffect(() => {
     let isMounted = true;
@@ -169,10 +169,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => {
-              setShowingArchived((current) => !current);
-              setStatusFilter('all');
-            }}
+            onClick={() => onNavigationStateChange({ showingArchived: !showingArchived, statusFilter: 'all' })}
             aria-pressed={showingArchived}
             className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
           >
@@ -274,14 +271,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           <div className="flex items-center">
             {(typeFilter !== 'all' || statusFilter !== 'all' || clientIdFilter !== 'all' || searchQuery || dateFrom || dateTo) && (
               <button
-                onClick={() => {
-                  setTypeFilter('all');
-                  setStatusFilter('all');
-                  setClientIdFilter('all');
-                  setSearchQuery('');
-                  setDateFrom('');
-                  setDateTo('');
-                }}
+                onClick={() => onNavigationStateChange({
+                  typeFilter: 'all',
+                  statusFilter: 'all',
+                  clientIdFilter: 'all',
+                  searchQuery: '',
+                  dateFrom: '',
+                  dateTo: '',
+                })}
                 className="text-xs text-rose-600 hover:text-rose-800 font-medium underline"
               >
                 Reset filters

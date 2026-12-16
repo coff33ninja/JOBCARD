@@ -1551,3 +1551,117 @@ Validation after the latest create/decision extension:
 - Optional Go race test remains unavailable due the Windows Zig/lld runtime link errors documented above.
 
 OpenCode's separate review-only assignment is against commit `0749d5d`. It must append findings to this dialogue without editing source, staging, committing or pushing. ChatGPT remains primary implementation owner.
+
+
+# CHATGPT IMPLEMENTATION REVIEW - QUOTATION AND STOCK INTAKE ROLLBACK EVIDENCE - 2026-12-16
+
+**Correlation:** `CHATGPT-SQLITE-ROLLBACK-QUOTATION-STOCK-20261216`
+**Owner:** ChatGPT. This was a verification pass against the clean `go-backend` HEAD `a239f33504148451dd7240550a273ccfb15d560d`.
+
+## Scope and finding
+
+The two requested failure-injection tests were already present in the checked-out source at this HEAD, so no duplicate tests or source changes were necessary:
+
+- `backend/internal/core/service_test.go`: `TestReplacementQuotationIssueRollsBackWhenSourceCancellationFails`.
+- `backend/internal/core/stock_test.go`: `TestStockIntakeRollsBackIntakeItemsAndAuditWhenLaterItemInsertFails`.
+
+### Replacement quotation issuance
+
+The test creates and issues a synthetic source quotation, creates its replacement draft, and snapshots the complete `documents`, `document_revisions`, and `audit_log` tables. A SQLite `BEFORE UPDATE ON documents` trigger aborts specifically when the source quotation is updated for cancellation. The replacement issuance path therefore reaches a later SQL failure after its preceding issuance work has begun. The test then asserts all three table snapshots are byte-for-byte equivalent at the snapshot representation, the replacement remains an unnumbered `draft`, and the source remains numbered and `sent`.
+
+This proves transaction rollback for the replacement document, source status, document revision/history rows and audit rows for the injected source-cancellation failure. It does not claim to prove power-loss/crash durability.
+
+### Stock intake
+
+The test snapshots `stock_intakes`, `stock_items`, and `audit_log`, then installs a SQLite `BEFORE INSERT ON stock_items` trigger that aborts only for the second synthetic item. `CreateStockIntake` first inserts the intake and first item, then encounters the forced failure on the later item. The test asserts all three table snapshots remain unchanged, proving no partial intake, item, or audit state survives.
+
+### Validation
+
+- Focused command from `backend`: `go test -count=1 ./internal/core -run 'TestReplacementQuotationIssueRollsBackWhenSourceCancellationFails|TestStockIntakeRollsBackIntakeItemsAndAuditWhenLaterItemInsertFails' -v` - PASS, exit code 0.
+- Full command from `backend`: `go test -count=1 ./...` - PASS, all packages, exit code 0.
+- Repository state before this documentation append: `HEAD` was `a239f33504148451dd7240550a273ccfb15d560d`; `git status --short --branch` was clean and aligned with `origin/go-backend`.
+- No production/customer data, real payments, external actions, or source modifications were used.
+- No commit, push, build, or TODO-package progression was performed in this verification pass.
+
+## Outcome
+
+The requested rollback evidence is already implemented and both tests pass. The only change in this pass is this appended engineering-dialogue record. The independent OpenCode frontend validation remains outstanding. The JOB-UI-002 implementation is recorded in the later section below.
+
+
+# CHATGPT IMPLEMENTATION - JOB-UI-002 NAVIGATION STATE RESTORATION - 2026-12-16
+
+**Correlation:** `CHATGPT-JOB-UI-002-HISTORY-STATE-20261216`
+**Owner:** ChatGPT
+**Base commit:** `a239f33504148451dd7240550a273ccfb15d560d`
+**Scope:** Active view, Register filters/search, Clients search/selection, refresh and browser session-history restoration.
+
+## Implementation
+
+The app now has a typed navigation-state model in `src/navigation.ts` and uses the browser History API from `src/App.tsx`.
+
+- The initial application entry is initialized with a JobCard history marker and a complete route-state snapshot.
+- Actual view/document navigation creates a history entry with `pushState`.
+- Register and Clients filter/search/selection edits update the current entry with `replaceState`, avoiding one history entry per keystroke.
+- `popstate` restores the state snapshot associated with the selected browser history entry.
+- Reload restores the current entry's saved route state.
+- A history index allows editor/detail Back actions to return to the actual previous in-app view; direct-entry pages use the Register fallback.
+- URL query parameters contain route identity only (`jc_tab`, document ID/type and editor client ID). Search terms and filters remain in the per-entry `history.state` snapshot so client names and search text are not exposed in URLs, server request logs or Referer headers.
+- Legacy filter query parameters are still readable during migration and are removed when the entry is next normalized.
+
+Persisted Register state includes archived mode, document type, status, client, text search and both issue-date bounds. Persisted Clients state includes archived mode, text search and selected client ID.
+
+## Files changed
+
+- `src/App.tsx`
+- `src/navigation.ts` (new)
+- `src/navigation.test.ts` (new)
+- `src/views/RegisterView.tsx`
+- `src/views/ClientsView.tsx`
+- This engineering dialogue (appended record only)
+
+No changes were made to `TODO.md`, `vite.config.ts`, backend source, or customer data.
+
+## Automated validation
+
+- `npm run typecheck`: PASS, exit code 0.
+- `npm test -- --run`: PASS, 61 tests, 61 passed, 0 failed, 0 skipped, exit code 0.
+- `npm run build`: PASS, Vite production browser build, exit code 0.
+- `npm run build:desktop`: PASS, desktop embedded frontend asset build, exit code 0.
+- `go build -o %TEMP%/jobcard-navigation-validation.exe ./cmd/jobcard` (from `backend`): PASS, exit code 0. Temporary executable SHA-256: `2DED7F6178B70B2121D004FD5655BC6C67203469D78A7AF322A43F13E7AB46D4`; temporary executable removed after verification.
+- `git diff --check`: PASS, exit code 0. Windows reported only the repository's normal LF/CRLF conversion warnings.
+
+Navigation unit tests cover route serialization, persisted-state restoration, Register state, Clients state, invalid persisted values, legacy URL filter parsing and preservation of unrelated query parameters. They also assert that search terms and client filters are not emitted into the URL.
+
+## Browser acceptance
+
+Executed in Ego Browser against the local Vite development build at `http://127.0.0.1:3001`, with `VITE_API=mock` and the repository's synthetic seed data.
+
+1. Clients search and selected client:
+   - Searched `Apex`; selected client `Apex Logistics`, ID `cli-1`.
+   - Navigated to Register, traversed Back and Forward through actual browser session-history entries, then reloaded.
+   - Back restored the Clients view, search text, selected-client detail and ID.
+   - Refresh restored the same Clients view, search text and selected-client detail.
+
+2. Register filters:
+   - Set type `quotation`, status `sent`, client `cli-1`, search `Dell`, date range `2026-01-01` through `2026-12-31`.
+   - Navigated to Clients and traversed Back/Forward.
+   - Back restored the exact search, both select values and both dates.
+   - Refresh restored the same values.
+   - After the history-state implementation, the browser URL contained only `jc_tab=register`; the full filter state was restored from `history.state`.
+
+3. Client-to-editor navigation:
+   - The Create Document action produced an editor history entry with `editorInitialClientId=cli-1`.
+   - Traversing back restored the Clients search and selected-client state.
+
+Browser history traversal was driven through CDP's `Page.navigateToHistoryEntry` because Ego Browser's keyboard shortcut did not trigger Back in this test session. This traverses the actual Chromium session-history entries and exercises the app's `popstate` restoration path. The desktop embedded asset build and Go executable compile passed; a separate interactive desktop-WebView workflow was not claimed in this browser run.
+
+## Repository state
+
+- Branch: `go-backend`.
+- Base HEAD remains `a239f33504148451dd7240550a273ccfb15d560d`.
+- No commit, push or publish performed.
+- Existing dialogue modifications were preserved and this section was appended.
+- The Vite build removed the tracked empty `backend/cmd/jobcard/dist/.gitkeep`; that exact tracked placeholder was restored with a path-scoped Git restore.
+- No production/customer data, real payments or external actions were used.
+
+**Result:** JOB-UI-002 implementation and synthetic browser validation are complete for the browser build. Desktop embedded assets and executable compilation also pass. Independent OpenCode validation and interactive desktop-WebView acceptance remain outstanding.

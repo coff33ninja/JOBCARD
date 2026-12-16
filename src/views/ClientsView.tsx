@@ -21,21 +21,29 @@ import { formatCents } from '../domain/money.ts';
 import { getApiClient } from '../api/factory.ts';
 
 export interface ClientsViewProps {
+  navigationState: import('../navigation.ts').ClientsNavigationState;
+  onNavigationStateChange: (patch: Partial<import('../navigation.ts').ClientsNavigationState>) => void;
   onOpenDocument: (docId: string) => void;
   onNewDocumentForClient: (clientId: string) => void;
 }
 
 export const ClientsView: React.FC<ClientsViewProps> = ({
+  navigationState,
+  onNavigationStateChange,
   onOpenDocument,
   onNewDocumentForClient,
 }) => {
   const [clients, setClients] = useState<Client[]>([]);
   const [documents, setDocuments] = useState<Doc[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const { searchQuery, selectedClientId, showArchived } = navigationState;
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [clientToEdit, setClientToEdit] = useState<Client | null>(null);
-  const [showArchived, setShowArchived] = useState(false);
+  const setSearchQuery = (value: string) => onNavigationStateChange({ searchQuery: value });
+  const setShowArchived = (value: boolean | ((current: boolean) => boolean)) =>
+    onNavigationStateChange({ showArchived: typeof value === 'function' ? value(showArchived) : value });
+  const selectedClient = clients.find((client) => client.id === selectedClientId) ?? clients[0] ?? null;
+  const setSelectedClient = (client: Client | null) =>
+    onNavigationStateChange({ selectedClientId: client?.id ?? '' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,12 +59,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       ]);
       setClients(clientList);
       setDocuments(docList);
-      setSelectedClient((current) =>
-        clientList.find((client) => client.id === preferredClientId) ??
-        clientList.find((client) => client.id === current?.id) ??
-        clientList[0] ??
-        null
-      );
+      const preferred = clientList.find((client) => client.id === preferredClientId) ??
+        clientList.find((client) => client.id === selectedClientId) ??
+        clientList[0] ?? null;
+      if (preferred?.id !== selectedClientId) onNavigationStateChange({ selectedClientId: preferred?.id ?? '' });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load clients');
     } finally {

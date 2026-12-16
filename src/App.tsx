@@ -1,11 +1,18 @@
-﻿/**
+/**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Navbar, ActiveTab } from './components/Navbar.tsx';
 import { DocType } from './api/types.ts';
+import {
+  AppNavigationState,
+  ClientsNavigationState,
+  restoreNavigationState,
+  RegisterNavigationState,
+  serializeNavigationState,
+} from './navigation.ts';
 
 const DashboardView = lazy(() => import('./views/DashboardView.tsx').then((m) => ({ default: m.DashboardView })));
 const RegisterView = lazy(() => import('./views/RegisterView.tsx').then((m) => ({ default: m.RegisterView })));
@@ -16,107 +23,154 @@ const InventoryView = lazy(() => import('./views/InventoryView.tsx').then((m) =>
 const SettingsView = lazy(() => import('./views/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
 const ApprovalQueueView = lazy(() => import('./views/ApprovalQueueView.tsx').then((m) => ({ default: m.ApprovalQueueView })));
 
-export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
-  const [currentDocId, setCurrentDocId] = useState<string | null>(null);
-  const [editorInitialType, setEditorInitialType] = useState<DocType>('invoice');
-  const [registerStatusFilter, setRegisterStatusFilter] = useState<string | undefined>(undefined);
-  const [editorInitialClientId, setEditorInitialClientId] = useState<string | undefined>(undefined);
+type JobCardHistoryState = { jobCard: true; jobCardIndex: number; jobCardRoute: AppNavigationState };
 
-  const handleNavigate = (tab: ActiveTab, docId?: string) => {
-    if (docId) {
-      setCurrentDocId(docId);
-    }
-    setActiveTab(tab);
+function currentHistoryIndex(): number {
+  const state = window.history.state as Partial<JobCardHistoryState> | null;
+  return state?.jobCard === true && Number.isInteger(state.jobCardIndex)
+    ? Math.max(0, state.jobCardIndex as number)
+    : 0;
+}
+
+export default function App() {
+  const historyIndex = useRef(0);
+  const [route, setRoute] = useState<AppNavigationState>(() => {
+    const existing = window.history.state as Partial<JobCardHistoryState> | null;
+    const initial = restoreNavigationState(window.location.search, existing?.jobCardRoute);
+    historyIndex.current = currentHistoryIndex();
+    window.history.replaceState(
+      { ...(existing && typeof existing === 'object' ? existing : {}), jobCard: true, jobCardIndex: historyIndex.current, jobCardRoute: initial },
+      '',
+      `${window.location.pathname}${serializeNavigationState(initial, window.location.search)}${window.location.hash}`,
+    );
+    return initial;
+  });
+
+  const routeRef = useRef(route);
+
+  useEffect(() => {
+    const restoreFromHistory = (event: PopStateEvent) => {
+      historyIndex.current = currentHistoryIndex();
+      const saved = event.state as Partial<JobCardHistoryState> | null;
+      const restored = restoreNavigationState(window.location.search, saved?.jobCardRoute);
+      routeRef.current = restored;
+      setRoute(restored);
+    };
+    window.addEventListener('popstate', restoreFromHistory);
+    return () => window.removeEventListener('popstate', restoreFromHistory);
+  }, []);
+
+  const writeRoute = (next: AppNavigationState, mode: 'push' | 'replace' = 'push') => {
+    const nextIndex = mode === 'push' ? historyIndex.current + 1 : historyIndex.current;
+    const url = `${window.location.pathname}${serializeNavigationState(next, window.location.search)}${window.location.hash}`;
+    const state: JobCardHistoryState = { jobCard: true, jobCardIndex: nextIndex, jobCardRoute: next };
+    if (mode === 'push') window.history.pushState(state, '', url);
+    else window.history.replaceState(state, '', url);
+    historyIndex.current = nextIndex;
+    routeRef.current = next;
+    setRoute(next);
   };
 
-  const handleNewDoc = (type: DocType = 'invoice') => {
-    setCurrentDocId(null);
-    setEditorInitialClientId(undefined);
-    setEditorInitialType(type);
-    setActiveTab('editor');
+  const updateRegisterState = (patch: Partial<RegisterNavigationState>) => {
+    writeRoute({ ...routeRef.current, register: { ...routeRef.current.register, ...patch } }, 'replace');
+  };
+
+  const updateClientsState = (patch: Partial<ClientsNavigationState>) => {
+    writeRoute({ ...routeRef.current, clients: { ...routeRef.current.clients, ...patch } }, 'replace');
+  };
+
+  const handleNavigate = (tab: ActiveTab) => {
+    if (tab === routeRef.current.activeTab) return;
+    writeRoute({
+      ...routeRef.current,
+      activeTab: tab,
+      currentDocId: tab === 'detail' || tab === 'editor' ? routeRef.current.currentDocId : null,
+    });
+  };
+
+  const handleNewDoc = (type: DocType = 'invoice', clientId?: string) => {
+    writeRoute({
+      ...routeRef.current,
+      activeTab: 'editor',
+      currentDocId: null,
+      editorInitialClientId: clientId,
+      editorInitialType: type,
+    });
   };
 
   const handleOpenDoc = (docId: string) => {
-    setCurrentDocId(docId);
-    setActiveTab('detail');
+    writeRoute({ ...routeRef.current, activeTab: 'detail', currentDocId: docId, editorInitialClientId: undefined });
   };
 
   const handleEditDoc = (docId: string) => {
-    setCurrentDocId(docId);
-    setActiveTab('editor');
+    writeRoute({ ...routeRef.current, activeTab: 'editor', currentDocId: docId, editorInitialClientId: undefined });
+  };
+
+  const goBackOrNavigate = (fallback: ActiveTab) => {
+    if (historyIndex.current > 0) {
+      window.history.back();
+      return;
+    }
+    writeRoute({ ...routeRef.current, activeTab: fallback, currentDocId: null });
   };
 
   const handleDashboardNavigateToRegister = (filter?: { status?: string }) => {
-    setRegisterStatusFilter(filter?.status || 'all');
-    setActiveTab('register');
+    writeRoute({
+      ...routeRef.current,
+      activeTab: 'register',
+      currentDocId: null,
+      register: { ...routeRef.current.register, statusFilter: filter?.status || 'all' },
+    });
   };
 
   return (
     <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans selection:bg-indigo-100 selection:text-indigo-900">
-      <Navbar
-        activeTab={activeTab}
-        onNavigate={handleNavigate}
-        onNewDoc={handleNewDoc}
-      />
+      <Navbar activeTab={route.activeTab} onNavigate={handleNavigate} onNewDoc={handleNewDoc} />
 
       <main className="flex-1 pb-16">
         <Suspense fallback={<div className="mx-auto max-w-7xl p-8 text-sm text-slate-500" role="status">Loading view...</div>}>
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              onNavigateToRegister={handleDashboardNavigateToRegister}
-              onNavigateToNewDoc={handleNewDoc}
-            />
+          {route.activeTab === 'dashboard' && (
+            <DashboardView onNavigateToRegister={handleDashboardNavigateToRegister} onNavigateToNewDoc={handleNewDoc} />
           )}
 
-          {activeTab === 'register' && (
+          {route.activeTab === 'register' && (
             <RegisterView
-              initialStatusFilter={registerStatusFilter}
+              navigationState={routeRef.current.register}
+              onNavigationStateChange={updateRegisterState}
               onOpenDocument={handleOpenDoc}
               onNewDocument={handleNewDoc}
             />
           )}
 
-          {activeTab === 'clients' && (
+          {route.activeTab === 'clients' && (
             <ClientsView
+              navigationState={route.clients}
+              onNavigationStateChange={updateClientsState}
               onOpenDocument={handleOpenDoc}
-              onNewDocumentForClient={(clientId) => {
-                setCurrentDocId(null);
-                setEditorInitialClientId(clientId);
-                setEditorInitialType('invoice');
-                setActiveTab('editor');
-              }}
+              onNewDocumentForClient={(clientId) => handleNewDoc('invoice', clientId)}
             />
           )}
 
-          {activeTab === 'inventory' && <InventoryView />}
+          {route.activeTab === 'inventory' && <InventoryView />}
+          {route.activeTab === 'approvals' && <ApprovalQueueView />}
+          {route.activeTab === 'settings' && <SettingsView />}
 
-          {activeTab === 'approvals' && <ApprovalQueueView />}
-
-          {activeTab === 'settings' && <SettingsView />}
-
-          {activeTab === 'editor' && (
+          {route.activeTab === 'editor' && (
             <DocumentEditorView
-              docId={currentDocId}
-              initialType={editorInitialType}
-              initialClientId={editorInitialClientId}
-              onBack={() => setActiveTab('register')}
-              onSaved={(savedId) => {
-                setCurrentDocId(savedId);
-                setActiveTab('detail');
-              }}
+              docId={routeRef.current.currentDocId}
+              initialType={routeRef.current.editorInitialType}
+              initialClientId={routeRef.current.editorInitialClientId}
+              onBack={() => goBackOrNavigate('register')}
+              onSaved={(savedId) => writeRoute({ ...routeRef.current, activeTab: 'detail', currentDocId: savedId })}
             />
           )}
 
-          {activeTab === 'detail' && currentDocId && (
+          {route.activeTab === 'detail' && routeRef.current.currentDocId && (
             <DocumentDetailView
-              docId={currentDocId}
-              onBack={() => setActiveTab('register')}
+              docId={routeRef.current.currentDocId}
+              onBack={() => goBackOrNavigate('register')}
               onEdit={handleEditDoc}
-              onNavigateToInvoice={(invId) => {
-                setCurrentDocId(invId);
-                setActiveTab('detail');
-              }}
+              onNavigateToInvoice={handleOpenDoc}
             />
           )}
         </Suspense>
