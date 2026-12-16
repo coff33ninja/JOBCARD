@@ -147,3 +147,39 @@ func TestStockInvoiceUsesFinalPriceOnly(t *testing.T) {
 		t.Fatalf("unexpected all-in price: %+v", result.Document.Lines[0])
 	}
 }
+
+func TestStockAllocatedInvoiceCannotLoseItsLinkedCharges(t *testing.T) {
+	s := newTestService(t)
+	client, otherClient := mustClient(t, s), mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "on_hand",
+		Items:  []StockIntakeLineInput{{Description: "SSD", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 9}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocation, err := s.AllocateStock(items[0].ID, client.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoiceID := allocation.Document.ID
+	emptyLines := []domain.Line{}
+	_, err = s.UpdateDraft(invoiceID, DraftInput{Lines: Opt[[]domain.Line]{Set: true, Val: &emptyLines}})
+	wantStatus(t, err, 409, "STOCK_ALLOCATIONS_ATTACHED")
+	_, err = s.UpdateDraft(invoiceID, DraftInput{ClientID: str(otherClient.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	_, err = s.ArchiveDraft(invoiceID)
+	wantStatus(t, err, 409, "STOCK_ALLOCATIONS_ATTACHED")
+	_, err = s.DeleteDraft(invoiceID)
+	wantStatus(t, err, 409, "STOCK_ALLOCATIONS_ATTACHED")
+	unchanged, err := s.GetDocument(invoiceID)
+	if err != nil || unchanged.ClientID != client.ID || len(unchanged.Lines) != 1 || unchanged.ArchivedAt != nil {
+		t.Fatalf("failed destructive operations changed stock invoice: %+v, %v", unchanged, err)
+	}
+	issued, err := s.IssueDocument(invoiceID, "2026-11-08")
+	if err != nil {
+		t.Fatalf("stock invoice should still be issuable: %v", err)
+	}
+	_, err = s.SetStatus(issued.ID, "cancelled")
+	wantStatus(t, err, 409, "STOCK_ALLOCATIONS_ATTACHED")
+}

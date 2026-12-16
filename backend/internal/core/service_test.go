@@ -735,3 +735,73 @@ func TestSeedResolvesFollowUpDates(t *testing.T) {
 		t.Fatalf("follow-ups due %d (%v), want 1 from the seeded overdue invoice", dash.Attention.FollowUpsDue, err)
 	}
 }
+
+func TestDocumentLinksMustBelongToTheSameClient(t *testing.T) {
+	s := newTestService(t)
+	clientA, clientB := mustClient(t, s), mustClient(t, s)
+	jobA := draft(t, s, "jobcard", clientA.ID, 10000)
+	jobB := draft(t, s, "jobcard", clientB.ID, 10000)
+	quoteA := draft(t, s, "quotation", clientA.ID, 10000)
+	quoteB := draft(t, s, "quotation", clientB.ID, 10000)
+	_, err := s.CreateDraft(DraftInput{Type: str("invoice"), ClientID: str(clientA.ID), Reference: str("Cross client job"), JobCardID: str(jobB.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	_, err = s.CreateDraft(DraftInput{Type: str("invoice"), ClientID: str(clientA.ID), Reference: str("Cross client quote"), QuotationID: str(quoteB.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	_, err = s.CreateDraft(DraftInput{Type: str("jobcard"), ClientID: str(clientA.ID), Reference: str("Nested job card"), JobCardID: str(jobA.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	_, err = s.CreateDraft(DraftInput{Type: str("quotation"), ClientID: str(clientA.ID), Reference: str("Nested quotation"), QuotationID: str(quoteA.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	linked, err := s.CreateDraft(DraftInput{Type: str("invoice"), ClientID: str(clientA.ID), Reference: str("Valid linked invoice"), JobCardID: str(jobA.ID), QuotationID: str(quoteA.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.UpdateDraft(linked.ID, DraftInput{ClientID: str(clientB.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	unchanged, err := s.GetDocument(linked.ID)
+	if err != nil || unchanged.ClientID != clientA.ID {
+		t.Fatalf("failed relink changed client: %+v, %v", unchanged, err)
+	}
+	updated, err := s.UpdateDraft(linked.ID, DraftInput{ClientID: str(clientB.ID), JobCardID: str(jobB.ID), QuotationID: str(quoteB.ID)})
+	if err != nil {
+		t.Fatalf("valid same-client relink rejected: %v", err)
+	}
+	if updated.ClientID != clientB.ID || updated.JobCardID == nil || *updated.JobCardID != jobB.ID || updated.QuotationID == nil || *updated.QuotationID != quoteB.ID {
+		t.Fatalf("updated links do not match client: %+v", updated)
+	}
+}
+
+func TestReplacementQuotationCannotCrossClientBoundary(t *testing.T) {
+	s := newTestService(t)
+	clientA, clientB := mustClient(t, s), mustClient(t, s)
+	source := draft(t, s, "quotation", clientA.ID, 15000)
+	issued, err := s.IssueDocument(source.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := s.CreateReplacementQuotation(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.UpdateDraft(replacement.ID, DraftInput{ClientID: str(clientB.ID)})
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	_, err = s.UpdateIssuedQuotation(issued.ID, DraftInput{ClientID: str(clientB.ID)}, true)
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	jobB := draft(t, s, "jobcard", clientB.ID, 10000)
+	// Defensive checks also reject legacy/corrupted cross-client links before conversion or replacement.
+	if _, err := s.DB.Exec(`UPDATE documents SET job_card_id=? WHERE id=?`, jobB.ID, issued.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CreateReplacementQuotation(issued.ID)
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	_, err = s.ConvertQuotation(issued.ID)
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+	if _, err := s.DB.Exec(`UPDATE documents SET job_card_id=NULL WHERE id=?`, issued.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Defend issuance too, in case a legacy or manually altered replacement row bypasses service validation.
+	if _, err := s.DB.Exec(`UPDATE documents SET client_id=? WHERE id=?`, clientB.ID, replacement.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.IssueDocument(replacement.ID, "2026-11-08")
+	wantStatus(t, err, 409, "INVALID_STATE")
+}

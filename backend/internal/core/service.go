@@ -895,16 +895,22 @@ func validLines(lines []domain.Line) error {
 	return nil
 }
 
-func (s *Service) checkLink(q queryer, field string, id *string, wantType string) error {
+func (s *Service) checkLink(q queryer, field string, id *string, wantType, clientID string) error {
 	if id == nil {
 		return nil
 	}
-	var t string
-	err := q.QueryRow(`SELECT type FROM documents WHERE id=?`, *id).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && t != wantType) {
+	var linkedType, linkedClientID string
+	err := q.QueryRow(`SELECT type,client_id FROM documents WHERE id=?`, *id).Scan(&linkedType, &linkedClientID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && linkedType != wantType) {
 		return invalid(field+" must reference an existing "+wantType, map[string]string{field: "Must reference an existing " + wantType})
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if linkedClientID != clientID {
+		return invalid(field+" must belong to the same client", map[string]string{field: "Linked document belongs to a different client"})
+	}
+	return nil
 }
 
 func (s *Service) CreateDraft(in DraftInput) (domain.Doc, error) {
@@ -968,10 +974,16 @@ func createDraft(s *Service, q queryer, in DraftInput) (domain.Doc, error) {
 	if in.QuotationID.Val != nil {
 		qu = in.QuotationID.Val
 	}
-	if err := s.checkLink(q, "jobCardId", jc, "jobcard"); err != nil {
+	if typ == "jobcard" && jc != nil {
+		return domain.Doc{}, invalid("Job cards cannot link to another job card", map[string]string{"jobCardId": "Not allowed on a job card"})
+	}
+	if typ != "invoice" && qu != nil {
+		return domain.Doc{}, invalid("Only invoices can link to a quotation", map[string]string{"quotationId": "Only allowed on an invoice"})
+	}
+	if err := s.checkLink(q, "jobCardId", jc, "jobcard", cid); err != nil {
 		return domain.Doc{}, err
 	}
-	if err := s.checkLink(q, "quotationId", qu, "quotation"); err != nil {
+	if err := s.checkLink(q, "quotationId", qu, "quotation", cid); err != nil {
 		return domain.Doc{}, err
 	}
 	lines := in.Lines.Or(nil)
@@ -1051,16 +1063,50 @@ func (s *Service) updateDocumentFields(tx *sql.Tx, d *domain.Doc, in DraftInput)
 		d.Reference = r
 	}
 	if in.JobCardID.Set {
-		if err := s.checkLink(tx, "jobCardId", in.JobCardID.Val, "jobcard"); err != nil {
-			return err
-		}
 		d.JobCardID = in.JobCardID.Val
 	}
 	if in.QuotationID.Set {
-		if err := s.checkLink(tx, "quotationId", in.QuotationID.Val, "quotation"); err != nil {
-			return err
-		}
 		d.QuotationID = in.QuotationID.Val
+	}
+	if d.Type == "jobcard" && d.JobCardID != nil {
+		return invalid("Job cards cannot link to another job card", map[string]string{"jobCardId": "Not allowed on a job card"})
+	}
+	if d.Type != "invoice" && d.QuotationID != nil {
+		return invalid("Only invoices can link to a quotation", map[string]string{"quotationId": "Only allowed on an invoice"})
+	}
+	if (d.JobCardID != nil && *d.JobCardID == d.ID) ||
+		(d.QuotationID != nil && *d.QuotationID == d.ID) ||
+		(d.RevisionOfQuotationID != nil && *d.RevisionOfQuotationID == d.ID) {
+		return invalid("A document cannot link to itself", map[string]string{"links": "Self-references are not allowed"})
+	}
+	// Validate all retained and newly supplied links after the client has been updated.
+	if err := s.checkLink(tx, "jobCardId", d.JobCardID, "jobcard", d.ClientID); err != nil {
+		return err
+	}
+	if err := s.checkLink(tx, "quotationId", d.QuotationID, "quotation", d.ClientID); err != nil {
+		return err
+	}
+	if err := s.checkLink(tx, "revisionOfQuotationId", d.RevisionOfQuotationID, "quotation", d.ClientID); err != nil {
+		return err
+	}
+	var mismatchedLinkedDocuments int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM documents
+		WHERE (job_card_id=? OR quotation_id=? OR revision_of_quotation_id=?) AND client_id<>?`,
+		d.ID, d.ID, d.ID, d.ClientID).Scan(&mismatchedLinkedDocuments); err != nil {
+		return err
+	}
+	if mismatchedLinkedDocuments > 0 {
+		return invalid("Client cannot be changed while linked documents belong to another client",
+			map[string]string{"clientId": "Existing linked documents must remain with the same client"})
+	}
+	var mismatchedStockAllocations int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM stock_allocations WHERE invoice_id=? AND client_id<>?`,
+		d.ID, d.ClientID).Scan(&mismatchedStockAllocations); err != nil {
+		return err
+	}
+	if mismatchedStockAllocations > 0 {
+		return invalid("Invoice client cannot be changed while stock allocations are attached",
+			map[string]string{"clientId": "Stock allocations belong to the original client"})
 	}
 	d.Scope = strings.TrimSpace(in.Scope.Or(d.Scope))
 	d.WorkItems = in.WorkItems.Or(d.WorkItems)
@@ -1073,6 +1119,13 @@ func (s *Service) updateDocumentFields(tx *sql.Tx, d *domain.Doc, in DraftInput)
 	d.Terms, d.Exclusions = in.Terms.Or(d.Terms), in.Exclusions.Or(d.Exclusions)
 	d.Turnaround, d.Notes = in.Turnaround.Or(d.Turnaround), in.Notes.Or(d.Notes)
 	if in.Lines.Set {
+		var allocations int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM stock_allocations WHERE invoice_id=?`, d.ID).Scan(&allocations); err != nil {
+			return err
+		}
+		if allocations > 0 {
+			return appErr(http.StatusConflict, "STOCK_ALLOCATIONS_ATTACHED", "Invoice lines cannot be replaced while stock allocations are attached")
+		}
 		lines := in.Lines.Or(nil)
 		if err := validLines(lines); err != nil {
 			return err
@@ -1179,6 +1232,13 @@ func (s *Service) setDraftArchived(id string, archived bool) (domain.Doc, error)
 		return d, appErr(http.StatusConflict, "INVALID_STATE", "Only an unissued draft can be archived or restored")
 	}
 	if archived {
+		var allocations int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM stock_allocations WHERE invoice_id=?`, d.ID).Scan(&allocations); err != nil {
+			return d, err
+		}
+		if allocations > 0 {
+			return d, appErr(http.StatusConflict, "STOCK_ALLOCATIONS_ATTACHED", "An invoice with allocated stock cannot be archived; issue it or resolve the stock allocation first")
+		}
 		timestamp := nowISO()
 		d.ArchivedAt = &timestamp
 	} else {
@@ -1215,7 +1275,7 @@ func (s *Service) DeleteDraft(id string) (domain.Doc, error) {
 	if d.Number != nil || d.Status != "draft" {
 		return d, appErr(http.StatusConflict, "INVALID_STATE", "Only an unissued draft can be permanently deleted")
 	}
-	var references, payments int
+	var references, payments, stockAllocations int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM documents WHERE quotation_id=? OR job_card_id=? OR revision_of_quotation_id=?`,
 		id, id, id).Scan(&references); err != nil {
 		return d, err
@@ -1223,8 +1283,14 @@ func (s *Service) DeleteDraft(id string) (domain.Doc, error) {
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM payments WHERE document_id=?`, id).Scan(&payments); err != nil {
 		return d, err
 	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM stock_allocations WHERE invoice_id=?`, id).Scan(&stockAllocations); err != nil {
+		return d, err
+	}
 	if references > 0 || payments > 0 {
 		return d, appErr(http.StatusConflict, "DOCUMENT_IN_USE", "A linked document or payment prevents this draft from being deleted")
+	}
+	if stockAllocations > 0 {
+		return d, appErr(http.StatusConflict, "STOCK_ALLOCATIONS_ATTACHED", "A draft invoice with allocated stock cannot be deleted; issue it or resolve the stock allocation first")
 	}
 	if _, err := tx.Exec(`DELETE FROM documents WHERE id=?`, id); err != nil {
 		return d, err
@@ -1247,6 +1313,12 @@ func (s *Service) CreateReplacementQuotation(id string) (domain.Doc, error) {
 	}
 	if source.Type != "quotation" || source.Number == nil || source.Status != "sent" || source.ArchivedAt != nil {
 		return domain.Doc{}, appErr(http.StatusConflict, "INVALID_STATE", "Only an open, issued quotation can be replaced")
+	}
+	if err := s.checkLink(tx, "jobCardId", source.JobCardID, "jobcard", source.ClientID); err != nil {
+		return domain.Doc{}, err
+	}
+	if err := s.checkLink(tx, "quotationId", source.QuotationID, "quotation", source.ClientID); err != nil {
+		return domain.Doc{}, err
 	}
 	now := nowISO()
 	revisionOf := source.ID
@@ -1351,14 +1423,20 @@ func (s *Service) IssueDocument(id, issueDate string) (domain.Doc, error) {
 	if d.Number != nil {
 		return d, appErr(http.StatusConflict, "ALREADY_ISSUED", fmt.Sprintf("Document %s has already been issued with number %s", id, *d.Number))
 	}
+	if err := s.checkLink(tx, "jobCardId", d.JobCardID, "jobcard", d.ClientID); err != nil {
+		return d, err
+	}
+	if err := s.checkLink(tx, "quotationId", d.QuotationID, "quotation", d.ClientID); err != nil {
+		return d, err
+	}
 	var replacementSource *domain.Doc
 	if d.RevisionOfQuotationID != nil {
 		source, err := s.getDoc(tx, *d.RevisionOfQuotationID)
 		if err != nil {
 			return d, err
 		}
-		if source.Type != "quotation" || source.Number == nil || source.Status != "sent" || source.ArchivedAt != nil {
-			return d, appErr(http.StatusConflict, "INVALID_STATE", "The source quotation is no longer open; the replacement cannot be issued")
+		if source.Type != "quotation" || source.ClientID != d.ClientID || source.Number == nil || source.Status != "sent" || source.ArchivedAt != nil {
+			return d, appErr(http.StatusConflict, "INVALID_STATE", "The source quotation is no longer open or no longer belongs to the same client; the replacement cannot be issued")
 		}
 		replacementSource = &source
 	}
@@ -1509,6 +1587,15 @@ func (s *Service) SetStatus(id, status string) (domain.Doc, error) {
 		return d, invalid(fmt.Sprintf("Unsupported status transition from %s to %s", d.Status, status),
 			map[string]string{"status": "Unsupported transition"})
 	}
+	if d.Type == "invoice" && status == "cancelled" {
+		var allocations int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM stock_allocations WHERE invoice_id=?`, d.ID).Scan(&allocations); err != nil {
+			return d, err
+		}
+		if allocations > 0 {
+			return d, appErr(http.StatusConflict, "STOCK_ALLOCATIONS_ATTACHED", "An invoice with allocated stock cannot be cancelled; resolve or invoice the allocation first")
+		}
+	}
 	d.Status = status
 	d.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &d); err != nil {
@@ -1539,6 +1626,12 @@ func (s *Service) ConvertQuotation(id string) (domain.Doc, error) {
 	}
 	if q.Number == nil || q.Status == "draft" || q.Status == "declined" || q.Status == "cancelled" {
 		return q, appErr(http.StatusConflict, "INVALID_STATE", "Only an issued, open quotation can be converted")
+	}
+	if err := s.checkLink(tx, "jobCardId", q.JobCardID, "jobcard", q.ClientID); err != nil {
+		return q, err
+	}
+	if err := s.checkLink(tx, "quotationId", q.QuotationID, "quotation", q.ClientID); err != nil {
+		return q, err
 	}
 	now := nowISO()
 	qid := q.ID

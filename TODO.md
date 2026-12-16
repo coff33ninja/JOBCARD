@@ -15,7 +15,9 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Add a manual reconciliation outcome for interrupted requests after the user inspects the affected records and audit history.
 - [x] Review every MCP write tool and classify risk: reversible, sensitive, financial, externally consequential, or destructive. A regression test requires every Write-marked tool to appear in the risk register.
 - [x] Verify audit coverage and audit failure behaviour for both HTTP API and MCP writes, including resource-ID redaction, panic recording, duplicate-check exclusion, and non-blocking audit-storage failure.
-- [ ] Verify document relationship integrity: linked job cards, quotations, invoices, clients, revisions, and stock allocations must not cross-link incorrectly.
+- [x] Enforce same-client and type-safe links between job cards, quotations and invoices; prevent client changes that would break inbound/outbound links; revalidate before issue, conversion and replacement.
+- [x] Protect stock-linked invoices from losing their allocation charges: block line replacement, client reassignment, archiving, deletion and cancellation while stock allocations remain attached.
+- [ ] Complete a legacy-data relationship scan and add database-level constraints or repair guidance for any existing invalid links/orphaned stock allocations.
 - [ ] Review SQLite constraints, transaction boundaries, concurrent writes, and crash consistency.
 - [ ] Test a complete backup and restore, including SQLite WAL state, attachments/exports, configuration, and interrupted backup scenarios.
 - [ ] Add an automated backup/retention strategy with integrity verification and clear restore instructions.
