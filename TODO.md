@@ -56,8 +56,8 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 ## Stage 4: Engineering and production reliability
 
 - [x] Introduce an ordered, versioned SQLite migration ledger and transactional baseline migration. Tests cover idempotence, ledger validation, rollback on migration-record failure, and preservation/upgrading of selected legacy document/client columns; older approval-table migration tests remain. Evidence: docs/security/database-migrations.md. Historical-release fixture breadth and installed-app upgrade/rollback acceptance remain open in Stage 5.
-- [ ] Add integration tests against the real Go API and SQLite rather than relying only on frontend mocks.
-- [ ] Add tests for concurrent requests, duplicate submissions, interrupted writes, and idempotency where appropriate.
+- [x] Add representative integration tests against the real Go HTTP API and SQLite, including client archive/restore and duplicate detection, document archive/revision/replacement lifecycle, invoice issue/payment/overpayment/cancellation, stock intake/allocation, approvals, follow-up, service selection, security and audit middleware. The invoice payment API test was added in this project slice; broader business acceptance remains in Stage 2.
+- [ ] Add tests for concurrent requests, duplicate submissions, interrupted writes, and idempotency where appropriate. Existing coverage includes cross-process concurrent invoice numbering, atomic concurrent approval claiming, failure-injection rollback tests, and SQLite process-termination recovery; duplicate-submission/idempotency policy remains to be defined and tested.
 - [ ] Improve structured logging and diagnostics while ensuring logs never expose client PII, payment details, or secrets.
 - [ ] Review error handling so internal details are retained only in safe developer diagnostics and never leaked to clients.
 - [ ] Review dependency health, update policy, build reproducibility, and software supply-chain risks.

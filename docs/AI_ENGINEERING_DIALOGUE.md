@@ -1838,3 +1838,10 @@ Interactive browser acceptance was not performed in this slice. The available re
 - This engineering dialogue (appended)
 
 No live database, client data, or external action was used. No commit or push has been performed for this slice yet.
+
+
+# CHATGPT TODO RECONCILIATION - REAL API INTEGRATION COVERAGE - 2026-12-16
+
+The Stage 4 item for representative integration tests against the real Go HTTP API and SQLite is now marked complete. The existing API suite covers client archive/restore and duplicate detection, document archive/revision/replacement lifecycle, invoice payment lifecycle, stock intake/allocation, approvals, follow-up, service selection, security and audit middleware. The new invoice payment integration test strengthens the financial workflow with persisted partial/final payments, overpayment non-mutation and paid-invoice cancellation refusal.
+
+The separate concurrency/idempotency item remains open. Existing evidence covers cross-process invoice numbering, atomic concurrent approval claiming, failure-injection rollback and SQLite process-termination recovery. Duplicate-submission/idempotency semantics still need an explicit product/API policy and dedicated tests.
