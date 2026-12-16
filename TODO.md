@@ -8,7 +8,8 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 
 - [x] Stop MCP write audit entries from persisting raw tool arguments or raw error messages.
 - [x] Add regression tests proving client contact details, addresses, notes, and validation payloads are not written to MCP audit details.
-- [ ] Replace caller-controlled confirm=true with a trustworthy approval boundary for high-impact MCP actions. Approval must be tied to the exact action and target, not a free-form boolean supplied by the model.
+- [ ] Implement a trustworthy app-mediated approval boundary for high-impact MCP actions. Approval must be tied to the exact action, target and consequential values, not a free-form boolean supplied by the model.
+- [x] Contain the unsafe MCP confirmation gap: approval-gated MCP operations now fail closed with HUMAN_APPROVAL_REQUIRED, and regression tests verify confirm=true cannot issue, delete, allocate stock or record payments. This is a temporary safety control, not the final approval workflow.
 - [ ] Review every MCP write tool and classify risk: reversible, sensitive, financial, externally consequential, or destructive.
 - [ ] Verify audit coverage and audit failure behaviour for both HTTP API and MCP writes.
 - [ ] Verify document relationship integrity: linked job cards, quotations, invoices, clients, revisions, and stock allocations must not cross-link incorrectly.
@@ -73,5 +74,5 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 
 - Branch: go-backend
 - Last published baseline: 5025a2f
-- Current focus: Stage 1, MCP audit privacy regression fix.
+- Current focus: Stage 1, design and implement the real app-mediated MCP approval workflow. The MCP safety block is temporary and must remain until that workflow is tested.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.

@@ -44,7 +44,7 @@ func obj(props map[string]any, required ...string) map[string]any {
 	return m
 }
 
-var confirmProp = boolean("Must be true. Only set it after the user explicitly approved this exact action.")
+var confirmProp = boolean("Legacy compatibility field only. This value is not human approval and cannot authorize the operation.")
 
 var draftProps = func() map[string]any {
 	return map[string]any{
@@ -121,12 +121,9 @@ func decode(args json.RawMessage, v any) error {
 	return nil
 }
 
-func needConfirm(c bool, what string) error {
-	if !c {
-		return &core.AppError{Status: 400, Code: "CONFIRMATION_REQUIRED",
-			Message: what + " is permanent. Ask the user to approve this exact action, then call again with confirm=true."}
-	}
-	return nil
+func needConfirm(_ bool, what string) error {
+	return &core.AppError{Status: 403, Code: "HUMAN_APPROVAL_REQUIRED",
+		Message: what + " cannot be performed through MCP. The confirm flag is not human approval. Complete this action directly in the JobCard app after reviewing the exact details."}
 }
 
 type idArgs struct {
@@ -160,7 +157,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.CreateStockIntake(in)
 			}},
-		{Name: "allocate_stock", Description: "Assign available stock to a client. This reduces inventory and adds the all-in stock price to that client's draft invoice; it does not issue the invoice. Confirm the exact client, item, and quantity with the user first.", Write: true,
+		{Name: "allocate_stock", Description: "Assign available stock to a client. This reduces inventory and adds the all-in stock price to that client's draft invoice; it does not issue the invoice. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{
 				"itemId":   str("Stock item ID from list_stock_items"),
 				"clientId": str("Existing client ID"),
@@ -314,7 +311,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.UpdateDraft(id.ID, in)
 			}},
-		{Name: "archive_draft", Description: "Archive an unissued draft so it is preserved for reference but removed from the active register. Requires explicit approval and confirm=true.", Write: true,
+		{Name: "archive_draft", Description: "Archive an unissued draft so it is preserved for reference but removed from the active register. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{"id": str("Draft ID"), "confirm": confirmProp}, "id", "confirm"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
@@ -329,7 +326,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.ArchiveDraft(in.ID)
 			}},
-		{Name: "restore_draft", Description: "Restore an archived draft to the active register. Requires explicit approval and confirm=true.", Write: true,
+		{Name: "restore_draft", Description: "Restore an archived draft to the active register. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{"id": str("Draft ID"), "confirm": confirmProp}, "id", "confirm"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
@@ -344,7 +341,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.RestoreDraft(in.ID)
 			}},
-		{Name: "delete_draft", Description: "PERMANENT. Delete an unissued draft. Issued documents cannot be deleted, and linked drafts cannot be removed. Requires explicit approval and confirm=true.", Write: true,
+		{Name: "delete_draft", Description: "PERMANENT. Delete an unissued draft. Issued documents cannot be deleted, and linked drafts cannot be removed. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{"id": str("Draft ID"), "confirm": confirmProp}, "id", "confirm"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
@@ -368,7 +365,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.CreateReplacementQuotation(id.ID)
 			}},
-		{Name: "update_quotation_revision", Description: "PERMANENT. Revise fields in an open issued quotation in place. Its number and status stay unchanged; the previous version is saved in revision history. Requires explicit approval and confirm=true.", Write: true,
+		{Name: "update_quotation_revision", Description: "PERMANENT. Revise fields in an open issued quotation in place. Its number and status stay unchanged; the previous version is saved in revision history. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(withProps(draftProps(), map[string]any{
 				"id": str("Issued quotation ID"), "clientId": str("Client ID"), "confirm": confirmProp,
 			}), "id", "confirm"),
@@ -394,7 +391,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.ListQuotationRevisions(id.ID)
 			}},
-		{Name: "issue_document", Description: "PERMANENT. Issue a draft: assigns its permanent number (JC-/QUO-/INV-), sets dates, locks it. Requires user approval and confirm=true.", Write: true,
+		{Name: "issue_document", Description: "PERMANENT. Issue a draft: assigns its permanent number (JC-/QUO-/INV-), sets dates, locks it. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{"id": str("Document ID"), "issueDate": str("YYYY-MM-DD, defaults to today"), "confirm": confirmProp}, "id", "confirm"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
@@ -429,7 +426,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.SetFollowUpDate(in.ID, in.FollowUpDate)
 			}},
-		{Name: "add_payment", Description: "PERMANENT. Record a payment against an issued invoice. Payments cannot be deleted. Requires user approval and confirm=true.", Write: true,
+		{Name: "add_payment", Description: "PERMANENT. Record a payment against an issued invoice. Payments cannot be deleted. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{
 				"id": str("Invoice ID"), "date": str("Payment date YYYY-MM-DD"), "amountCents": integer("Amount in cents, greater than 0"),
 				"method": str("e.g. EFT, cash"), "reference": str("Bank or transaction reference"), "confirm": confirmProp,
@@ -448,8 +445,8 @@ func (s *Server) tools() []tool {
 				}
 				return svc.AddPayment(in.ID, in.PaymentInput)
 			}},
-		{Name: "update_status", Description: "Change a document's status (quotation: accepted/declined/cancelled; invoice: cancelled; job card: open, in_progress, completed, invoiced, closed). Cancelling is permanent and needs confirm=true.", Write: true,
-			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status"), "confirm": boolean("Required (true) when cancelling, after user approval")}, "id", "status"),
+		{Name: "update_status", Description: "Change a document's status (quotation: accepted/declined/cancelled; invoice: cancelled; job card: open, in_progress, completed, invoiced, closed). Cancellation is blocked through MCP until app-mediated human approval is implemented.", Write: true,
+			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status"), "confirm": boolean("Legacy compatibility field only. This value is not human approval and cannot authorize cancellation.")}, "id", "status"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID      string `json:"id"`
@@ -466,7 +463,7 @@ func (s *Server) tools() []tool {
 				}
 				return svc.SetStatus(in.ID, in.Status)
 			}},
-		{Name: "convert_quotation", Description: "PERMANENT. Create a draft invoice from an issued quotation and mark the quotation converted. Requires user approval and confirm=true.", Write: true,
+		{Name: "convert_quotation", Description: "PERMANENT. Create a draft invoice from an issued quotation and mark the quotation converted. Currently blocked through MCP until app-mediated human approval is implemented.", Write: true,
 			Schema: obj(map[string]any{"id": str("Quotation ID"), "confirm": confirmProp}, "id", "confirm"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {

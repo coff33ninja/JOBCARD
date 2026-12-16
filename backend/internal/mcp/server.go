@@ -24,8 +24,9 @@ Rules:
 - All money is in integer cents (R1,000.00 = 100000). Never send totals: the server computes them.
 - Work in drafts first: create_client (if needed), create_draft, update_draft. Show the user a short summary
   (client, reference, lines, total) before any permanent step.
-- Permanent steps need the user's explicit approval for that exact document, then confirm=true:
-  issue_document (assigns the permanent number), add_payment, convert_quotation, update_status to cancelled.
+- MCP cannot perform approval-gated actions. The confirm flag is not human approval and must never be treated as authorization.
+  issue_document, add_payment, convert_quotation, update_status to cancelled, allocate_stock, archive_draft,
+  restore_draft, delete_draft and update_quotation_revision must be completed directly in the JobCard app by the user.
 - Never invent client details, amounts, dates or payment references. Ask the user.
 - Numbers (JC-, QUO-, INV-) are assigned by the system; do not make them up.
 - Business and bank details are changed by the user in the app, not through this server.

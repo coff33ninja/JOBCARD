@@ -158,21 +158,14 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	text, isErr = call(t, s, 3, "allocate_stock", map[string]any{
 		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1,
 	})
-	if !isErr || !strings.Contains(text, "confirm=true") {
-		t.Fatalf("allocate_stock must require confirmation: %s", text)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("allocate_stock must require app-mediated approval: %s", text)
 	}
 	text, isErr = call(t, s, 4, "allocate_stock", map[string]any{
 		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1, "confirm": true,
 	})
-	if isErr {
-		t.Fatalf("allocate_stock returned an error: %s", text)
-	}
-	var allocation core.StockAllocationResult
-	if err := json.Unmarshal([]byte(text), &allocation); err != nil {
-		t.Fatalf("decode stock allocation: %v; text: %s", err, text)
-	}
-	if allocation.Document.ClientID != client.ID || allocation.Item.QuantityAvailable != 1 {
-		t.Fatalf("unexpected stock allocation: %+v", allocation)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("confirm=true must not authorize stock allocation: %s", text)
 	}
 
 	text, isErr = call(t, s, 5, "list_stock_items", map[string]any{})
@@ -182,12 +175,12 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &items); err != nil {
 		t.Fatalf("decode stock list: %v; text: %s", err, text)
 	}
-	if len(items) != 1 || items[0].QuantityAvailable != 1 {
-		t.Fatalf("stock list did not reflect assignment: %+v", items)
+	if len(items) != 1 || items[0].QuantityAvailable != 2 {
+		t.Fatalf("stock quantity changed despite rejected MCP allocation: %+v", items)
 	}
 }
 
-func TestLifecycleToolsAreRegisteredAndRequireConfirmation(t *testing.T) {
+func TestLifecycleToolsAreRegisteredAndRequireAppApproval(t *testing.T) {
 	s := newServer(t)
 	stringPtr := func(value string) *string { return &value }
 	response := rpc(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
@@ -220,8 +213,11 @@ func TestLifecycleToolsAreRegisteredAndRequireConfirmation(t *testing.T) {
 	if _, isErr := call(t, s, 2, "delete_draft", map[string]any{"id": doc.ID, "confirm": false}); !isErr {
 		t.Fatal("delete_draft must reject calls without explicit confirmation")
 	}
-	if _, isErr := call(t, s, 3, "delete_draft", map[string]any{"id": doc.ID, "confirm": true}); isErr {
-		t.Fatal("confirmed delete_draft should succeed")
+	if text, isErr := call(t, s, 3, "delete_draft", map[string]any{"id": doc.ID, "confirm": true}); !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("confirm=true must not authorize delete_draft: %s", text)
+	}
+	if _, err := s.Svc.GetDocument(doc.ID); err != nil {
+		t.Fatalf("draft must remain after rejected MCP deletion: %v", err)
 	}
 }
 
@@ -400,32 +396,30 @@ func TestDraftThenConfirmedIssueAndPayment(t *testing.T) {
 
 	// issuing without approval is refused and changes nothing
 	text, isErr = call(t, s, 3, "issue_document", map[string]any{"id": d.ID})
-	if !isErr || !strings.Contains(text, "CONFIRMATION_REQUIRED") {
-		t.Fatalf("issue without confirm: %v %s", isErr, text)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("issue without app approval: %v %s", isErr, text)
 	}
 	if got, _ := s.Svc.GetDocument(d.ID); got.Number != nil {
 		t.Fatal("document was issued without confirmation")
 	}
 	text, isErr = call(t, s, 4, "issue_document", map[string]any{"id": d.ID, "confirm": true})
-	if isErr || !strings.Contains(text, "INV-2026-001") {
-		t.Fatalf("issue: %v %s", isErr, text)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("confirm=true must not authorize issuing: %v %s", isErr, text)
+	}
+	if got, _ := s.Svc.GetDocument(d.ID); got.Number != nil {
+		t.Fatal("document was issued despite missing app-mediated approval")
 	}
 	text, isErr = call(t, s, 5, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000})
-	if !isErr || !strings.Contains(text, "CONFIRMATION_REQUIRED") {
-		t.Fatalf("payment without confirm: %s", text)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("payment without app approval: %s", text)
 	}
 	text, isErr = call(t, s, 6, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000, "confirm": true, "reference": "EFT 1"})
-	if isErr || !strings.Contains(text, "partially_paid") {
-		t.Fatalf("payment: %v %s", isErr, text)
-	}
-	// app errors reach the model with their code and message so it can correct itself
-	text, isErr = call(t, s, 7, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 99999999, "confirm": true})
-	if !isErr || !strings.Contains(text, "OVERPAYMENT_REJECTED") {
-		t.Fatalf("overpayment: %s", text)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("confirm=true must not authorize payment recording: %s", text)
 	}
 	text, isErr = call(t, s, 8, "update_status", map[string]any{"id": d.ID, "status": "cancelled"})
-	if !isErr || !strings.Contains(text, "CONFIRMATION_REQUIRED") {
-		t.Fatalf("cancel without confirm: %s", text)
+	if !isErr || !strings.Contains(text, "HUMAN_APPROVAL_REQUIRED") {
+		t.Fatalf("cancellation without app approval: %s", text)
 	}
 
 	// everything written through MCP is in the audit log
