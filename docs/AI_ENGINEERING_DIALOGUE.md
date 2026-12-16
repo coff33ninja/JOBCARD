@@ -1955,7 +1955,7 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - Full `go test -count=1 ./...`: PASS across cmd/jobcard, api, backup, core, domain, export and mcp packages.
 - `go vet ./...`: PASS.
 - Windows executable build: PASS. SHA-256 `DD5406F27A76034DE7BC603DC1B752F884ED9BCDB1F787E0EB98506C5D5179F9`.
-- The new code and docs are not yet committed or pushed. Existing untracked `backend/internal/core/sqlite_full_test.go` was preserved and not staged.
+- Committed and pushed as `c402c8fef3a564e27ff41c5f8069de4256c49a2f` (`fix: report backup status persistence failures`). The branch and `origin/go-backend` were verified aligned after push.
 
 ### SQLite disk-full rollback evidence
 
@@ -1963,3 +1963,12 @@ Focused test: `go test -count=1 ./internal/core -run TestNewServiceUpgradesIniti
 - It verifies payment and trigger audit writes are both rolled back, invoice status/total remain unchanged, and a subsequent payment succeeds after the synthetic page limit and trigger are removed.
 - Focused stability repetition: `go test -count=10 ./internal/core -run '^TestSQLiteFullRollsBackPaymentAndInvoiceUpdateAndRecovers$'` - PASS (10 runs).
 - The test uses a synthetic temporary database and does not simulate actual filesystem exhaustion or hardware failure. Limits are recorded in `docs/security/sqlite-crash-recovery.md`.
+### Migration ledger integrity checkpoint
+
+- `migrateDatabase` now reads both the recorded version and migration name. Every applied row must be contiguous, supported by this binary, and match the registered immutable migration name for that version.
+- A tampered version/name pair is rejected before application schema creation, rather than being mistaken for a migration already applied.
+- Added a regression case for version-name mismatch and adjusted the future-version fixture to use the correct baseline name before testing unsupported version rejection.
+- Focused migration and historical initial-release upgrade tests: PASS.
+- Full `go test -count=1 ./...`: PASS.
+- `go vet ./...`: PASS.
+- No live database was opened or modified. This remains synthetic migration-ledger validation.

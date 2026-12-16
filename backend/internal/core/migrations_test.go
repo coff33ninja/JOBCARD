@@ -89,7 +89,8 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline','2026-12-16T00:00:00Z'),(2,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

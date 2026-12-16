@@ -6,7 +6,7 @@ JobCard now records ordered schema versions in the SQLite schema_migrations tabl
 
 The first migration is a baseline migration. It creates the current base schema and runs the existing idempotent legacy-upgrade steps for document report/lifecycle fields, client archive fields, stock tables, service catalogue tables, approval snapshot fields, and approval reconciliation storage. The schema DDL, legacy ALTER TABLE statements, and migration-ledger insert are committed together. If any step or the ledger write fails, the transaction is rolled back.
 
-The migration registry is append-only. Future schema changes must add a new, higher version with a new migration function. Do not edit or renumber a migration after it has shipped. The application rejects a non-contiguous ledger and refuses to open a database whose recorded version is newer than the application supports.
+The migration registry is append-only. Future schema changes must add a new, higher version with a new migration function. Do not edit or renumber a migration after it has shipped. The application rejects a non-contiguous ledger, verifies each recorded migration name against the registered name for that version, and refuses to open a database whose recorded version is newer than the application supports.
 
 ## Verification
 
@@ -16,6 +16,7 @@ Synthetic tests cover:
 - Re-running the migration without duplicating ledger rows or changing existing client data.
 - Rolling back created application tables when the migration-ledger insert is forced to fail.
 - Rejecting a non-contiguous version ledger before creating application tables.
+- Rejecting a ledger whose recorded migration name does not match the registered name for that version, before creating application tables.
 - Reopening unversioned legacy databases with selected older document/client columns removed, preserving existing records while restoring the required columns.
 - A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly version 1, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
 - Existing approval migration tests continue to cover older approval-table layouts.

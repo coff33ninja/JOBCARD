@@ -36,20 +36,29 @@ func migrateDatabase(db *sql.DB) error {
 		return fmt.Errorf("create schema migration ledger: %w", err)
 	}
 
-	rows, err := tx.Query("SELECT version FROM schema_migrations ORDER BY version")
+	rows, err := tx.Query("SELECT version,name FROM schema_migrations ORDER BY version")
 	if err != nil {
 		return fmt.Errorf("read schema migration ledger: %w", err)
 	}
 	currentVersion := 0
 	for rows.Next() {
 		var version int
-		if err := rows.Scan(&version); err != nil {
+		var name string
+		if err := rows.Scan(&version, &name); err != nil {
 			rows.Close()
 			return fmt.Errorf("read schema migration version: %w", err)
 		}
 		if version != currentVersion+1 {
 			rows.Close()
 			return fmt.Errorf("schema migration ledger is not contiguous: expected version %d, found %d", currentVersion+1, version)
+		}
+		if version > len(schemaMigrations) {
+			rows.Close()
+			return fmt.Errorf("database schema version %d is newer than this application supports (latest %d)", version, len(schemaMigrations))
+		}
+		if name != schemaMigrations[version-1].Name {
+			rows.Close()
+			return fmt.Errorf("schema migration ledger name mismatch for version %d: expected %q, found %q", version, schemaMigrations[version-1].Name, name)
 		}
 		currentVersion = version
 	}
