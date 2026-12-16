@@ -112,7 +112,7 @@ func loadAppConfig(path string, defaults appConfig) (appConfig, error) {
 
 func saveAppConfig(path string, config appConfig) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := ensurePrivateDirectory(dir); err != nil {
 		return fmt.Errorf("create app config directory: %w", err)
 	}
 	data, err := json.MarshalIndent(config, "", "  ")
@@ -194,7 +194,7 @@ func moveDataDirectory(source, destination string) error {
 	}
 	sourceInfo, err := os.Stat(source)
 	if errors.Is(err, fs.ErrNotExist) {
-		return os.MkdirAll(destination, 0o755)
+		return ensurePrivateDirectory(destination)
 	}
 	if err != nil {
 		return fmt.Errorf("inspect current data directory: %w", err)
@@ -206,7 +206,7 @@ func moveDataDirectory(source, destination string) error {
 		return fmt.Errorf("create selected data directory parent: %w", err)
 	}
 	if err := os.Rename(source, destination); err == nil {
-		return nil
+		return ensurePrivateDirectory(destination)
 	}
 
 	if err := copyDataTree(source, destination); err != nil {
@@ -217,7 +217,7 @@ func moveDataDirectory(source, destination string) error {
 		_ = os.RemoveAll(destination)
 		return fmt.Errorf("remove old data directory after copy: %w", err)
 	}
-	return nil
+	return ensurePrivateDirectory(destination)
 }
 
 func copyDataTree(source, destination string) error {
@@ -277,4 +277,14 @@ func samePath(a, b string) bool {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
+}
+
+func ensurePrivateDirectory(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		return os.Chmod(path, 0o700)
+	}
+	return nil
 }

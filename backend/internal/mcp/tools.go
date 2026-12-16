@@ -539,11 +539,14 @@ func (s *Server) tools() []tool {
 					return nil, err
 				}
 				dir := filepath.Join(svc.DataDir, "Exports")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
+				if err := core.EnsurePrivateDir(dir); err != nil {
 					return nil, err
 				}
 				p := filepath.Join(dir, name)
-				if err := os.WriteFile(p, data, 0o644); err != nil {
+				if err := os.WriteFile(p, data, 0o600); err != nil {
+					return nil, err
+				}
+				if err := core.RestrictFilePermissions(p); err != nil {
 					return nil, err
 				}
 				return map[string]any{"savedPath": p, "bytes": len(data)}, nil

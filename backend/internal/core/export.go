@@ -102,9 +102,13 @@ func (s *Service) ExportDocument(id, format string, tpls export.Templates) (*Exp
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not create the client folder")
 	}
 	saved := filepath.Join(folder, fmt.Sprintf("%s_%s_%s.%s", filePrefix[d.Type], *d.Number, strings.ReplaceAll(SafeName(ctx.Client.Name), " ", "_"), format))
-	if err := os.WriteFile(saved, data, 0o644); err != nil {
+	if err := os.WriteFile(saved, data, 0o600); err != nil {
 		log.Printf("save copy: %v", err)
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not save a copy to the client folder")
+	}
+	if err := RestrictFilePermissions(saved); err != nil {
+		log.Printf("restrict export permissions: %v", err)
+		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not secure the saved client document")
 	}
 	return &ExportResult{Data: data, Mime: mime, Filename: *d.Number + "." + format, SavedPath: saved}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"jobcard/internal/core"
@@ -224,5 +225,25 @@ func TestPathIsWithinAllowsDifferentVolumes(t *testing.T) {
 	}
 	if within {
 		t.Fatal("a path on another drive cannot be inside the source directory")
+	}
+}
+
+func TestEnsurePrivateDirectoryPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses inherited NTFS ACLs")
+	}
+	dir := filepath.Join(t.TempDir(), "private-config")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("config directory permissions = %o, want 700", got)
 	}
 }

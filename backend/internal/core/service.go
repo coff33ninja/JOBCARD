@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -132,8 +131,13 @@ CREATE INDEX IF NOT EXISTS idx_action_approvals_status ON action_approvals(statu
 `
 
 func NewService(dataDir, clientsDir string, today func() string) (*Service, error) {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := EnsurePrivateDir(dataDir); err != nil {
 		return nil, err
+	}
+	if clientsDir != "" {
+		if err := EnsurePrivateDir(clientsDir); err != nil {
+			return nil, fmt.Errorf("prepare client files directory: %w", err)
+		}
 	}
 	dbPath := filepath.Join(dataDir, "jobcard.sqlite")
 	dsn := "file:" + filepath.ToSlash(dbPath) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
@@ -144,6 +148,10 @@ func NewService(dataDir, clientsDir string, today func() string) (*Service, erro
 	db.SetMaxOpenConns(1) // one writer; transactions serialise numbering
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
+	}
+	if err := RestrictFilePermissions(dbPath); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("restrict database file permissions: %w", err)
 	}
 	if err := ensureFollowUpDateColumn(db); err != nil {
 		db.Close()
@@ -632,7 +640,7 @@ func (s *Service) EnsureClientFolder(clientID string) (string, error) {
 		return "", err
 	}
 	p := s.ClientFolder(c.Name)
-	return p, os.MkdirAll(p, 0o755)
+	return p, EnsurePrivateDir(p)
 }
 
 // ---------- documents ----------

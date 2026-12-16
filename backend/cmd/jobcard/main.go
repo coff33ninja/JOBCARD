@@ -55,7 +55,7 @@ func main() {
 		fatalStartup(fmt.Sprintf("Cannot find the user config directory: %v", err))
 	}
 	configPath := appConfigFile(configRoot)
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+	if err := ensurePrivateDirectory(filepath.Dir(configPath)); err != nil {
 		fatalStartup(fmt.Sprintf("Cannot create the application settings directory: %v", err))
 	}
 	logFile, err := os.OpenFile(filepath.Join(filepath.Dir(configPath), "jobcard.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -81,7 +81,7 @@ func main() {
 		today = func() string { return fixed }
 	}
 
-	if err := os.MkdirAll(*clientsDir, 0o755); err != nil {
+	if err := core.EnsurePrivateDir(*clientsDir); err != nil {
 		fatalStartup(fmt.Sprintf("Cannot create the client files folder: %v", err))
 	}
 	svc, err := core.NewService(*dataDir, *clientsDir, today)
@@ -386,7 +386,7 @@ func chooseTrayFolder(kind, current, description string) trayAction {
 }
 
 func openTrayFolder(path string) {
-	if err := os.MkdirAll(path, 0o755); err != nil {
+	if err := ensurePrivateDirectory(path); err != nil {
 		log.Printf("create folder %s: %v", path, err)
 		showTrayError("JobCard", err.Error())
 		return
@@ -418,12 +418,12 @@ func applyTrayAction(action trayAction, config appConfig, configPath string, srv
 		next.ClientsDir = rebaseConfiguredPath(config.ClientsDir, config.DataDir, action.path)
 		next.TemplatesDir = rebaseConfiguredPath(config.TemplatesDir, config.DataDir, action.path)
 	case "clients":
-		if err := os.MkdirAll(action.path, 0o755); err != nil {
+		if err := core.EnsurePrivateDir(action.path); err != nil {
 			return config, fmt.Errorf("create client files folder: %w", err)
 		}
 		next.ClientsDir = action.path
 	case "templates":
-		if err := os.MkdirAll(action.path, 0o755); err != nil {
+		if err := ensurePrivateDirectory(action.path); err != nil {
 			return config, fmt.Errorf("create templates folder: %w", err)
 		}
 		next.TemplatesDir = action.path
