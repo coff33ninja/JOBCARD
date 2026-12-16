@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,24 +139,43 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	text, isErr := call(t, s, 2, "create_stock_intake", map[string]any{
+	if text, isErr := call(t, s, 2, "create_stock_intake", map[string]any{}); !isErr {
+		t.Fatalf("invalid stock intake must not create an approval request: %s", text)
+	}
+	text, isErr := call(t, s, 3, "create_stock_intake", map[string]any{
 		"source": "purchase", "supplier": "Parts Shop", "couriered": true, "courierCostCents": 500,
 		"items": []any{map[string]any{
 			"description": "SSD", "quantity": 2, "unitCostCents": 10000, "markupPercent": 9,
 		}},
 	})
 	if isErr {
-		t.Fatalf("create_stock_intake returned an error: %s", text)
+		t.Fatalf("stock intake approval request: %s", text)
+	}
+	var intakeApproval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &intakeApproval); err != nil || intakeApproval.ApprovalID == "" || intakeApproval.Status != "pending" {
+		t.Fatalf("stock intake approval: %s (%v)", text, err)
+	}
+	if _, err := s.Svc.DecideActionApproval(intakeApproval.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = call(t, s, 4, "execute_approved_action", map[string]any{"approvalId": intakeApproval.ApprovalID})
+	if isErr {
+		t.Fatalf("approved stock intake failed: %s", text)
+	}
+
+	text, isErr = call(t, s, 5, "list_stock_items", map[string]any{})
+	if isErr {
+		t.Fatalf("list stock items: %s", text)
 	}
 	var items []core.StockItem
 	if err := json.Unmarshal([]byte(text), &items); err != nil {
-		t.Fatalf("decode stock intake: %v; text: %s", err, text)
+		t.Fatalf("decode stock items: %v; text: %s", err, text)
 	}
 	if len(items) != 1 {
 		t.Fatalf("stock items = %+v", items)
 	}
 
-	text, isErr = call(t, s, 3, "allocate_stock", map[string]any{
+	text, isErr = call(t, s, 6, "allocate_stock", map[string]any{
 		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1, "confirm": true,
 	})
 	if isErr {
@@ -171,12 +191,12 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	if _, err := s.Svc.DecideActionApproval(approval.ApprovalID, true); err != nil {
 		t.Fatal(err)
 	}
-	text, isErr = call(t, s, 4, "execute_approved_action", map[string]any{"approvalId": approval.ApprovalID})
+	text, isErr = call(t, s, 7, "execute_approved_action", map[string]any{"approvalId": approval.ApprovalID})
 	if isErr {
 		t.Fatalf("approved allocation failed: %s", text)
 	}
 
-	text, isErr = call(t, s, 5, "list_stock_items", map[string]any{})
+	text, isErr = call(t, s, 8, "list_stock_items", map[string]any{})
 	if isErr {
 		t.Fatalf("list_stock_items returned an error: %s", text)
 	}
@@ -486,5 +506,34 @@ func TestReadToolsAndValidation(t *testing.T) {
 	}
 	if text, isErr := call(t, s, 22, "get_document", map[string]any{"id": "missing"}); !isErr || !strings.Contains(text, "NOT_FOUND") {
 		t.Errorf("missing doc: %s", text)
+	}
+}
+
+func TestEveryMCPWriteToolIsAuditedAndRiskDocumented(t *testing.T) {
+	s := newServer(t)
+	doc, err := os.ReadFile("../../../docs/security/mcp-write-risk.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalGated := map[string]bool{
+		"create_stock_intake": true, "allocate_stock": true, "archive_draft": true,
+		"restore_draft": true, "delete_draft": true, "update_quotation_revision": true,
+		"issue_document": true, "add_payment": true, "convert_quotation": true,
+		"update_status": true, "execute_approved_action": true,
+	}
+	for _, tool := range s.tools() {
+		if !tool.Write {
+			continue
+		}
+		if !strings.Contains(string(doc), "`"+tool.Name+"`") {
+			t.Errorf("write tool %q is missing from the risk register", tool.Name)
+		}
+		if approvalGated[tool.Name] && !strings.Contains(strings.ToLower(tool.Description), "approval") && tool.Name != "execute_approved_action" {
+			t.Errorf("approval-gated tool %q does not explain its approval boundary", tool.Name)
+		}
+		delete(approvalGated, tool.Name)
+	}
+	for name := range approvalGated {
+		t.Errorf("approval-gated tool %q is not registered", name)
 	}
 }

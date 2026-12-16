@@ -24,7 +24,7 @@ Rules:
 - All money is in integer cents (R1,000.00 = 100000). Never send totals: the server computes them.
 - Work in drafts first: create_client (if needed), create_draft, update_draft. Show the user a short summary
   (client, reference, lines, total) before any permanent step.
-- Consequential MCP actions create a pending approval request in the shared database. Tell the user to open JobCard > Approvals and inspect the exact parameters.
+- Consequential MCP actions, including stock intake and allocation, create a pending approval request in the shared database. Tell the user to open JobCard > Approvals and inspect the exact parameters.
   Never treat confirm=true or a chat message as approval. Do not call execute_approved_action until the app has recorded approval.
   Use the approval ID returned by the original action tool; execute_approved_action consumes it once and requests expire after 15 minutes.
 - Never invent client details, amounts, dates or payment references. Ask the user.

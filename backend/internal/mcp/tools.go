@@ -131,7 +131,7 @@ func (s *Server) tools() []tool {
 			Run: func(_ json.RawMessage) (any, error) { return svc.ListClients() }},
 		{Name: "list_stock_items", Description: "List stock intake entries, available quantities, supplier and courier details, and stored markup. Check before assigning stock.", Schema: obj(map[string]any{}),
 			Run: func(_ json.RawMessage) (any, error) { return svc.ListStockItems() }},
-		{Name: "create_stock_intake", Description: "Record purchased stock or stock already on hand. Purchased stock requires its supplier; courier charges are split across items by purchase cost. Each item must have an 8–10% markup.", Write: true,
+		{Name: "create_stock_intake", Description: "Request app approval to record purchased stock or stock already on hand. Purchased stock requires its supplier; courier charges are split across items by purchase cost. Each item must have an 8–10% markup. After approval, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
 				"source":           enum("purchase or stock already on hand", "purchase", "on_hand"),
 				"supplier":         str("Supplier or shop; required for purchases"),
@@ -149,7 +149,11 @@ func (s *Server) tools() []tool {
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				return svc.CreateStockIntake(in)
+				if err := svc.ValidateStockIntake(in); err != nil {
+					return nil, err
+				}
+				return requestActionApproval(svc, "create_stock_intake", "inventory",
+					fmt.Sprintf("Record %d stock intake item(s) from %s", len(in.Items), in.Supplier), a)
 			}},
 		{Name: "allocate_stock", Description: "Request approval to assign available stock to a client. The app shows the item, client and quantity. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
@@ -447,7 +451,7 @@ func (s *Server) tools() []tool {
 				}
 				return map[string]any{"savedPath": res.SavedPath, "filename": res.Filename, "bytes": len(res.Data)}, nil
 			}},
-		{Name: "reveal_folder", Description: "Open the document's client folder in Windows Explorer on the user's machine.",
+		{Name: "reveal_folder", Description: "Open the document's client folder in Windows Explorer on the user's machine.", Write: true,
 			Schema: obj(map[string]any{"id": str("Document ID")}, "id"),
 			Run: func(a json.RawMessage) (any, error) {
 				var id idArgs
@@ -622,6 +626,12 @@ func (s *Server) executeApprovedAction(id string) (any, error) {
 	}
 	var result any
 	switch a.Action {
+	case "create_stock_intake":
+		var in core.StockIntakeInput
+		err = decode(a.Payload, &in)
+		if err == nil {
+			result, err = s.Svc.CreateStockIntake(in)
+		}
 	case "allocate_stock":
 		var in struct {
 			ItemID   string `json:"itemId"`

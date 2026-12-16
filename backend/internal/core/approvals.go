@@ -30,7 +30,7 @@ type ActionApproval struct {
 }
 
 var approvalActions = map[string]bool{
-	"allocate_stock": true, "archive_draft": true, "restore_draft": true,
+	"allocate_stock": true, "create_stock_intake": true, "archive_draft": true, "restore_draft": true,
 	"delete_draft": true, "update_quotation_revision": true, "issue_document": true,
 	"add_payment": true, "cancel_document": true, "convert_quotation": true,
 }
@@ -39,7 +39,15 @@ var approvalActions = map[string]bool{
 // It is recomputed inside the claim transaction to prevent approving one version and executing another.
 func (s *Service) approvalFingerprint(q queryer, action, targetID string, payload json.RawMessage) (string, json.RawMessage, error) {
 	var snapshot any
-	if action == "allocate_stock" {
+	if action == "create_stock_intake" {
+		items, err := listStockItems(q)
+		if err != nil {
+			return "", nil, err
+		}
+		snapshot = struct {
+			Inventory []StockItem `json:"inventory"`
+		}{items}
+	} else if action == "allocate_stock" {
 		var in struct {
 			ClientID string `json:"clientId"`
 		}
@@ -161,6 +169,9 @@ func (s *Service) CreateActionApproval(action, targetID, summary string, payload
 	action, targetID, summary = strings.TrimSpace(action), strings.TrimSpace(targetID), strings.TrimSpace(summary)
 	if !approvalActions[action] || targetID == "" || summary == "" || len(summary) > 500 || len(payload) == 0 || !json.Valid(payload) {
 		return ActionApproval{}, invalid("A supported action, target, summary and valid payload are required", nil)
+	}
+	if action == "create_stock_intake" && targetID != "inventory" {
+		return ActionApproval{}, invalid("Stock intake approvals must target the inventory register", nil)
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {

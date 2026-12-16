@@ -85,34 +85,48 @@ CREATE TABLE IF NOT EXISTS stock_invoice_links(
 	return err
 }
 
-// CreateStockIntake records purchased stock or stock already on hand.
-func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
+// validateStockIntake is shared by approval requests and execution so both enforce identical rules.
+func validateStockIntake(in StockIntakeInput) (StockIntakeInput, []int64, error) {
 	in.Source = strings.TrimSpace(in.Source)
 	in.Supplier = strings.TrimSpace(in.Supplier)
 	if in.Source != "purchase" && in.Source != "on_hand" {
-		return nil, invalid("Source must be purchase or on_hand", map[string]string{"source": "Invalid source"})
+		return in, nil, invalid("Source must be purchase or on_hand", map[string]string{"source": "Invalid source"})
 	}
 	if in.Source == "purchase" && in.Supplier == "" {
-		return nil, invalid("Supplier is required for purchased stock", map[string]string{"supplier": "Supplier is required"})
+		return in, nil, invalid("Supplier is required for purchased stock", map[string]string{"supplier": "Supplier is required"})
 	}
 	if in.CourierCostCents < 0 {
-		return nil, invalid("Courier cost cannot be negative", map[string]string{"courierCostCents": "Cannot be negative"})
+		return in, nil, invalid("Courier cost cannot be negative", map[string]string{"courierCostCents": "Cannot be negative"})
 	}
 	if in.Source == "on_hand" && (in.Couriered || in.CourierCostCents != 0) {
-		return nil, invalid("Existing stock cannot include a courier charge", map[string]string{"couriered": "Not allowed for existing stock"})
+		return in, nil, invalid("Existing stock cannot include a courier charge", map[string]string{"couriered": "Not allowed for existing stock"})
 	}
 	if !in.Couriered && in.CourierCostCents != 0 {
-		return nil, invalid("Courier cost requires couriered stock", map[string]string{"courierCostCents": "Couriered must be true"})
+		return in, nil, invalid("Courier cost requires couriered stock", map[string]string{"courierCostCents": "Couriered must be true"})
 	}
 	if len(in.Items) == 0 {
-		return nil, invalid("At least one stock item is required", map[string]string{"items": "Add at least one item"})
+		return in, nil, invalid("At least one stock item is required", map[string]string{"items": "Add at least one item"})
 	}
-
 	totalCost, weights, err := validateStockLines(in.Items)
 	if err != nil {
-		return nil, err
+		return in, nil, err
 	}
-	courierShares, err := allocateCourierCost(in.CourierCostCents, totalCost, weights)
+	shares, err := allocateCourierCost(in.CourierCostCents, totalCost, weights)
+	if err != nil {
+		return in, nil, err
+	}
+	return in, shares, nil
+}
+
+// ValidateStockIntake checks an intake without changing inventory.
+func (s *Service) ValidateStockIntake(in StockIntakeInput) error {
+	_, _, err := validateStockIntake(in)
+	return err
+}
+
+// CreateStockIntake records purchased stock or stock already on hand.
+func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
+	in, courierShares, err := validateStockIntake(in)
 	if err != nil {
 		return nil, err
 	}

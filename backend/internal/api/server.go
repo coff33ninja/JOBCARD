@@ -603,17 +603,119 @@ func (s *Server) auditWrites(next http.Handler) http.Handler {
 			return
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
+		action := safeAuditAction(r.Method, r.URL.Path)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.Svc.Audit("api", action, "", "handler panicked; status 500")
+				panic(recovered)
+			}
+			s.Svc.Audit("api", action, "", fmt.Sprintf("status %d", rec.status))
+		}()
 		next.ServeHTTP(rec, r)
-		s.Svc.Audit("api", r.Method+" "+r.URL.Path, "", fmt.Sprintf("status %d", rec.status))
 	})
+}
+
+// safeAuditAction retains route structure but never records user-controlled resource IDs or unknown path segments.
+func safeAuditAction(method, path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 3 || parts[0] != "api" || parts[1] != "v1" {
+		return method + " /api/v1/{unknown}"
+	}
+	route := []string{"api", "v1", parts[2]}
+	appendKnown := func(values ...string) {
+		for _, value := range values {
+			route = append(route, value)
+		}
+	}
+	switch parts[2] {
+	case "clients":
+		if len(parts) >= 4 {
+			if parts[3] == "archived" || parts[3] == "check-duplicates" {
+				appendKnown(parts[3])
+			} else {
+				appendKnown("{id}")
+				if len(parts) >= 5 && parts[4] == "restore" {
+					appendKnown("restore")
+				}
+			}
+		}
+	case "stock":
+		if len(parts) >= 4 {
+			if parts[3] == "intakes" {
+				appendKnown("intakes")
+			} else if parts[3] == "items" {
+				appendKnown("items")
+				if len(parts) >= 5 {
+					appendKnown("{id}")
+				}
+				if len(parts) >= 6 && parts[5] == "assign" {
+					appendKnown("assign")
+				}
+			}
+		}
+	case "documents":
+		if len(parts) >= 4 {
+			appendKnown("{id}")
+			if len(parts) >= 5 {
+				switch parts[4] {
+				case "archive", "restore", "issue", "follow-up", "payments", "status", "export", "reveal":
+					appendKnown(parts[4])
+				}
+			}
+		}
+	case "quotations":
+		if len(parts) >= 4 {
+			appendKnown("{id}")
+			if len(parts) >= 5 {
+				switch parts[4] {
+				case "replacement", "revision", "revisions", "convert":
+					appendKnown(parts[4])
+				}
+			}
+		}
+	case "approvals":
+		if len(parts) >= 4 {
+			if parts[3] == "history" {
+				appendKnown("history")
+			} else {
+				appendKnown("{id}")
+				if len(parts) >= 5 && parts[4] == "decision" {
+					appendKnown("decision")
+				}
+			}
+		}
+	case "settings":
+		// No dynamic path segments.
+	case "register":
+		if len(parts) >= 4 && parts[3] == "export.xlsx" {
+			appendKnown("export.xlsx")
+		}
+	default:
+		return method + " /api/v1/{unknown}"
+	}
+	return method + " /" + strings.Join(route, "/")
 }
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
+	if r.wroteHeader {
+		return
+	}
 	r.status = code
+	r.wroteHeader = true
 	r.ResponseWriter.WriteHeader(code)
 }
+
+func (r *statusRecorder) Write(data []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(data)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

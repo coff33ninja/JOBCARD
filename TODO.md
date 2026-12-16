@@ -13,8 +13,8 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [x] Enforce one-time atomic claiming so concurrent MCP callers cannot execute the same approval twice; record success/failure and keep interrupted requests non-replayable.
 - [x] Show recent approval decisions and in-flight execution states in JobCard, with an explicit warning that `executing` requests may have committed and must never be replayed automatically.
 - [ ] Add a manual reconciliation outcome for interrupted requests after the user inspects the affected records and audit history.
-- [ ] Review every MCP write tool and classify risk: reversible, sensitive, financial, externally consequential, or destructive.
-- [ ] Verify audit coverage and audit failure behaviour for both HTTP API and MCP writes.
+- [x] Review every MCP write tool and classify risk: reversible, sensitive, financial, externally consequential, or destructive. A regression test requires every Write-marked tool to appear in the risk register.
+- [x] Verify audit coverage and audit failure behaviour for both HTTP API and MCP writes, including resource-ID redaction, panic recording, duplicate-check exclusion, and non-blocking audit-storage failure.
 - [ ] Verify document relationship integrity: linked job cards, quotations, invoices, clients, revisions, and stock allocations must not cross-link incorrectly.
 - [ ] Review SQLite constraints, transaction boundaries, concurrent writes, and crash consistency.
 - [ ] Test a complete backup and restore, including SQLite WAL state, attachments/exports, configuration, and interrupted backup scenarios.
@@ -76,6 +76,6 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 ## Current delivery checkpoint
 
 - Branch: go-backend
-- Last published baseline: f65d386
+- Last published baseline: 7558085
 - Current focus: Stage 1, finish approval crash-reconciliation visibility and continue the data-integrity audit.
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.
