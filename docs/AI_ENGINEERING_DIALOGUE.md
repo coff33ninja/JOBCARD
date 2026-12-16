@@ -1708,3 +1708,41 @@ The evidence and limits are documented in `docs/security/sqlite-crash-recovery.m
 - This engineering dialogue (appended)
 
 No configured database, customer/client files, ACLs, real payments or external actions were modified. No commit or push was performed in this slice yet.
+
+
+# CHATGPT BACKEND INTEGRATION TEST - INVOICE PAYMENT LIFECYCLE THROUGH HTTP API - 2026-12-16
+
+**Owner:** ChatGPT
+**Base commit:** `fbf5d2f06b2623fbca95b479f60be682df6e447c`
+**Scope:** Add real HTTP API + SQLite integration coverage for the invoice payment lifecycle, rather than relying on MockApi/frontend tests or core-only service tests.
+
+## Implementation
+
+Added `backend/internal/api/payments_test.go` with `TestInvoiceIssuePaymentsOverpaymentAndCancellationThroughAPI`. The test starts the actual Go HTTP handler backed by a temporary SQLite database and drives the same JSON endpoints used by the frontend.
+
+The test verifies:
+
+1. A synthetic client and R300 invoice draft are created through HTTP.
+2. Issuance assigns a permanent invoice number, issue date and sent status.
+3. An overpayment of one cent above the balance returns HTTP 422 with `OVERPAYMENT_REJECTED` and leaves the invoice's payment list and status unchanged.
+4. A partial payment is persisted with its method, date, amount and reference, and status becomes `partially_paid`.
+5. The final payment settles the exact remaining balance and status becomes `paid`.
+6. Attempting to cancel the paid invoice is rejected and a fresh GET confirms that the paid status and both payments remain unchanged.
+
+This is HTTP-to-SQLite integration evidence. It does not replace the installed desktop UI walkthrough, payment-proof workflow, refunds/adjustments, or real-world financial acceptance.
+
+## Validation
+
+- Focused API test: `go test -count=1 ./internal/api -run '^TestInvoiceIssuePaymentsOverpaymentAndCancellationThroughAPI$' -v` - PASS.
+- Full backend suite: `go test -count=1 ./...` - PASS across all packages (branding has no test files).
+- Static analysis: `go vet ./...` - PASS.
+
+`TODO.md` now records this API coverage under the invoice workflow while keeping the installed UI acceptance item open.
+
+## Files changed
+
+- `backend/internal/api/payments_test.go` (new)
+- `TODO.md` (evidence note; UI walkthrough remains open)
+- This engineering dialogue (appended)
+
+All test data is synthetic and stored in a temporary test database. No live data, real payments, external actions, commit or push were used in this slice yet.

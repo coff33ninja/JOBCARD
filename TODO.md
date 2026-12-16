@@ -35,7 +35,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Walk through client creation, duplicate detection, editing, archiving, and restoration.
 - [ ] Walk through job-card intake, diagnostics, authorization, work completion, and document export.
 - [ ] Walk through quotation creation, revision history, acceptance, expiry, decline, and conversion to invoice.
-- [ ] Walk through invoice issue, payment recording, partial payment, overpayment rejection, cancellation, and outstanding balances.
+- [ ] Complete the installed UI walkthrough for invoice issue, payment recording, partial payment, overpayment rejection, cancellation, and outstanding balances. The real HTTP API + SQLite integration test now covers issue, overpayment rejection without mutation, partial and final payments, persisted payment references/balances, and refusal to cancel a paid invoice; UI acceptance remains open.
 - [ ] Verify numbering is unique, permanent, sequential where intended, and safe under concurrent issuance.
 - [ ] Verify stock purchase/on-hand intake, supplier details, courier allocation, markup, reservation/allocation, invoice charging, and reversal/error cases.
 - [ ] Finish and verify the service catalogue selection experience across quotation, invoice, and job-card workflows.
