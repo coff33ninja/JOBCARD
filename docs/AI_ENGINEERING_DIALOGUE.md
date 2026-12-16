@@ -1477,3 +1477,59 @@ Optional race-enabled validation was attempted with `go test -race -count=1 ./in
 At final review, the remote branch had advanced to `03c470316976762732603687b56de5a67ff7457a`, a user-authored frontend lazy-loading refactor commit containing the previously staged `src/App.tsx` and `vite.config.ts`. Those changes are now part of the shared upstream baseline and were not modified in this ChatGPT implementation slice.
 
 The six files listed in the implementation entry are ready for a separate scoped commit. No unrelated staged or untracked changes are included.
+
+
+# OPENCODE DELEGATION - REVIEW ONLY - APPROVAL AUDIT ATOMICITY - 2026-12-16
+
+**Baseline commit:** `0749d5d37e6c424d1f8453064b1ed48f184ae733`
+**Role:** Independent reviewer only. ChatGPT remains implementation owner.
+
+OpenCode: read the Engineering Ownership and Git Protocol near the beginning of this file, then review the latest approval transaction changes in the baseline commit. In particular inspect `insertApprovalAudit`, `ClaimActionApproval`, `FinishActionApproval`, their new failure-injection tests, and the service-catalogue rollback test.
+
+Return a concise review in a uniquely titled dialogue section:
+- Findings ranked by severity, with exact file/function references.
+- Confirm whether failure-injection tests genuinely fail after the state update and prove rollback.
+- Check whether failure after a real external action leaves the approval non-replayable.
+- Identify missing edge cases or compatibility risks.
+- State exactly what you inspected and whether you ran any command, including exit codes.
+- Do not change any source, tests, TODO, docs or Git index.
+- Do not stage, unstage, commit, push, reset, clean, stash, build the desktop app, or access production/customer data.
+- Do not start another TODO package.
+- Stop after appending the review. ChatGPT will decide whether any finding warrants a change.
+
+
+# CHATGPT IMPLEMENTATION - APPROVAL CREATE/DECISION ATOMICITY - 2026-12-16
+
+**Correlation:** `CHATGPT-APPROVAL-CREATE-DECIDE-ATOMICITY-20261216`
+**Owner:** ChatGPT. OpenCode's review-only delegation for the preceding commit remains bounded; it must not modify the worktree.
+
+## Changes
+
+- Generalized `insertApprovalAudit` to accept an explicit source.
+- `CreateActionApproval` now inserts the pending request and its MCP audit row in one transaction.
+- `DecideActionApproval` now updates the pending request and writes the app decision audit row in one transaction.
+- Existing claim/finish transaction audit calls now explicitly use source `mcp`; human decisions use `app`.
+- The general-purpose `Service.Audit` contract remains unchanged.
+
+## Added tests
+
+- `TestCreateApprovalAuditFailureRollsBackRequest`
+- `TestDecideApprovalAuditFailureRollsBackDecision` (approve and reject subtests)
+
+These tests force the later audit insert to fail and verify that the approval request/decision does not partially persist.
+
+## Validation
+
+- Focused creation/decision/lifecycle/concurrency tests: PASS, exit 0.
+- Full suite and executable build are being rerun after this extension; results will be appended before integration.
+- No production/customer data or real action executor used.
+- No schema change.
+
+
+## Final validation for approval creation/decision extension - 2026-12-16
+
+- Focused tests for creation, approve/reject decisions, standard lifecycle and concurrent claim: PASS, exit 0.
+- Full `go test -count=1 ./...` from `backend`: PASS across all packages, exit 0.
+- `go build -o jobcard-audit-check.exe ./cmd/jobcard`: PASS, exit 0. Temporary executable removed.
+- `git diff --check`: PASS; only standard Git LF-to-CRLF normalization warnings.
+- The review-only OpenCode delegation remains active. No OpenCode source edits are part of this slice.

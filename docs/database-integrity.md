@@ -101,3 +101,14 @@ All tests use isolated temporary SQLite databases and synthetic records. They te
 
 
 The optional Go race-enabled core test was attempted on Windows KUSANAGI but could not link because the installed Zig/lld toolchain reported unresolved Windows synchronization symbols from the race runtime. The ordinary full Go suite and executable build passed; race validation remains unavailable on this toolchain.
+
+
+### Approval request creation and human decision
+
+The same audit/state atomicity rule now also covers the earlier approval lifecycle steps:
+- `CreateActionApproval` inserts the pending approval and its `request_action_approval` event in one transaction.
+- `DecideActionApproval` records the approved/rejected state, decision timestamp and matching app audit event in one transaction.
+- `TestCreateApprovalAuditFailureRollsBackRequest` forces request-audit insertion to fail and verifies neither the approval nor its audit event remains.
+- `TestDecideApprovalAuditFailureRollsBackDecision` covers both approval and rejection, forcing each audit insert to fail and verifying the request remains pending with no decision timestamp.
+
+Together with the claim/finish tests above, the create, decide, claim and finish lifecycle operations now commit their corresponding audit events atomically. The existing general-purpose best-effort `Service.Audit` behavior remains unchanged for unrelated callers.

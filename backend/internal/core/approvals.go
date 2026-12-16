@@ -212,15 +212,16 @@ func (s *Service) CreateActionApproval(action, targetID, summary string, payload
 		Payload: append(json.RawMessage(nil), payload...), TargetSnapshot: targetSnapshot, Status: "pending",
 		CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(approvalLifetime).Format(time.RFC3339),
 	}
-	_, err = tx.Exec(`INSERT INTO action_approvals(id,action,target_id,summary,payload,target_hash,target_snapshot,status,created_at,expires_at)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?)`, a.ID, a.Action, a.TargetID, a.Summary, string(a.Payload), fingerprint, string(a.TargetSnapshot), a.CreatedAt, a.ExpiresAt)
-	if err != nil {
+	if _, err := tx.Exec("INSERT INTO action_approvals(id,action,target_id,summary,payload,target_hash,target_snapshot,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
+		a.ID, a.Action, a.TargetID, a.Summary, string(a.Payload), fingerprint, string(a.TargetSnapshot), a.CreatedAt, a.ExpiresAt); err != nil {
+		return ActionApproval{}, err
+	}
+	if err := insertApprovalAudit(tx, "mcp", "request_action_approval", a.TargetID, a.Action); err != nil {
 		return ActionApproval{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return ActionApproval{}, err
 	}
-	s.Audit("mcp", "request_action_approval", a.TargetID, a.Action)
 	return a, nil
 }
 
@@ -260,7 +261,12 @@ func (s *Service) DecideActionApproval(id string, approve bool) (ActionApproval,
 		status = "approved"
 	}
 	now := nowISO()
-	res, err := s.DB.Exec(`UPDATE action_approvals SET status=?,decided_at=? WHERE id=? AND status='pending' AND expires_at > ?`, status, now, id, now)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return ActionApproval{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE action_approvals SET status=?,decided_at=? WHERE id=? AND status='pending' AND expires_at > ?", status, now, id, now)
 	if err != nil {
 		return ActionApproval{}, err
 	}
@@ -271,7 +277,12 @@ func (s *Service) DecideActionApproval(id string, approve bool) (ActionApproval,
 	if n != 1 {
 		return ActionApproval{}, appErr(409, "APPROVAL_NOT_PENDING", "This request is no longer pending or has expired")
 	}
-	s.Audit("app", "action_approval_"+status, id, "human decision recorded")
+	if err := insertApprovalAudit(tx, "app", "action_approval_"+status, id, "human decision recorded"); err != nil {
+		return ActionApproval{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ActionApproval{}, err
+	}
 	return s.GetActionApproval(id)
 }
 
@@ -371,9 +382,9 @@ func (s *Service) ReconcileActionApproval(id, outcome, explanation string) (Acti
 	return s.GetActionApproval(id)
 }
 
-func insertApprovalAudit(tx *sql.Tx, action, target, detail string) error {
+func insertApprovalAudit(tx *sql.Tx, source, action, target, detail string) error {
 	_, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)",
-		nowISO(), "mcp", action, target, detail)
+		nowISO(), source, action, target, detail)
 	return err
 }
 
@@ -397,7 +408,7 @@ func (s *Service) ClaimActionApproval(id string) (ActionApproval, error) {
 		if _, err := tx.Exec("UPDATE action_approvals SET status='expired' WHERE id=? AND status='approved'", id); err != nil {
 			return ActionApproval{}, err
 		}
-		if err := insertApprovalAudit(tx, "action_approval_expired", id, "approved request expired before execution"); err != nil {
+		if err := insertApprovalAudit(tx, "mcp", "action_approval_expired", id, "approved request expired before execution"); err != nil {
 			return ActionApproval{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -413,7 +424,7 @@ func (s *Service) ClaimActionApproval(id string) (ActionApproval, error) {
 		if _, err := tx.Exec("UPDATE action_approvals SET status='failed',executed_at=?,result='target changed after approval' WHERE id=? AND status='approved'", now, id); err != nil {
 			return ActionApproval{}, err
 		}
-		if err := insertApprovalAudit(tx, "action_approval_failed", id, "target changed after approval"); err != nil {
+		if err := insertApprovalAudit(tx, "mcp", "action_approval_failed", id, "target changed after approval"); err != nil {
 			return ActionApproval{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -432,7 +443,7 @@ func (s *Service) ClaimActionApproval(id string) (ActionApproval, error) {
 	if n != 1 {
 		return ActionApproval{}, appErr(409, "APPROVAL_NOT_EXECUTABLE", "The approval was already consumed")
 	}
-	if err := insertApprovalAudit(tx, "action_approval_claimed", id, "approved request consumed"); err != nil {
+	if err := insertApprovalAudit(tx, "mcp", "action_approval_claimed", id, "approved request consumed"); err != nil {
 		return ActionApproval{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -466,7 +477,7 @@ func (s *Service) FinishActionApproval(id string, success bool, safeResult strin
 	if n != 1 {
 		return fmt.Errorf("approval %s is not in executing state", id)
 	}
-	if err := insertApprovalAudit(tx, "action_approval_"+status, id, "execution recorded"); err != nil {
+	if err := insertApprovalAudit(tx, "mcp", "action_approval_"+status, id, "execution recorded"); err != nil {
 		return err
 	}
 	return tx.Commit()

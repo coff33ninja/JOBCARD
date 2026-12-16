@@ -675,3 +675,69 @@ func TestFinishApprovalAuditFailureRollsBackExecutionResult(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateApprovalAuditFailureRollsBackRequest(t *testing.T) {
+	s := newTestService(t)
+	doc := approvalTestDoc(t, s, "invoice")
+	payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_request_approval_audit
+		BEFORE INSERT ON audit_log WHEN NEW.action='request_action_approval'
+		BEGIN SELECT RAISE(ABORT, 'forced request audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload); err == nil {
+		t.Fatal("approval creation should fail when its audit row cannot be written")
+	}
+	var approvals, auditRows int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM action_approvals WHERE target_id=?", doc.ID).Scan(&approvals); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='request_action_approval' AND target=?", doc.ID).Scan(&auditRows); err != nil {
+		t.Fatal(err)
+	}
+	if approvals != 0 || auditRows != 0 {
+		t.Fatalf("failed approval creation left partial state: approvals=%d audit=%d", approvals, auditRows)
+	}
+}
+
+func TestDecideApprovalAuditFailureRollsBackDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		approve     bool
+		auditAction string
+	}{
+		{name: "approve", approve: true, auditAction: "action_approval_approved"},
+		{name: "reject", approve: false, auditAction: "action_approval_rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestService(t)
+			doc := approvalTestDoc(t, s, "invoice")
+			payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+			approval, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trigger := "CREATE TRIGGER fail_decision_audit BEFORE INSERT ON audit_log WHEN NEW.action='" + tc.auditAction + "' BEGIN SELECT RAISE(ABORT, 'forced decision audit failure'); END"
+			if _, err := s.DB.Exec(trigger); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DecideActionApproval(approval.ID, tc.approve); err == nil {
+				t.Fatal("decision should fail when its audit row cannot be written")
+			}
+			got, err := s.GetActionApproval(approval.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "pending" || got.DecidedAt != nil {
+				t.Fatalf("failed decision changed approval: status=%q decidedAt=%v", got.Status, got.DecidedAt)
+			}
+			var count int
+			if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action=? AND target=?", tc.auditAction, approval.ID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Fatalf("failed decision left audit rows: %d", count)
+			}
+		})
+	}
+}
