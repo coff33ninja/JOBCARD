@@ -27,6 +27,8 @@ import {
   ServiceSelection,
   ServiceUsage,
   UpdateCatalogueServiceInput,
+  CreateCatalogueServiceInput,
+  ServiceCategoryUpdateInput,
   ServicePriceHistory,
   Supplier,
   SupplierInput,
@@ -110,6 +112,10 @@ export interface ApiClient {
   setCourierServiceArchived(id: string, archived: boolean): Promise<CourierService>;
   listServices(includeInactive?: boolean): Promise<CatalogueService[]>;
   listServiceCategories(): Promise<ServiceCategory[]>;
+  createService(input: CreateCatalogueServiceInput): Promise<CatalogueService>;
+  createServiceCategory(input: ServiceCategory): Promise<ServiceCategory>;
+  updateServiceCategory(key: string, input: ServiceCategoryUpdateInput): Promise<ServiceCategory>;
+  deleteServiceCategory(key: string): Promise<void>;
   listServiceUsage(): Promise<ServiceUsage[]>;
   updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService>;
   listServicePriceHistory(id: string): Promise<ServicePriceHistory[]>;

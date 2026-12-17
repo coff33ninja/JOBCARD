@@ -1,4 +1,4 @@
-﻿import {
+import {
   ApiClient,
   CreateClientInput,
   CreateDraftInput,
@@ -29,6 +29,8 @@ import {
   ServiceSelection,
   ServiceUsage,
   UpdateCatalogueServiceInput,
+  CreateCatalogueServiceInput,
+  ServiceCategoryUpdateInput,
   ServicePriceHistory,
   Supplier,
   SupplierInput,
@@ -195,7 +197,7 @@ export class MockApi implements ApiClient {
         Number.isSafeInteger(line.unitCostCents * line.quantity) &&
         Number.isInteger(line.markupPercent) && line.markupPercent >= 8 && line.markupPercent <= 10;
       if (!valid) {
-        throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8ΓÇô10% markup');
+        throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8Gï¿½ï¿½10% markup');
       }
       return line.unitCostCents * line.quantity;
     });
@@ -550,6 +552,49 @@ export class MockApi implements ApiClient {
     return this.services.filter((service) => counts.has(service.id)).map((service) => ({ serviceId: service.id, ...counts.get(service.id)! })).sort((a, b) => b.count - a.count || b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, 8);
   }
 
+  async createService(input: CreateCatalogueServiceInput): Promise<CatalogueService> {
+    const code = input.code.trim().toUpperCase();
+    if (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(code) || this.services.some((service) => service.code === code)) {
+      throw new ApiError(409, 'SERVICE_CODE_EXISTS', 'Service code is invalid or already exists');
+    }
+    if (!input.name.trim() || !this.serviceCategories.some((category) => category.key === input.category)) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Service name and category are required');
+    }
+    if ((input.priceBasis === 'custom' && input.priceCents !== null) || (input.priceBasis !== 'custom' && (input.priceCents === null || input.priceCents < 0))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Price does not match the selected price basis');
+    }
+    const now = new Date().toISOString();
+    const created: CatalogueService = { ...input, code, id: 'mock-service-' + Date.now() + '-' + this.nextMockId++, active: true, createdAt: now, updatedAt: now };
+    this.services.push(created);
+    if (created.priceCents !== null) this.servicePriceHistory.set(created.id, [{ id: 'mock-price-history-' + Date.now(), priceBasis: created.priceBasis, priceCents: created.priceCents, changedAt: now, note: 'initial catalogue entry' }]);
+    return JSON.parse(JSON.stringify(created));
+  }
+
+  async createServiceCategory(input: ServiceCategory): Promise<ServiceCategory> {
+    const key = input.key.trim();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || this.serviceCategories.some((category) => category.key === key)) {
+      throw new ApiError(409, 'CATEGORY_EXISTS', 'Category key is invalid or already exists');
+    }
+    if (!input.label.trim()) throw new ApiError(400, 'VALIDATION_FAILED', 'Category label is required');
+    const created = { ...input, key, label: input.label.trim() };
+    this.serviceCategories.push(created);
+    return { ...created };
+  }
+
+  async updateServiceCategory(key: string, input: ServiceCategoryUpdateInput): Promise<ServiceCategory> {
+    const index = this.serviceCategories.findIndex((category) => category.key === key);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Category not found');
+    if (!input.label.trim()) throw new ApiError(400, 'VALIDATION_FAILED', 'Category label is required');
+    this.serviceCategories[index] = { ...this.serviceCategories[index], label: input.label.trim(), sortOrder: input.sortOrder };
+    return { ...this.serviceCategories[index] };
+  }
+
+  async deleteServiceCategory(key: string): Promise<void> {
+    if (this.services.some((service) => service.category === key)) throw new ApiError(409, 'CATEGORY_IN_USE', 'This category is used by catalogue services');
+    const index = this.serviceCategories.findIndex((category) => category.key === key);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Category not found');
+    this.serviceCategories.splice(index, 1);
+  }
   async updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService> {
     const index = this.services.findIndex((service) => service.id === id);
     if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Service not found');

@@ -56,6 +56,8 @@ export interface ServicePriceHistory {
   note: string;
 }
 
+export type CreateCatalogueServiceInput = Omit<CatalogueService, 'id' | 'active' | 'createdAt' | 'updatedAt'>;
+export type ServiceCategoryUpdateInput = Pick<ServiceCategory, 'label' | 'sortOrder'>;
 export type UpdateCatalogueServiceInput = Pick<CatalogueService,
   'name' | 'category' | 'deliveryMode' | 'priceBasis' | 'priceCents' | 'priceUnit' | 'durationText' |
   'description' | 'outcome' | 'exclusions' | 'notes' | 'quoteRequired' | 'bookingAction' | 'sortOrder'>;

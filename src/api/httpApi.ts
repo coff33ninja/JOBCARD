@@ -29,6 +29,8 @@ import {
   ServiceSelection,
   ServiceUsage,
   UpdateCatalogueServiceInput,
+  CreateCatalogueServiceInput,
+  ServiceCategoryUpdateInput,
   ServicePriceHistory,
   Supplier,
   SupplierInput,
@@ -453,6 +455,21 @@ export class HttpApi implements ApiClient {
     return this.request('/services/usage', { method: 'GET' }, z.array(ServiceUsageSchema));
   }
 
+  async createService(input: CreateCatalogueServiceInput): Promise<CatalogueService> {
+    return this.request('/services', { method: 'POST', body: JSON.stringify(input) }, CatalogueServiceSchema);
+  }
+
+  async createServiceCategory(input: ServiceCategory): Promise<ServiceCategory> {
+    return this.request('/services/categories', { method: 'POST', body: JSON.stringify(input) }, ServiceCategorySchema);
+  }
+
+  async updateServiceCategory(key: string, input: ServiceCategoryUpdateInput): Promise<ServiceCategory> {
+    return this.request('/services/categories/' + encodeURIComponent(key), { method: 'PUT', body: JSON.stringify(input) }, ServiceCategorySchema);
+  }
+
+  async deleteServiceCategory(key: string): Promise<void> {
+    await this.request('/services/categories/' + encodeURIComponent(key), { method: 'DELETE' });
+  }
   async updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService> {
     return this.request(`/services/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }, CatalogueServiceSchema);
   }

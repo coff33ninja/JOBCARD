@@ -249,3 +249,78 @@ func TestImportServiceCatalogueRollsBackAllTablesWhenPriceHistoryInsertFails(t *
 		t.Fatalf("failed import changed price history: before=%s after=%s", beforeHistory, got)
 	}
 }
+
+func TestCreateCatalogueServiceNormalizesCodeWritesInitialHistoryAndAudit(t *testing.T) {
+	s := newTestService(t)
+	if _, err := s.ImportServiceCatalogue(writeCatalogue(t, testCatalogue)); err != nil {
+		t.Fatal(err)
+	}
+
+	price := int64(12500)
+	created, err := s.CreateCatalogueService(ServiceCreateInput{
+		Code: " new-01 ", Name: "New Service", Category: "remote", DeliveryMode: "remote",
+		PriceBasis: "fixed", PriceCents: &price, PriceUnit: "service", DurationText: "1 hour",
+		Description: "Description", Outcome: "Outcome", Exclusions: "Exclusions", Notes: "Notes",
+		BookingAction: "book",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Code != "NEW-01" || created.Name != "New Service" {
+		t.Fatalf("created service = %+v", created)
+	}
+	var history, audits int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM service_price_history WHERE service_id=?", created.ID).Scan(&history); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='service_catalogue_created' AND target=?", created.ID).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if history != 1 || audits != 1 {
+		t.Fatalf("history=%d audits=%d, want 1 each", history, audits)
+	}
+}
+
+func TestCreateCatalogueServiceRejectsDuplicateCodeAndInvalidPrice(t *testing.T) {
+	s := newTestService(t)
+	if _, err := s.ImportServiceCatalogue(writeCatalogue(t, testCatalogue)); err != nil {
+		t.Fatal(err)
+	}
+	price := int64(100)
+	input := ServiceCreateInput{Code: "REM-01", Name: "Duplicate", Category: "remote", DeliveryMode: "remote", PriceBasis: "fixed", PriceCents: &price, PriceUnit: "service", BookingAction: "book"}
+	if _, err := s.CreateCatalogueService(input); err == nil || err.(*AppError).Code != "SERVICE_CODE_EXISTS" {
+		t.Fatalf("duplicate code error = %v", err)
+	}
+	input.Code = "BAD code"
+	if _, err := s.CreateCatalogueService(input); err == nil || err.(*AppError).Code != "VALIDATION_FAILED" {
+		t.Fatalf("invalid code error = %v", err)
+	}
+}
+
+func TestServiceCategoryAdministrationRenamesAndProtectsInUseDelete(t *testing.T) {
+	s := newTestService(t)
+	if _, err := s.ImportServiceCatalogue(writeCatalogue(t, testCatalogue)); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.CreateServiceCategory(ServiceCategoryInput{Key: "field", Label: "Field work", SortOrder: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.UpdateServiceCategory(created.Key, ServiceCategoryUpdateInput{Label: "Field service", SortOrder: 4})
+	if err != nil || updated.Label != "Field service" || updated.Key != "field" {
+		t.Fatalf("updated category=%+v err=%v", updated, err)
+	}
+	if err := s.DeleteServiceCategory("remote"); err == nil || err.(*AppError).Code != "CATEGORY_IN_USE" {
+		t.Fatalf("in-use delete error = %v", err)
+	}
+	if err := s.DeleteServiceCategory("field"); err != nil {
+		t.Fatal(err)
+	}
+	var audits int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action IN ('service_category_created','service_category_updated','service_category_deleted')").Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 3 {
+		t.Fatalf("category audits=%d, want 3", audits)
+	}
+}

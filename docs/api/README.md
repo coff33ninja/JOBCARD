@@ -23,6 +23,19 @@ Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<
 - [DELETE /clients/{id}](clients/archive.md) — Archive a client while preserving documents
 - [POST /clients/{id}/restore](clients/restore.md) — Restore an archived client
 
+### Service catalogue
+
+- [GET /services](services/list.md) — List catalogue services
+- [POST /services](services/create.md) — Create a catalogue service
+- [GET /services/categories](services/categories-list.md) — List categories
+- [POST /services/categories](services/categories-create.md) — Create a category
+- [PUT /services/categories/{key}](services/categories-update.md) — Rename/reorder a category
+- [DELETE /services/categories/{key}](services/categories-delete.md) — Delete an unused category
+- [PUT /services/{id}](services/update.md) — Update service content and pricing
+- [POST /services/{id}/archive](services/archive.md) — Archive a service
+- [POST /services/{id}/restore](services/restore.md) — Restore a service
+- [GET /services/{id}/price-history](services/price-history.md) — Read price history
+- [GET /services/usage](services/usage.md) — Read service usage rankings
 ### Contracts
 
 - [GET /contracts](contracts/list.md) — List contracts with optional status and client filters
