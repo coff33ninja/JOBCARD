@@ -11,9 +11,10 @@ import {
   Wrench,
   ShieldCheck,
   Tags,
+  Truck,
 } from 'lucide-react';
 
-export type ActiveTab = 'dashboard' | 'register' | 'clients' | 'inventory' | 'catalogue' | 'approvals' | 'settings' | 'editor' | 'detail';
+export type ActiveTab = 'dashboard' | 'register' | 'clients' | 'inventory' | 'catalogue' | 'procurement' | 'approvals' | 'settings' | 'editor' | 'detail';
 
 export interface NavbarProps {
   activeTab: ActiveTab;
@@ -35,6 +36,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { tab: 'clients', label: 'Clients', icon: <Users className="w-4 h-4" /> },
     { tab: 'inventory', label: 'Inventory', icon: <Package className="w-4 h-4" /> },
     { tab: 'catalogue', label: 'Catalogue', icon: <Tags className="w-4 h-4" /> },
+    { tab: 'procurement', label: 'Suppliers', icon: <Truck className="w-4 h-4" /> },
     { tab: 'approvals', label: 'Approvals', icon: <ShieldCheck className="w-4 h-4" /> },
     { tab: 'settings', label: 'Settings', icon: <SettingsIcon className="w-4 h-4" /> },
   ];

@@ -28,6 +28,12 @@ import {
   ServiceUsage,
   UpdateCatalogueServiceInput,
   ServicePriceHistory,
+  Supplier,
+  SupplierInput,
+  Courier,
+  CourierInput,
+  CourierService,
+  CourierServiceInput,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -91,6 +97,17 @@ export interface ApiClient {
   reverseStockAllocation(allocationId: string, reason: string, idempotencyKey: string): Promise<StockAllocationReversalResult>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;
   allocateStock(itemId: string, clientId: string, quantity: number, idempotencyKey?: string): Promise<StockAllocationResult>;
+  listSuppliers(includeArchived?: boolean): Promise<Supplier[]>;
+  createSupplier(input: SupplierInput): Promise<Supplier>;
+  updateSupplier(id: string, input: SupplierInput): Promise<Supplier>;
+  setSupplierArchived(id: string, archived: boolean): Promise<Supplier>;
+  listCouriers(includeArchived?: boolean): Promise<Courier[]>;
+  createCourier(input: CourierInput): Promise<Courier>;
+  updateCourier(id: string, input: CourierInput): Promise<Courier>;
+  setCourierArchived(id: string, archived: boolean): Promise<Courier>;
+  createCourierService(courierId: string, input: CourierServiceInput): Promise<CourierService>;
+  updateCourierService(id: string, input: CourierServiceInput): Promise<CourierService>;
+  setCourierServiceArchived(id: string, archived: boolean): Promise<CourierService>;
   listServices(includeInactive?: boolean): Promise<CatalogueService[]>;
   listServiceCategories(): Promise<ServiceCategory[]>;
   listServiceUsage(): Promise<ServiceUsage[]>;

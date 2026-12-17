@@ -504,7 +504,7 @@ func (s *Service) ListCouriers(includeArchived bool) ([]Courier, error) {
 		return nil, err
 	}
 	for i := range out {
-		services, err := s.ListCourierServices(out[i].ID, false)
+		services, err := s.ListCourierServices(out[i].ID, includeArchived)
 		if err != nil {
 			return nil, err
 		}

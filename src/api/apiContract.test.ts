@@ -566,9 +566,48 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
       const restored = await api.setServiceActive(fixed.id, true);
       assert.equal(restored.active, true);
     } finally {
-      if (quoteId) await api.deleteDraft(quoteId, true);
+      if (quoteId) await api.archiveDraft(quoteId);
       if (invoiceId) await api.deleteDraft(invoiceId, true);
     }
+  });
+
+  test(`[${name}] Supplier, courier and rate-card administration`, async () => {
+    const api = createClient();
+    const supplierInput = {
+      name: `${name} Procurement Supplier`, contactPerson: 'Accounts', phone: '0215550100',
+      email: 'accounts@example.test', website: 'https://parts.example.test', accountNumber: 'ACC-TEST',
+      vatNumber: '', address: 'Cape Town', paymentTermsDays: 30, leadTimeDays: 4, notes: '',
+    };
+    const supplier = await api.createSupplier(supplierInput);
+    assert.equal((await api.listSuppliers()).some((item) => item.id === supplier.id), true);
+    const updatedSupplier = await api.updateSupplier(supplier.id, { ...supplierInput, paymentTermsDays: 45 });
+    assert.equal(updatedSupplier.paymentTermsDays, 45);
+    await api.setSupplierArchived(supplier.id, true);
+    assert.equal((await api.listSuppliers()).some((item) => item.id === supplier.id), false);
+    assert.equal((await api.listSuppliers(true)).some((item) => item.id === supplier.id), true);
+    await api.setSupplierArchived(supplier.id, false);
+
+    const courier = await api.createCourier({
+      name: `${name} Procurement Courier`, phone: '0215550101', email: 'dispatch@example.test',
+      accountNumber: 'COURIER-TEST', trackingUrl: 'https://track.example.test/{waybill}', notes: '',
+    });
+    const rateInput = {
+      name: 'Overnight', pricingModel: 'per_kg' as const, baseCents: 2500, perKgCents: 1200,
+      perKmCents: 0, minimumCents: 2500, freeOverCents: 100000, fuelSurchargePercent: 8.5, zone: '', notes: '',
+    };
+    const service = await api.createCourierService(courier.id, rateInput);
+    assert.equal(service.courierId, courier.id);
+    const updatedService = await api.updateCourierService(service.id, { ...rateInput, perKgCents: 1300 });
+    assert.equal(updatedService.perKgCents, 1300);
+    await api.setCourierServiceArchived(service.id, true);
+    const archivedCourier = (await api.listCouriers(true)).find((item) => item.id === courier.id);
+    assert.equal(archivedCourier?.services.find((item) => item.id === service.id)?.archivedAt !== null, true);
+    await api.setCourierServiceArchived(service.id, false);
+    await api.setCourierArchived(courier.id, true);
+    assert.equal((await api.listCouriers()).some((item) => item.id === courier.id), false);
+    await api.setCourierArchived(courier.id, false);
+    const restoredCourier = (await api.listCouriers()).find((item) => item.id === courier.id);
+    assert.equal(restoredCourier?.services.length, 1);
   });
 
   test(`[${name}] Settings and Dashboard queries`, async () => {

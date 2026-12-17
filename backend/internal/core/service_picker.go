@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
@@ -112,8 +113,8 @@ func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection
 		if qty == 0 {
 			qty = 1
 		}
-		if qty < 0 {
-			return d, invalid("Quantity must be greater than 0", map[string]string{"services": fmt.Sprintf("Service %d: quantity must be greater than 0", i+1)})
+		if math.IsNaN(qty) || math.IsInf(qty, 0) || qty <= 0 || qty > 999 {
+			return d, invalid("Quantity must be between 0 and 999", map[string]string{"services": fmt.Sprintf("Service %d: quantity must be a finite number greater than 0 and no more than 999", i+1)})
 		}
 		svc, err := getServiceQ(tx, sel.ServiceID)
 		if err != nil {
@@ -180,8 +181,17 @@ func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection
 	if err != nil {
 		return d, err
 	}
+	if err := validLines(d.Lines); err != nil {
+		return d, err
+	}
+	if err := validateTaxableTotal(d.Lines, st.TaxRate); err != nil {
+		return d, err
+	}
 	d.Lines = domain.NormalizeLines(d.Lines)
 	t := domain.CalcTotals(d.Lines, st.TaxRate, nil)
+	if err := validateDeposit(d.DepositCents, t.Total); err != nil {
+		return d, err
+	}
 	d.SubtotalCents, d.TaxCents, d.TotalCents = t.Subtotal, t.Tax, t.Total
 	d.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &d); err != nil {

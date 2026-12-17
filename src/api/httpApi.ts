@@ -30,6 +30,12 @@ import {
   ServiceUsage,
   UpdateCatalogueServiceInput,
   ServicePriceHistory,
+  Supplier,
+  SupplierInput,
+  Courier,
+  CourierInput,
+  CourierService,
+  CourierServiceInput,
 } from './types.ts';
 
 // Zod schemas for runtime response validation
@@ -143,6 +149,27 @@ const StockItemSchema = z.object({
   markupPercent: z.number().int().min(8).max(10),
   courierAllocatedCents: z.number(),
   createdAt: z.string(),
+});
+
+const SupplierSchema = z.object({
+  id: z.string(), name: z.string(), contactPerson: z.string(), phone: z.string(), email: z.string(),
+  website: z.string(), accountNumber: z.string(), vatNumber: z.string(), address: z.string(),
+  paymentTermsDays: z.number().int(), leadTimeDays: z.number().int(), notes: z.string(),
+  archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
+});
+
+const CourierServiceSchema = z.object({
+  id: z.string(), courierId: z.string(), name: z.string(),
+  pricingModel: z.enum(['flat', 'per_kg', 'per_km', 'zone', 'percent_value', 'manual']),
+  baseCents: z.number(), perKgCents: z.number(), perKmCents: z.number(), minimumCents: z.number(),
+  freeOverCents: z.number().nullable(), fuelSurchargePercent: z.number(), zone: z.string(), notes: z.string(),
+  archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
+});
+
+const CourierSchema = z.object({
+  id: z.string(), name: z.string(), phone: z.string(), email: z.string(), accountNumber: z.string(),
+  trackingUrl: z.string(), notes: z.string(), archivedAt: z.string().nullable(),
+  createdAt: z.string(), updatedAt: z.string(), services: z.array(CourierServiceSchema),
 });
 
 const StockAllocationResultSchema = z.object({
@@ -365,6 +392,53 @@ export class HttpApi implements ApiClient {
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
       body: JSON.stringify({ clientId, quantity }),
     }, StockAllocationResultSchema);
+  }
+
+  async listSuppliers(includeArchived = false): Promise<Supplier[]> {
+    return this.request(`/stock/suppliers${includeArchived ? '?includeArchived=true' : ''}`, { method: 'GET' }, z.array(SupplierSchema));
+  }
+
+  async createSupplier(input: SupplierInput): Promise<Supplier> {
+    return this.request('/stock/suppliers', { method: 'POST', body: JSON.stringify(input) }, SupplierSchema);
+  }
+
+  async updateSupplier(id: string, input: SupplierInput): Promise<Supplier> {
+    return this.request(`/stock/suppliers/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }, SupplierSchema);
+  }
+
+  async setSupplierArchived(id: string, archived: boolean): Promise<Supplier> {
+    const action = archived ? 'archive' : 'restore';
+    return this.request(`/stock/suppliers/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, SupplierSchema);
+  }
+
+  async listCouriers(includeArchived = false): Promise<Courier[]> {
+    return this.request(`/stock/couriers${includeArchived ? '?includeArchived=true' : ''}`, { method: 'GET' }, z.array(CourierSchema));
+  }
+
+  async createCourier(input: CourierInput): Promise<Courier> {
+    return this.request('/stock/couriers', { method: 'POST', body: JSON.stringify(input) }, CourierSchema);
+  }
+
+  async updateCourier(id: string, input: CourierInput): Promise<Courier> {
+    return this.request(`/stock/couriers/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }, CourierSchema);
+  }
+
+  async setCourierArchived(id: string, archived: boolean): Promise<Courier> {
+    const action = archived ? 'archive' : 'restore';
+    return this.request(`/stock/couriers/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, CourierSchema);
+  }
+
+  async createCourierService(courierId: string, input: CourierServiceInput): Promise<CourierService> {
+    return this.request(`/stock/couriers/${encodeURIComponent(courierId)}/services`, { method: 'POST', body: JSON.stringify(input) }, CourierServiceSchema);
+  }
+
+  async updateCourierService(id: string, input: CourierServiceInput): Promise<CourierService> {
+    return this.request(`/stock/courier-services/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }, CourierServiceSchema);
+  }
+
+  async setCourierServiceArchived(id: string, archived: boolean): Promise<CourierService> {
+    const action = archived ? 'archive' : 'restore';
+    return this.request(`/stock/courier-services/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, CourierServiceSchema);
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

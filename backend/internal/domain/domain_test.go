@@ -162,3 +162,44 @@ func TestDashboard(t *testing.T) {
 		t.Fatalf("next %s", d.NextNumbers.Invoice)
 	}
 }
+
+func TestFinancialRoundingAndDateBoundaries(t *testing.T) {
+	if got := LineTotal(1.5, 1); got != 2 {
+		t.Fatalf("half-cent line rounding = %d, want 2", got)
+	}
+	if got := LineTotal(2.5, 1); got != 3 {
+		t.Fatalf("2.5-cent line rounding = %d, want 3", got)
+	}
+	totals := CalcTotals([]Line{{Qty: 1, UnitPriceCents: 10, TotalCents: 10}}, 0.15, nil)
+	if totals.Subtotal != 10 || totals.Tax != 2 || totals.Total != 12 {
+		t.Fatalf("15%% tax half-cent rounding = %+v, want subtotal 10 tax 2 total 12", totals)
+	}
+
+	for _, date := range []string{"2024-02-29", "2028-02-29", "2000-02-29"} {
+		if !ValidDate(date) {
+			t.Fatalf("valid leap day rejected: %s", date)
+		}
+	}
+	for _, date := range []string{"2025-02-29", "2026-02-30", "2026-13-01", "2026-2-01", "2026-12-17T00:00:00Z"} {
+		if ValidDate(date) {
+			t.Fatalf("invalid date accepted: %s", date)
+		}
+	}
+
+	quote := &Doc{Type: "quotation", Status: "sent", ValidUntil: strPtr("2026-12-17")}
+	if got := DeriveQuotationStatus(quote, "2026-12-17"); got != "sent" {
+		t.Fatalf("quotation on validity boundary = %q, want sent", got)
+	}
+	if got := DeriveQuotationStatus(quote, "2026-12-18"); got != "expired" {
+		t.Fatalf("quotation after validity boundary = %q, want expired", got)
+	}
+	invoice := &Doc{Type: "invoice", Status: "sent", Number: strPtr("INV-2026-001"), TotalCents: 1000, DueDate: strPtr("2026-12-17")}
+	if got := DeriveInvoiceStatus(invoice, "2026-12-17"); got != "sent" {
+		t.Fatalf("invoice on due-date boundary = %q, want sent", got)
+	}
+	if got := DeriveInvoiceStatus(invoice, "2026-12-18"); got != "overdue" {
+		t.Fatalf("invoice after due-date boundary = %q, want overdue", got)
+	}
+}
+
+func strPtr(value string) *string { return &value }

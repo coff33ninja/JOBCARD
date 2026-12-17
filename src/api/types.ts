@@ -243,6 +243,10 @@ export interface Courier {
   services: CourierService[];
 }
 
+export type SupplierInput = Omit<Supplier, 'id' | 'archivedAt' | 'createdAt' | 'updatedAt'>;
+export type CourierInput = Omit<Courier, 'id' | 'archivedAt' | 'createdAt' | 'updatedAt' | 'services'>;
+export type CourierServiceInput = Omit<CourierService, 'id' | 'courierId' | 'archivedAt' | 'createdAt' | 'updatedAt'>;
+
 export interface StockAllocationResult {
   item: StockItem;
   document: Doc;

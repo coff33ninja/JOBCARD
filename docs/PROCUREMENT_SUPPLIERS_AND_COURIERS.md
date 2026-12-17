@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers — Design and Capability Gaps
 
-Status: partially implemented, API foundation only. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Supplier, courier and courier-service create/list/update/archive/restore routes are implemented with audit events and tests. No supplier/courier administration UI, purchase orders, shipment records, supplier invoice/payment tracking, returns, stock adjustments, reservations or serial/warranty workflows exist yet.
+Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Supplier, courier and courier-service create/list/update/archive/restore routes are implemented with audit events and tests. The Suppliers & Couriers administration view now supports supplier/courier CRUD, archive/restore and rate-card management. Still missing: supplier selection in stock intake, purchase orders, shipment records, supplier invoice/payment tracking, actual shipment costing/tracking, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 

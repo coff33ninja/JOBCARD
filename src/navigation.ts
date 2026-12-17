@@ -35,7 +35,7 @@ export const DEFAULT_NAVIGATION_STATE: AppNavigationState = {
   clients: { showArchived: false, searchQuery: '', selectedClientId: '' },
 };
 
-const validTabs = new Set<ActiveTab>(['dashboard', 'register', 'clients', 'inventory', 'catalogue', 'approvals', 'settings', 'editor', 'detail']);
+const validTabs = new Set<ActiveTab>(['dashboard', 'register', 'clients', 'inventory', 'catalogue', 'procurement', 'approvals', 'settings', 'editor', 'detail']);
 const validDocTypes = new Set<DocType>(['invoice', 'quotation', 'jobcard']);
 const validRegisterTypes = new Set<RegisterNavigationState['typeFilter']>(['all', 'invoice', 'quotation', 'jobcard']);
 

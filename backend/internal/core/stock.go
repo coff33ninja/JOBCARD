@@ -489,12 +489,21 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 		}
 	}
 	doc.Lines = append(doc.Lines, lines...)
+	if err := validLines(doc.Lines); err != nil {
+		return StockAllocationResult{}, err
+	}
 	doc.Lines = domain.NormalizeLines(doc.Lines)
 	settings, err := getSettings(tx)
 	if err != nil {
 		return StockAllocationResult{}, err
 	}
+	if err := validateTaxableTotal(doc.Lines, settings.TaxRate); err != nil {
+		return StockAllocationResult{}, err
+	}
 	totals := domain.CalcTotals(doc.Lines, settings.TaxRate, doc.Payments)
+	if err := validateDeposit(doc.DepositCents, totals.Total); err != nil {
+		return StockAllocationResult{}, err
+	}
 	doc.SubtotalCents, doc.TaxCents, doc.TotalCents = totals.Subtotal, totals.Tax, totals.Total
 	doc.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &doc); err != nil {
@@ -740,11 +749,20 @@ FROM stock_allocations WHERE id=?`, allocationID).Scan(&itemID, &clientID, &quan
 		return StockAllocationReversalResult{}, err
 	}
 	doc.Lines = updatedLines
+	if err := validLines(doc.Lines); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
 	settings, err := getSettings(tx)
 	if err != nil {
 		return StockAllocationReversalResult{}, err
 	}
+	if err := validateTaxableTotal(doc.Lines, settings.TaxRate); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
 	totals := domain.CalcTotals(doc.Lines, settings.TaxRate, doc.Payments)
+	if err := validateDeposit(doc.DepositCents, totals.Total); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
 	doc.SubtotalCents, doc.TaxCents, doc.TotalCents = totals.Subtotal, totals.Tax, totals.Total
 	doc.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &doc); err != nil {

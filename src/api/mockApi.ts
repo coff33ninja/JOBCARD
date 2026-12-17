@@ -30,6 +30,12 @@ import {
   ServiceUsage,
   UpdateCatalogueServiceInput,
   ServicePriceHistory,
+  Supplier,
+  SupplierInput,
+  Courier,
+  CourierInput,
+  CourierService,
+  CourierServiceInput,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import rawCatalogue from '../../seed/service-catalogue.json';
@@ -40,12 +46,15 @@ import { calculateTotals } from '../domain/totals.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus, convertQuotationToInvoice } from '../domain/status.ts';
 
 export class MockApi implements ApiClient {
+  private nextMockId = 0;
   private clients: Client[] = [];
   private readonly archivedClientIds = new Set<string>();
   private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
   private stockItems: StockItem[] = [];
   private readonly supplierIds = new Map<string, string>();
+  private suppliers: Supplier[] = [];
+  private couriers: Courier[] = [];
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
@@ -163,11 +172,11 @@ export class MockApi implements ApiClient {
   }
 
   async createStockIntake(input: StockIntakeInput): Promise<StockItem[]> {
-    const supplier = input.supplier.trim();
+    let supplier = input.supplier.trim();
     if (input.source !== 'purchase' && input.source !== 'on_hand') {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Source must be purchase or on_hand');
     }
-    if (input.source === 'purchase' && !supplier) {
+    if (input.source === 'purchase' && !supplier && !input.supplierId) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Supplier is required for purchased stock');
     }
     if (!Number.isSafeInteger(input.courierCostCents) || input.courierCostCents < 0 ||
@@ -196,11 +205,22 @@ export class MockApi implements ApiClient {
     }
 
     const normalizedItems = input.items.map((line) => ({ ...line, description: line.description.trim() }));
+    let supplierId = '';
+    if (input.source === 'purchase') {
+      const selected = input.supplierId
+        ? this.suppliers.find((item) => item.id === input.supplierId)
+        : this.suppliers.find((item) => item.name.toLowerCase() === supplier.toLowerCase());
+      if (input.supplierId && !selected) throw new ApiError(404, 'NOT_FOUND', 'Selected supplier was not found');
+      if (selected?.archivedAt) throw new ApiError(409, 'SUPPLIER_ARCHIVED', 'Restore the supplier before recording a purchase');
+      if (selected && supplier && selected.name.toLowerCase() !== supplier.toLowerCase()) {
+        throw new ApiError(400, 'VALIDATION_FAILED', 'Supplier name does not match the selected supplier');
+      }
+      if (selected) supplier = selected.name;
+      const supplierKey = supplier.toLocaleLowerCase();
+      supplierId = selected?.id || input.supplierId || this.supplierIds.get(supplierKey) || `mock-supplier-${supplierKey.replace(/[^a-z0-9]+/g, '-')}`;
+    }
     const normalizedSupplier = supplier;
     const supplierKey = normalizedSupplier.toLocaleLowerCase();
-    const supplierId = input.source === 'purchase'
-      ? (input.supplierId || this.supplierIds.get(supplierKey) || `mock-supplier-${supplierKey.replace(/[^a-z0-9]+/g, '-')}`)
-      : '';
     const fingerprint = JSON.stringify({
       source: input.source,
       supplier: normalizedSupplier,
@@ -242,7 +262,17 @@ export class MockApi implements ApiClient {
       }
     }
 
-    if (input.source === 'purchase') this.supplierIds.set(supplierKey, supplierId);
+    if (input.source === 'purchase') {
+      this.supplierIds.set(supplierKey, supplierId);
+      if (!this.suppliers.some((item) => item.id === supplierId)) {
+        const supplierNow = new Date().toISOString();
+        this.suppliers.push({
+          id: supplierId, name: normalizedSupplier, contactPerson: '', phone: '', email: '', website: '',
+          accountNumber: '', vatNumber: '', address: '', paymentTermsDays: 0, leadTimeDays: 0, notes: '',
+          archivedAt: null, createdAt: supplierNow, updatedAt: supplierNow,
+        });
+      }
+    }
     const intakeId = `stock-intake-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const createdAt = new Date().toISOString();
     const created = normalizedItems.map((line, index): StockItem => ({
@@ -360,6 +390,144 @@ export class MockApi implements ApiClient {
       this.stockAllocationIdempotency.set(idempotencyKey, { itemId, documentId: document.id, quantity, fingerprint });
     }
     return JSON.parse(JSON.stringify({ item, document, quantityAssigned: quantity }));
+  }
+
+  async listSuppliers(includeArchived = false): Promise<Supplier[]> {
+    const rows = includeArchived ? this.suppliers : this.suppliers.filter((item) => !item.archivedAt);
+    return JSON.parse(JSON.stringify(rows));
+  }
+
+  async createSupplier(input: SupplierInput): Promise<Supplier> {
+    const name = input.name.trim();
+    if (!name || name.length > 160 || input.paymentTermsDays < 0 || input.paymentTermsDays > 365 || input.leadTimeDays < 0 || input.leadTimeDays > 365) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid supplier details');
+    }
+    if (this.suppliers.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      throw new ApiError(409, 'NAME_ALREADY_EXISTS', 'A supplier with this name already exists');
+    }
+    const now = new Date().toISOString();
+    const supplier: Supplier = { ...input, name, id: `supplier-${Date.now()}-${Math.floor(Math.random() * 1000)}`, archivedAt: null, createdAt: now, updatedAt: now };
+    this.suppliers.push(supplier);
+    this.supplierIds.set(name.toLowerCase(), supplier.id);
+    return JSON.parse(JSON.stringify(supplier));
+  }
+
+  async updateSupplier(id: string, input: SupplierInput): Promise<Supplier> {
+    const index = this.suppliers.findIndex((item) => item.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Supplier ${id} not found`);
+    if (this.suppliers[index].archivedAt) throw new ApiError(409, 'SUPPLIER_ARCHIVED', 'Restore the supplier before editing it');
+    const name = input.name.trim();
+    if (!name || this.suppliers.some((item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase())) {
+      throw new ApiError(409, 'NAME_ALREADY_EXISTS', 'A supplier with this name already exists');
+    }
+    const previousName = this.suppliers[index].name.toLowerCase();
+    const updated = { ...this.suppliers[index], ...input, name, updatedAt: new Date().toISOString() };
+    this.suppliers[index] = updated;
+    if (this.supplierIds.get(previousName) === id) this.supplierIds.delete(previousName);
+    this.supplierIds.set(name.toLowerCase(), id);
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async setSupplierArchived(id: string, archived: boolean): Promise<Supplier> {
+    const index = this.suppliers.findIndex((item) => item.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Supplier ${id} not found`);
+    const updated = { ...this.suppliers[index], archivedAt: archived ? new Date().toISOString() : null, updatedAt: new Date().toISOString() };
+    this.suppliers[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async listCouriers(includeArchived = false): Promise<Courier[]> {
+    const rows = (includeArchived ? this.couriers : this.couriers.filter((item) => !item.archivedAt)).map((item) => ({
+      ...item,
+      services: includeArchived ? item.services : item.services.filter((service) => !service.archivedAt),
+    }));
+    return JSON.parse(JSON.stringify(rows));
+  }
+
+  async createCourier(input: CourierInput): Promise<Courier> {
+    const name = input.name.trim();
+    if (!name || (input.trackingUrl && !/^https?:\/\//i.test(input.trackingUrl))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid courier details');
+    }
+    if (this.couriers.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      throw new ApiError(409, 'NAME_ALREADY_EXISTS', 'A courier with this name already exists');
+    }
+    const now = new Date().toISOString();
+    const courier: Courier = { ...input, name, id: `courier-${Date.now()}-${Math.floor(Math.random() * 1000)}`, archivedAt: null, createdAt: now, updatedAt: now, services: [] };
+    this.couriers.push(courier);
+    return JSON.parse(JSON.stringify(courier));
+  }
+
+  async updateCourier(id: string, input: CourierInput): Promise<Courier> {
+    const index = this.couriers.findIndex((item) => item.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Courier ${id} not found`);
+    if (this.couriers[index].archivedAt) throw new ApiError(409, 'COURIER_ARCHIVED', 'Restore the courier before editing it');
+    const name = input.name.trim();
+    if (!name || this.couriers.some((item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase())) {
+      throw new ApiError(409, 'NAME_ALREADY_EXISTS', 'A courier with this name already exists');
+    }
+    const updated = { ...this.couriers[index], ...input, name, updatedAt: new Date().toISOString() };
+    this.couriers[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async setCourierArchived(id: string, archived: boolean): Promise<Courier> {
+    const index = this.couriers.findIndex((item) => item.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Courier ${id} not found`);
+    const updated = { ...this.couriers[index], archivedAt: archived ? new Date().toISOString() : null, updatedAt: new Date().toISOString() };
+    this.couriers[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async createCourierService(courierId: string, input: CourierServiceInput): Promise<CourierService> {
+    const index = this.couriers.findIndex((item) => item.id === courierId);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Courier ${courierId} not found`);
+    const courier = this.couriers[index];
+    if (courier.archivedAt) throw new ApiError(409, 'COURIER_ARCHIVED', 'Restore the courier before adding services');
+    if (courier.services.some((item) => item.name.toLowerCase() === input.name.trim().toLowerCase())) {
+      throw new ApiError(409, 'NAME_ALREADY_EXISTS', 'This courier already has a service with that name');
+    }
+    if (!input.name.trim() || !['flat', 'per_kg', 'per_km', 'zone', 'percent_value', 'manual'].includes(input.pricingModel) ||
+      [input.baseCents, input.perKgCents, input.perKmCents, input.minimumCents, input.freeOverCents ?? 0].some((value) => value < 0) ||
+      !Number.isFinite(input.fuelSurchargePercent) || input.fuelSurchargePercent < 0 || input.fuelSurchargePercent > 100) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid courier service details');
+    }
+    const now = new Date().toISOString();
+    const service: CourierService = { ...input, id: `courier-service-${Date.now()}-${Math.floor(Math.random() * 1000)}`, courierId, archivedAt: null, createdAt: now, updatedAt: now };
+    this.couriers[index] = { ...courier, services: [...courier.services, service] };
+    return JSON.parse(JSON.stringify(service));
+  }
+
+  async updateCourierService(id: string, input: CourierServiceInput): Promise<CourierService> {
+    const courierIndex = this.couriers.findIndex((item) => item.services.some((service) => service.id === id));
+    if (courierIndex < 0) throw new ApiError(404, 'NOT_FOUND', `Courier service ${id} not found`);
+    const courier = this.couriers[courierIndex];
+    if (courier.archivedAt) throw new ApiError(409, 'COURIER_ARCHIVED', 'Restore the courier before editing its services');
+    const serviceIndex = courier.services.findIndex((item) => item.id === id);
+    if (courier.services[serviceIndex].archivedAt) throw new ApiError(409, 'COURIER_SERVICE_ARCHIVED', 'Restore the courier service before editing it');
+    if (courier.services.some((item) => item.id !== id && item.name.toLowerCase() === input.name.trim().toLowerCase())) {
+      throw new ApiError(409, 'NAME_ALREADY_EXISTS', 'This courier already has a service with that name');
+    }
+    if (!input.name.trim() || !['flat', 'per_kg', 'per_km', 'zone', 'percent_value', 'manual'].includes(input.pricingModel) ||
+      [input.baseCents, input.perKgCents, input.perKmCents, input.minimumCents, input.freeOverCents ?? 0].some((value) => value < 0) ||
+      !Number.isFinite(input.fuelSurchargePercent) || input.fuelSurchargePercent < 0 || input.fuelSurchargePercent > 100) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid courier service details');
+    }
+    const updated = { ...courier.services[serviceIndex], ...input, updatedAt: new Date().toISOString() };
+    const services = [...courier.services]; services[serviceIndex] = updated;
+    this.couriers[courierIndex] = { ...courier, services };
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async setCourierServiceArchived(id: string, archived: boolean): Promise<CourierService> {
+    const courierIndex = this.couriers.findIndex((item) => item.services.some((service) => service.id === id));
+    if (courierIndex < 0) throw new ApiError(404, 'NOT_FOUND', `Courier service ${id} not found`);
+    const courier = this.couriers[courierIndex];
+    const serviceIndex = courier.services.findIndex((item) => item.id === id);
+    const updated = { ...courier.services[serviceIndex], archivedAt: archived ? new Date().toISOString() : null, updatedAt: new Date().toISOString() };
+    const services = [...courier.services]; services[serviceIndex] = updated;
+    this.couriers[courierIndex] = { ...courier, services };
+    return JSON.parse(JSON.stringify(updated));
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {
@@ -624,7 +792,7 @@ export class MockApi implements ApiClient {
     const folderPath = client ? `C:\\JobCard\\Clients\\${client.name}` : null;
 
     const newDoc: Doc = {
-      id: `doc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: `doc-${Date.now()}-${++this.nextMockId}`,
       type: input.type,
       number: null,
       clientId: input.clientId,

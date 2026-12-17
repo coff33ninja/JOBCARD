@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -976,18 +977,59 @@ type DraftInput struct {
 }
 
 func validLines(lines []domain.Line) error {
-	f := map[string]string{}
-	for i, l := range lines {
-		if strings.TrimSpace(l.Description) == "" {
-			f["lines"] = fmt.Sprintf("Line %d: description is required", i+1)
-		} else if l.Qty <= 0 {
-			f["lines"] = fmt.Sprintf("Line %d: qty must be greater than 0", i+1)
-		} else if l.UnitPriceCents < 0 {
-			f["lines"] = fmt.Sprintf("Line %d: unit price cannot be negative", i+1)
+	const maxInt64 = int64(^uint64(0) >> 1)
+	var subtotal int64
+	for i, line := range lines {
+		if strings.TrimSpace(line.Description) == "" {
+			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: description is required", i+1)})
 		}
-		if len(f) > 0 {
-			return invalid("Invalid line items", f)
+		if math.IsNaN(line.Qty) || math.IsInf(line.Qty, 0) || line.Qty <= 0 {
+			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: qty must be a finite number greater than 0", i+1)})
 		}
+		if line.UnitPriceCents < 0 {
+			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: unit price cannot be negative", i+1)})
+		}
+		product := line.Qty * float64(line.UnitPriceCents)
+		if math.IsNaN(product) || math.IsInf(product, 0) || product >= float64(maxInt64) {
+			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: line total exceeds the supported monetary range", i+1)})
+		}
+		lineTotal := domain.LineTotal(line.Qty, line.UnitPriceCents)
+		if lineTotal < 0 || subtotal > maxInt64-lineTotal {
+			return invalid("Invalid line items", map[string]string{"lines": "Combined line total exceeds the supported monetary range"})
+		}
+		subtotal += lineTotal
+	}
+	return nil
+}
+
+func validateTaxableTotal(lines []domain.Line, taxRate float64) error {
+	const maxInt64 = int64(^uint64(0) >> 1)
+	var subtotal int64
+	for _, line := range lines {
+		lineTotal := domain.LineTotal(line.Qty, line.UnitPriceCents)
+		if lineTotal < 0 || subtotal > maxInt64-lineTotal {
+			return invalid("Document total exceeds the supported monetary range", map[string]string{"lines": "Combined line total is too large"})
+		}
+		subtotal += lineTotal
+	}
+	taxValue := float64(subtotal) * taxRate
+	if math.IsNaN(taxValue) || math.IsInf(taxValue, 0) || taxValue >= float64(maxInt64-subtotal) {
+		return invalid("Document total exceeds the supported monetary range", map[string]string{"lines": "Tax-inclusive total is too large"})
+	}
+	if domain.Round(taxValue) > maxInt64-subtotal {
+		return invalid("Document total exceeds the supported monetary range", map[string]string{"lines": "Tax-inclusive total is too large"})
+	}
+	return nil
+}
+
+func validateDeposit(deposit *int64, totalCents int64) error {
+	if deposit == nil {
+		return nil
+	}
+	if *deposit < 0 || *deposit > totalCents {
+		return invalid("Deposit must be between zero and the document total", map[string]string{
+			"depositCents": fmt.Sprintf("Must be between 0 and %d cents", totalCents),
+		})
 	}
 	return nil
 }
@@ -1165,7 +1207,13 @@ func createDraft(s *Service, q queryer, in DraftInput) (domain.Doc, error) {
 	if err != nil {
 		return domain.Doc{}, err
 	}
+	if err := validateTaxableTotal(lines, st.TaxRate); err != nil {
+		return domain.Doc{}, err
+	}
 	t := domain.CalcTotals(lines, st.TaxRate, nil)
+	if err := validateDeposit(in.DepositCents.Val, t.Total); err != nil {
+		return domain.Doc{}, err
+	}
 	now := nowISO()
 	d := domain.Doc{
 		ID: newID("doc"), Type: typ, ClientID: cid, JobCardID: jc, QuotationID: qu,
@@ -1306,7 +1354,13 @@ func (s *Service) updateDocumentFields(tx *sql.Tx, d *domain.Doc, in DraftInput)
 	if err != nil {
 		return err
 	}
+	if err := validateTaxableTotal(d.Lines, st.TaxRate); err != nil {
+		return err
+	}
 	t := domain.CalcTotals(d.Lines, st.TaxRate, nil)
+	if err := validateDeposit(d.DepositCents, t.Total); err != nil {
+		return err
+	}
 	d.SubtotalCents, d.TaxCents, d.TotalCents = t.Subtotal, t.Tax, t.Total
 	d.UpdatedAt = nowISO()
 	return nil
