@@ -2,7 +2,7 @@
 
 ## ApiClient method
 
-`not_exposed` (backend-only in this increment).
+`listPurchaseShipments`.
 
 ## MCP tool
 
@@ -45,4 +45,4 @@ The response is ordered by shipment creation. The endpoint is read-only and does
 
 ## Used by
 
-Backend purchase shipment API integration tests and the planned purchase-management UI.
+The Procurement administration Purchases tab and backend purchase shipment API integration tests.

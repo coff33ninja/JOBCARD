@@ -2,7 +2,7 @@
 
 ## ApiClient method
 
-`not_exposed` (backend-only in this increment).
+`setPurchaseShipmentStatus`.
 
 ## MCP tool
 
@@ -39,4 +39,4 @@ On delivery, the actual courier charge is allocated across receipt stock items b
 
 ## Used by
 
-Backend purchase shipment core/API tests, including audit-failure rollback.
+The Procurement administration Purchases tab and backend shipment tests, including audit-failure rollback.

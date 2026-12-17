@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Archive, Building2, Plus, RefreshCw, Save, Truck } from 'lucide-react';
+import { Archive, Building2, Plus, RefreshCw, Save, ShoppingCart, Truck } from 'lucide-react';
+import { PurchasesView } from './PurchasesView.tsx';
 import { getApiClient } from '../api/factory.ts';
 import { Courier, CourierInput, CourierService, CourierServiceInput, Supplier, SupplierInput } from '../api/types.ts';
 import { parseRandsToCents } from '../domain/money.ts';
@@ -21,7 +22,7 @@ const moneyValue = (value: string): number | null => value.trim() === '' ? null 
 
 export const ProcurementAdminView: React.FC = () => {
   const api = getApiClient();
-  const [tab, setTab] = useState<'suppliers' | 'couriers'>('suppliers');
+  const [tab, setTab] = useState<'suppliers' | 'couriers' | 'purchases'>('suppliers');
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [couriers, setCouriers] = useState<Courier[]>([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
@@ -214,13 +215,13 @@ export const ProcurementAdminView: React.FC = () => {
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-indigo-100 p-2 text-indigo-700"><Truck className="h-6 w-6" /></div>
+          <div className="rounded-lg bg-indigo-100 p-2 text-indigo-700">{tab === 'purchases' ? <ShoppingCart className="h-6 w-6" /> : <Truck className="h-6 w-6" />}</div>
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Suppliers & couriers</h1>
-            <p className="mt-1 text-sm text-slate-500">Manage supplier records, courier companies and their rate cards. Archived records remain linked to historical purchases.</p>
+            <h1 className="text-2xl font-bold text-slate-900">{tab === 'purchases' ? 'Purchase management' : 'Suppliers & couriers'}</h1>
+            <p className="mt-1 text-sm text-slate-500">{tab === 'purchases' ? 'Manage supplier orders, partial receipts, courier waybills and landed stock costs.' : 'Manage supplier records, courier companies and their rate cards. Archived records remain linked to historical purchases.'}</p>
           </div>
         </div>
-        <button type="button" onClick={() => void load()} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><RefreshCw className="h-4 w-4" /> Refresh</button>
+        {tab !== 'purchases' && <button type="button" onClick={() => void load()} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><RefreshCw className="h-4 w-4" /> Refresh</button>}
       </header>
 
       {error && <div role="alert" className="mb-4 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
@@ -230,16 +231,17 @@ export const ProcurementAdminView: React.FC = () => {
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
           <button type="button" onClick={() => { setTab('suppliers'); setQuery(''); }} aria-pressed={tab === 'suppliers'} className={`rounded-md px-4 py-2 text-xs font-semibold ${tab === 'suppliers' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}><Building2 className="mr-1 inline h-4 w-4" /> Suppliers</button>
           <button type="button" onClick={() => { setTab('couriers'); setQuery(''); }} aria-pressed={tab === 'couriers'} className={`rounded-md px-4 py-2 text-xs font-semibold ${tab === 'couriers' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}><Truck className="mr-1 inline h-4 w-4" /> Couriers</button>
+          <button type="button" onClick={() => { setTab('purchases'); setError(''); setNotice(''); }} aria-pressed={tab === 'purchases'} className={`rounded-md px-4 py-2 text-xs font-semibold ${tab === 'purchases' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}><ShoppingCart className="mr-1 inline h-4 w-4" /> Purchases</button>
         </div>
-        <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Show archived</label>
+        {tab !== 'purchases' && <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Show archived</label>}
       </div>
 
-      <label className="mb-4 block max-w-md">
+      {tab !== 'purchases' && <label className="mb-4 block max-w-md">
         <span className="sr-only">Search {tab}</span>
         <input className={fieldClass} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'suppliers' ? 'Search supplier name, contact or phone' : 'Search courier name or contact'} />
-      </label>
+      </label>}
 
-      {loading ? <div role="status" className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading supplier and courier records…</div> : tab === 'suppliers' ? (
+      {tab === 'purchases' ? <PurchasesView /> : loading ? <div role="status" className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading supplier and courier records…</div> : tab === 'suppliers' ? (
         <div className="grid gap-5 lg:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.5fr)]">
           <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 p-3"><h2 className="text-sm font-bold">Suppliers</h2><button type="button" onClick={resetSupplier} className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white"><Plus className="h-3.5 w-3.5" /> New</button></div>

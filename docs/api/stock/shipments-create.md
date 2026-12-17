@@ -2,7 +2,7 @@
 
 ## ApiClient method
 
-`not_exposed` (backend-only in this increment).
+`createPurchaseShipment`.
 
 ## MCP tool
 
@@ -49,4 +49,4 @@ The receipt must belong to the purchase in the URL. A courier service, when supp
 
 ## Used by
 
-Backend purchase shipment API integration tests. A future purchase-management UI will use this route.
+The Procurement administration Purchases tab and backend purchase shipment API integration tests.

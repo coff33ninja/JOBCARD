@@ -38,6 +38,17 @@ import {
   CourierInput,
   CourierService,
   CourierServiceInput,
+  Purchase,
+  PurchaseInput,
+  PurchaseUpdateInput,
+  PurchaseLineInput,
+  PurchaseStatus,
+  PurchaseReceipt,
+  PurchaseReceiptResult,
+  ReceivePurchaseInput,
+  PurchaseShipment,
+  PurchaseShipmentInput,
+  PurchaseShipmentStatus,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -183,6 +194,46 @@ const CourierSchema = z.object({
   id: z.string(), name: z.string(), phone: z.string(), email: z.string(), accountNumber: z.string(),
   trackingUrl: z.string(), notes: z.string(), archivedAt: z.string().nullable(),
   createdAt: z.string(), updatedAt: z.string(), services: z.array(CourierServiceSchema),
+});
+
+
+const PurchaseLineSchema = z.object({
+  id: z.string(), purchaseId: z.string(), description: z.string(),
+  quantityOrdered: z.number().int(), quantityReceived: z.number().int(),
+  unitCostCents: z.number(), markupPercent: z.number().int(), notes: z.string(),
+});
+const PurchaseSchema = z.object({
+  id: z.string(), supplierId: z.string(), supplierName: z.string(), reference: z.string(),
+  supplierInvoiceNumber: z.string(), orderDate: z.string(), expectedDate: z.string().nullable(),
+  status: z.enum(['draft', 'ordered', 'partially_received', 'received', 'cancelled']),
+  currency: z.literal('ZAR'), notes: z.string(), lines: z.array(PurchaseLineSchema),
+  totalCents: z.number(), createdAt: z.string(), updatedAt: z.string(),
+});
+const PurchaseReceiptSchema = z.object({
+  id: z.string(), receivedAt: z.string(),
+  lines: z.array(z.object({
+    id: z.string(), purchaseLineId: z.string(), description: z.string(),
+    quantity: z.number().int(), stockItemId: z.string(),
+  })),
+});
+const PurchaseReceiptResultSchema = z.object({
+  receiptId: z.string(), receivedAt: z.string(), purchase: PurchaseSchema, items: z.array(StockItemSchema),
+});
+const PurchaseShipmentSchema = z.object({
+  id: z.string(), purchaseId: z.string(), receiptId: z.string(), courierId: z.string(),
+  courierName: z.string(), courierServiceId: z.string().nullable(), courierService: z.string().nullable(),
+  trackingUrl: z.string(), waybill: z.string(),
+  status: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']),
+  shippedAt: z.string().nullable(), expectedAt: z.string().nullable(), deliveredAt: z.string().nullable(),
+  chargeCents: z.number(), notes: z.string(), createdAt: z.string(), updatedAt: z.string(),
+  events: z.array(z.object({
+    id: z.string(), fromStatus: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']).nullable(),
+    toStatus: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']),
+    note: z.string(), occurredAt: z.string(),
+  })),
+  allocations: z.array(z.object({
+    stockItemId: z.string(), description: z.string(), quantity: z.number().int(), allocatedCents: z.number(),
+  })),
 });
 
 const StockAllocationResultSchema = z.object({
@@ -510,6 +561,69 @@ export class HttpApi implements ApiClient {
   async setCourierServiceArchived(id: string, archived: boolean): Promise<CourierService> {
     const action = archived ? 'archive' : 'restore';
     return this.request(`/stock/courier-services/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, CourierServiceSchema);
+  }
+
+
+  async listPurchases(filters: { supplierId?: string; status?: PurchaseStatus; from?: ISODate; to?: ISODate } = {}): Promise<Purchase[]> {
+    const params = new URLSearchParams();
+    if (filters.supplierId) params.set('supplierId', filters.supplierId);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.from) params.set('from', filters.from);
+    if (filters.to) params.set('to', filters.to);
+    const query = params.toString() ? '?' + params.toString() : '';
+    return this.request('/stock/purchases' + query, { method: 'GET' }, z.array(PurchaseSchema));
+  }
+
+  async createPurchase(input: PurchaseInput, idempotencyKey: string): Promise<Purchase> {
+    return this.request('/stock/purchases', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, PurchaseSchema);
+  }
+
+  async updatePurchase(id: string, input: PurchaseUpdateInput): Promise<Purchase> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(input) }, PurchaseSchema);
+  }
+
+  async setPurchaseStatus(id: string, status: 'ordered' | 'cancelled'): Promise<Purchase> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify({ status }) }, PurchaseSchema);
+  }
+
+  async addPurchaseLine(id: string, input: PurchaseLineInput): Promise<Purchase> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/lines', { method: 'POST', body: JSON.stringify(input) }, PurchaseSchema);
+  }
+
+  async updatePurchaseLine(id: string, lineId: string, input: PurchaseLineInput): Promise<Purchase> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/lines/' + encodeURIComponent(lineId), { method: 'PUT', body: JSON.stringify(input) }, PurchaseSchema);
+  }
+
+  async deletePurchaseLine(id: string, lineId: string): Promise<Purchase> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/lines/' + encodeURIComponent(lineId), { method: 'DELETE' }, PurchaseSchema);
+  }
+
+  async listPurchaseReceipts(id: string): Promise<PurchaseReceipt[]> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/receipts', { method: 'GET' }, z.array(PurchaseReceiptSchema));
+  }
+
+  async receivePurchase(id: string, input: ReceivePurchaseInput, idempotencyKey: string): Promise<PurchaseReceiptResult> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/receive', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, PurchaseReceiptResultSchema);
+  }
+
+  async listPurchaseShipments(id: string): Promise<PurchaseShipment[]> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/shipments', { method: 'GET' }, z.array(PurchaseShipmentSchema));
+  }
+
+  async createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/shipments', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, PurchaseShipmentSchema);
+  }
+
+  async setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note = ''): Promise<PurchaseShipment> {
+    return this.request('/stock/shipments/' + encodeURIComponent(id) + '/status', {
+      method: 'POST', body: JSON.stringify({ status, note }),
+    }, PurchaseShipmentSchema);
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

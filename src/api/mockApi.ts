@@ -38,6 +38,17 @@ import {
   CourierInput,
   CourierService,
   CourierServiceInput,
+  Purchase,
+  PurchaseInput,
+  PurchaseUpdateInput,
+  PurchaseLineInput,
+  PurchaseStatus,
+  PurchaseReceipt,
+  PurchaseReceiptResult,
+  ReceivePurchaseInput,
+  PurchaseShipment,
+  PurchaseShipmentInput,
+  PurchaseShipmentStatus,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -66,6 +77,12 @@ export class MockApi implements ApiClient {
   private readonly supplierIds = new Map<string, string>();
   private suppliers: Supplier[] = [];
   private couriers: Courier[] = [];
+  private purchases: Purchase[] = [];
+  private readonly purchaseReceipts = new Map<string, PurchaseReceipt[]>();
+  private readonly purchaseShipments = new Map<string, PurchaseShipment[]>();
+  private readonly purchaseIdempotency = new Map<string, { fingerprint: string; purchaseId: string }>();
+  private readonly receiptIdempotency = new Map<string, { fingerprint: string; result: PurchaseReceiptResult }>();
+  private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
@@ -425,6 +442,12 @@ export class MockApi implements ApiClient {
     if (!item) {
       throw new ApiError(404, 'NOT_FOUND', `Stock item ${itemId} not found`);
     }
+    const pendingShipment = [...this.purchaseReceipts.entries()].some(([purchaseId, receipts]) =>
+      receipts.some((receipt) => receipt.lines.some((line) => line.stockItemId === itemId) &&
+        (this.purchaseShipments.get(purchaseId) || []).some((shipment) =>
+          shipment.receiptId === receipt.id && shipment.status !== 'delivered' && shipment.status !== 'cancelled'))
+    );
+    if (pendingShipment) throw new ApiError(409, 'SHIPMENT_NOT_LANDED', 'Wait for the purchase shipment to be delivered before allocating this stock');
     if (quantity > item.quantityAvailable) {
       throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Requested quantity exceeds available stock');
     }
@@ -625,6 +648,270 @@ export class MockApi implements ApiClient {
     const services = [...courier.services]; services[serviceIndex] = updated;
     this.couriers[courierIndex] = { ...courier, services };
     return JSON.parse(JSON.stringify(updated));
+  }
+
+
+  async listPurchases(filters: { supplierId?: string; status?: PurchaseStatus; from?: ISODate; to?: ISODate } = {}): Promise<Purchase[]> {
+    return JSON.parse(JSON.stringify(this.purchases.filter((purchase) =>
+      (!filters.supplierId || purchase.supplierId === filters.supplierId) &&
+      (!filters.status || purchase.status === filters.status) &&
+      (!filters.from || purchase.orderDate >= filters.from) &&
+      (!filters.to || purchase.orderDate <= filters.to)
+    ).sort((a, b) => b.orderDate.localeCompare(a.orderDate) || b.reference.localeCompare(a.reference))));
+  }
+
+  async createPurchase(input: PurchaseInput, idempotencyKey: string): Promise<Purchase> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    }
+    const fingerprint = JSON.stringify(input);
+    const previous = this.purchaseIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different purchase');
+      const existing = this.purchases.find((purchase) => purchase.id === previous.purchaseId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The original purchase no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    const supplier = this.suppliers.find((item) => item.id === input.supplierId && !item.archivedAt);
+    if (!supplier) throw new ApiError(404, 'NOT_FOUND', 'Active supplier not found');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.orderDate) || !input.lines.length || input.lines.length > 100) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Purchase date and at least one purchase line are required');
+    }
+    if (input.expectedDate && input.expectedDate < input.orderDate) throw new ApiError(400, 'VALIDATION_FAILED', 'Expected date must be on or after the order date');
+    const now = new Date().toISOString();
+    const year = input.orderDate.slice(0, 4);
+    const sequence = this.purchases.filter((purchase) => purchase.reference.startsWith('PO-' + year + '-')).length + 1;
+    const id = 'mock-purchase-' + Date.now() + '-' + this.nextMockId++;
+    const lines = input.lines.map((line, index) => {
+      if (!line.description.trim() || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isInteger(line.unitCostCents) || line.unitCostCents <= 0 || ![8, 9, 10].includes(line.markupPercent)) {
+        throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line ' + (index + 1));
+      }
+      return { ...line, id: 'mock-purchase-line-' + Date.now() + '-' + this.nextMockId++, purchaseId: id, description: line.description.trim(), quantityOrdered: line.quantity, quantityReceived: 0, notes: line.notes || '' };
+    });
+    const purchase: Purchase = {
+      id, supplierId: supplier.id, supplierName: supplier.name, reference: 'PO-' + year + '-' + String(sequence).padStart(3, '0'),
+      supplierInvoiceNumber: input.supplierInvoiceNumber.trim(), orderDate: input.orderDate, expectedDate: input.expectedDate,
+      status: 'draft', currency: 'ZAR', notes: input.notes.trim(), lines,
+      totalCents: lines.reduce((total, line) => total + line.unitCostCents * line.quantityOrdered, 0),
+      createdAt: now, updatedAt: now,
+    };
+    this.purchases.push(purchase);
+    this.purchaseIdempotency.set(key, { fingerprint, purchaseId: id });
+    return JSON.parse(JSON.stringify(purchase));
+  }
+
+  async updatePurchase(id: string, input: PurchaseUpdateInput): Promise<Purchase> {
+    const index = this.purchases.findIndex((purchase) => purchase.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    const current = this.purchases[index];
+    if (current.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
+    if (input.expectedDate && input.expectedDate < current.orderDate) throw new ApiError(400, 'VALIDATION_FAILED', 'Expected date must be on or after order date');
+    const updated = { ...current, ...input, updatedAt: new Date().toISOString() };
+    this.purchases[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async setPurchaseStatus(id: string, status: 'ordered' | 'cancelled'): Promise<Purchase> {
+    const index = this.purchases.findIndex((purchase) => purchase.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    const current = this.purchases[index];
+    const allowed = (current.status === 'draft' && (status === 'ordered' || status === 'cancelled')) ||
+      ((current.status === 'ordered' || current.status === 'partially_received') && status === 'cancelled');
+    if (!allowed) throw new ApiError(409, 'PURCHASE_STATUS_CONFLICT', 'Purchase cannot make that status transition');
+    const updated = { ...current, status, updatedAt: new Date().toISOString() };
+    this.purchases[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async addPurchaseLine(id: string, input: PurchaseLineInput): Promise<Purchase> {
+    const purchase = this.purchases.find((item) => item.id === id);
+    if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    if (purchase.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
+    if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || ![8, 9, 10].includes(input.markupPercent)) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line');
+    }
+    const line = { ...input, id: 'mock-purchase-line-' + Date.now() + '-' + this.nextMockId++, purchaseId: id, description: input.description.trim(), quantityOrdered: input.quantity, quantityReceived: 0, notes: input.notes || '' };
+    purchase.lines.push(line);
+    purchase.totalCents += line.quantityOrdered * line.unitCostCents;
+    purchase.updatedAt = new Date().toISOString();
+    return JSON.parse(JSON.stringify(purchase));
+  }
+
+  async updatePurchaseLine(id: string, lineId: string, input: PurchaseLineInput): Promise<Purchase> {
+    const purchase = this.purchases.find((item) => item.id === id);
+    const line = purchase?.lines.find((item) => item.id === lineId);
+    if (!purchase || !line) throw new ApiError(404, 'NOT_FOUND', 'Purchase line not found');
+    if (purchase.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
+    if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || ![8, 9, 10].includes(input.markupPercent)) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line');
+    }
+    purchase.totalCents -= line.quantityOrdered * line.unitCostCents;
+    Object.assign(line, input, { description: input.description.trim(), quantityOrdered: input.quantity, quantityReceived: 0 });
+    purchase.totalCents += line.quantityOrdered * line.unitCostCents;
+    purchase.updatedAt = new Date().toISOString();
+    return JSON.parse(JSON.stringify(purchase));
+  }
+
+  async deletePurchaseLine(id: string, lineId: string): Promise<Purchase> {
+    const purchase = this.purchases.find((item) => item.id === id);
+    if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    if (purchase.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
+    const line = purchase.lines.find((item) => item.id === lineId);
+    if (!line) throw new ApiError(404, 'NOT_FOUND', 'Purchase line not found');
+    if (purchase.lines.length <= 1) throw new ApiError(409, 'PURCHASE_LINE_REQUIRED', 'A purchase must retain at least one line');
+    purchase.lines = purchase.lines.filter((item) => item.id !== lineId);
+    purchase.totalCents -= line.quantityOrdered * line.unitCostCents;
+    purchase.updatedAt = new Date().toISOString();
+    return JSON.parse(JSON.stringify(purchase));
+  }
+
+  async listPurchaseReceipts(id: string): Promise<PurchaseReceipt[]> {
+    if (!this.purchases.some((purchase) => purchase.id === id)) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    return JSON.parse(JSON.stringify(this.purchaseReceipts.get(id) || []));
+  }
+
+  async receivePurchase(id: string, input: ReceivePurchaseInput, idempotencyKey: string): Promise<PurchaseReceiptResult> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const fingerprint = JSON.stringify({ purchaseId: id, input });
+    const previous = this.receiptIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was used for a different receipt');
+      return JSON.parse(JSON.stringify(previous.result));
+    }
+    const purchase = this.purchases.find((item) => item.id === id);
+    if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    if (!['ordered', 'partially_received'].includes(purchase.status)) throw new ApiError(409, 'PURCHASE_NOT_RECEIVABLE', 'Only ordered or partially received purchases can receive stock');
+    if (!input.lines.length || input.lines.length > 100 || new Set(input.lines.map((line) => line.lineId)).size !== input.lines.length) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Add unique receipt lines');
+    }
+    const requested = input.lines.map((entry) => {
+      const line = purchase.lines.find((item) => item.id === entry.lineId);
+      if (!line || !Number.isInteger(entry.quantity) || entry.quantity < 1 || entry.quantity > line.quantityOrdered - line.quantityReceived) {
+        throw new ApiError(409, 'RECEIPT_QUANTITY_EXCEEDED', 'Receipt quantity exceeds the outstanding ordered quantity');
+      }
+      return { line, quantity: entry.quantity };
+    });
+    const receiptId = 'mock-receipt-' + Date.now() + '-' + this.nextMockId++;
+    const receivedAt = new Date().toISOString();
+    const supplier = this.suppliers.find((item) => item.id === purchase.supplierId);
+    const intakeId = 'mock-purchase-intake-' + receiptId;
+    const receiptLines: PurchaseReceipt['lines'] = [];
+    const items: StockItem[] = [];
+    for (const entry of requested) {
+      entry.line.quantityReceived += entry.quantity;
+      const stockItemId = 'mock-stock-' + Date.now() + '-' + this.nextMockId++;
+      const item: StockItem = {
+        id: stockItemId, intakeId, source: 'purchase', supplier: supplier?.name || purchase.supplierName,
+        supplierId: purchase.supplierId, couriered: false, courierCostCents: 0,
+        description: entry.line.description, quantityReceived: entry.quantity, quantityAvailable: entry.quantity,
+        unitCostCents: entry.line.unitCostCents, markupPercent: entry.line.markupPercent,
+        courierAllocatedCents: 0, createdAt: receivedAt,
+      };
+      this.stockItems.push(item);
+      items.push(item);
+      receiptLines.push({ id: 'mock-receipt-line-' + this.nextMockId++, purchaseLineId: entry.line.id, description: entry.line.description, quantity: entry.quantity, stockItemId });
+    }
+    const complete = purchase.lines.every((line) => line.quantityReceived >= line.quantityOrdered);
+    purchase.status = complete ? 'received' : 'partially_received';
+    purchase.updatedAt = receivedAt;
+    const receipt: PurchaseReceipt = { id: receiptId, receivedAt, lines: receiptLines };
+    const receipts = this.purchaseReceipts.get(id) || [];
+    receipts.push(receipt);
+    this.purchaseReceipts.set(id, receipts);
+    const result: PurchaseReceiptResult = { receiptId, receivedAt, purchase: JSON.parse(JSON.stringify(purchase)), items: JSON.parse(JSON.stringify(items)) };
+    this.receiptIdempotency.set(key, { fingerprint, result });
+    return JSON.parse(JSON.stringify(result));
+  }
+
+  async listPurchaseShipments(id: string): Promise<PurchaseShipment[]> {
+    if (!this.purchases.some((purchase) => purchase.id === id)) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    return JSON.parse(JSON.stringify(this.purchaseShipments.get(id) || []));
+  }
+
+  async createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const fingerprint = JSON.stringify({ purchaseId: id, input });
+    const previous = this.shipmentIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was used for a different shipment');
+      const existing = (this.purchaseShipments.get(id) || []).find((item) => item.id === previous.shipmentId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The original shipment no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    const purchase = this.purchases.find((item) => item.id === id);
+    const receipt = (this.purchaseReceipts.get(id) || []).find((item) => item.id === input.receiptId);
+    const courier = this.couriers.find((item) => item.id === input.courierId && !item.archivedAt);
+    if (!purchase || !receipt) throw new ApiError(404, 'NOT_FOUND', 'Purchase receipt not found');
+    if (!courier) throw new ApiError(404, 'NOT_FOUND', 'Active courier not found');
+    if ((this.purchaseShipments.get(id) || []).some((item) => item.receiptId === receipt.id)) throw new ApiError(409, 'RECEIPT_ALREADY_SHIPPED', 'This receipt already has a shipment');
+    if (receipt.lines.some((line) => this.stockAllocations.some((allocation) => allocation.itemId === line.stockItemId && !allocation.reversedAt))) {
+      throw new ApiError(409, 'SHIPMENT_STOCK_ALREADY_ALLOCATED', 'Reverse active stock allocations before adding freight');
+    }
+    const service = input.courierServiceId ? courier.services.find((item) => item.id === input.courierServiceId && !item.archivedAt) : undefined;
+    if (input.courierServiceId && !service) throw new ApiError(400, 'VALIDATION_FAILED', 'Courier service does not belong to the selected active courier');
+    if (!input.waybill.trim() || input.chargeCents < 0 || !Number.isInteger(input.chargeCents)) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid shipment details');
+    const now = new Date().toISOString();
+    const idValue = 'mock-shipment-' + Date.now() + '-' + this.nextMockId++;
+    const trackingUrl = courier.trackingUrl.includes('{waybill}') ? courier.trackingUrl.replaceAll('{waybill}', encodeURIComponent(input.waybill)) : '';
+    const shipment: PurchaseShipment = {
+      id: idValue, purchaseId: id, receiptId: receipt.id, courierId: courier.id, courierName: courier.name,
+      courierServiceId: service?.id || null, courierService: service?.name || null, trackingUrl,
+      waybill: input.waybill.trim(), status: 'booked', shippedAt: input.shippedAt || null, expectedAt: input.expectedAt || null,
+      deliveredAt: null, chargeCents: input.chargeCents, notes: input.notes.trim(), createdAt: now, updatedAt: now,
+      events: [{ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus: null, toStatus: 'booked', note: 'Shipment recorded', occurredAt: now }],
+      allocations: [],
+    };
+    const rows = this.purchaseShipments.get(id) || [];
+    rows.push(shipment);
+    this.purchaseShipments.set(id, rows);
+    this.shipmentIdempotency.set(key, { fingerprint, shipmentId: idValue });
+    return JSON.parse(JSON.stringify(shipment));
+  }
+
+  async setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note = ''): Promise<PurchaseShipment> {
+    for (const [purchaseId, rows] of this.purchaseShipments) {
+      const shipment = rows.find((item) => item.id === id);
+      if (!shipment) continue;
+      const allowed: Record<PurchaseShipmentStatus, PurchaseShipmentStatus[]> = {
+        booked: ['in_transit', 'cancelled'], in_transit: ['delivered', 'exception', 'cancelled'],
+        exception: ['in_transit', 'cancelled'], delivered: [], cancelled: [],
+      };
+      if (!allowed[shipment.status].includes(status)) throw new ApiError(409, 'SHIPMENT_STATUS_CONFLICT', 'Shipment cannot make that status transition');
+      if (note.length > 1000) throw new ApiError(400, 'VALIDATION_FAILED', 'Shipment status note is too long');
+      const now = new Date().toISOString();
+      if (status === 'delivered') {
+        const receipt = (this.purchaseReceipts.get(purchaseId) || []).find((item) => item.id === shipment.receiptId);
+        if (!receipt) throw new ApiError(409, 'NOT_FOUND', 'Shipment receipt not found');
+        const weights = receipt.lines.map((line) => {
+          const item = this.stockItems.find((stock) => stock.id === line.stockItemId);
+          return BigInt((item?.unitCostCents || 0) * line.quantity);
+        });
+        const total = weights.reduce((sum, weight) => sum + weight, 0n);
+        if (total <= 0n) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt has no positive stock value');
+        const shares = weights.map((weight) => Number((BigInt(shipment.chargeCents) * weight) / total));
+        let remainder = shipment.chargeCents - shares.reduce((sum, value) => sum + value, 0);
+        const remainders = weights.map((weight, index) => ({ index, value: (BigInt(shipment.chargeCents) * weight) % total })).sort((a, b) => a.value === b.value ? a.index - b.index : (a.value > b.value ? -1 : 1));
+        for (let i = 0; i < remainder; i++) shares[remainders[i].index]++;
+        receipt.lines.forEach((line, index) => {
+          const item = this.stockItems.find((stock) => stock.id === line.stockItemId);
+          if (!item) return;
+          item.couriered = true;
+          item.courierCostCents += shipment.chargeCents;
+          item.courierAllocatedCents += shares[index];
+          shipment.allocations.push({ stockItemId: item.id, description: item.description, quantity: line.quantity, allocatedCents: shares[index] });
+        });
+        shipment.deliveredAt = now;
+      }
+      const fromStatus = shipment.status;
+      shipment.status = status;
+      shipment.updatedAt = now;
+      shipment.events.push({ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus, toStatus: status, note, occurredAt: now });
+      return JSON.parse(JSON.stringify(shipment));
+    }
+    throw new ApiError(404, 'NOT_FOUND', 'Shipment not found');
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

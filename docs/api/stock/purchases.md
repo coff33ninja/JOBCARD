@@ -2,7 +2,7 @@
 
 ## ApiClient method
 
-No frontend ApiClient method yet. The current increment provides the authenticated Go HTTP API and backend service layer; the purchase screen and frontend client integration are a separate UI increment.
+The frontend ApiClient exposes `listPurchases`, `createPurchase`, `updatePurchase`, `setPurchaseStatus`, `addPurchaseLine`, `updatePurchaseLine`, `deletePurchaseLine`, `listPurchaseReceipts`, `receivePurchase`, `listPurchaseShipments`, `createPurchaseShipment`, and `setPurchaseShipmentStatus`.
 
 ## MCP tool
 
@@ -53,8 +53,8 @@ Create and update operations return the complete purchase object, including `ref
 - Purchase creation, edits, line changes, status transitions and receipts write audit events in the same database transaction.
 - Receiving requires an idempotency key, creates one stock intake per receipt, links every stock item to its purchase line, and records an immutable receipt/receipt-line history. Partial receipts are supported; the same line can be received again only up to its outstanding quantity.
 - Creation retries with a matching idempotency key return the original purchase; changed-payload key reuse is rejected.
-- Migration v24 adds shipment records and immutable status/cost-allocation ledgers. One shipment is supported per receipt. The actual courier charge is allocated by received stock value only when delivered; the allocation and audit history are transactional. See [shipment API details](shipments.md).
-- Supplier invoice/payment tracking, multiple parcels per receipt, alternative freight allocation bases, and purchase-management UI integration remain open.
+- Migration v24 adds shipment records and immutable status/cost-allocation ledgers. One shipment is supported per receipt. The actual courier charge is allocated by received stock value only when delivered; the allocation and audit history are transactional. Active stock allocations must be reversed before shipment creation, and stock linked to a pending shipment cannot be allocated until delivery or cancellation so client pricing cannot miss freight. See [shipment API details](shipments.md).
+- Supplier invoice/payment tracking, multiple parcels per receipt, and alternative freight allocation bases remain open.
 
 ## Example
 
@@ -73,4 +73,4 @@ Create and update operations return the complete purchase object, including `ref
 
 ## Used by
 
-Backend purchase-order API integration tests. A future Inventory/Purchases UI will use these routes.
+The Procurement administration Purchases tab, backend purchase-order API integration tests, and the frontend ApiClient contract.

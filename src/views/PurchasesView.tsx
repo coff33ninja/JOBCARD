@@ -1,0 +1,435 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, Plus, RefreshCw, Save, Truck } from 'lucide-react';
+import { getApiClient } from '../api/factory.ts';
+import {
+  Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
+  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier,
+} from '../api/types.ts';
+import { formatCents, parseRandsToCents } from '../domain/money.ts';
+import { getTodayISO } from '../domain/dates.ts';
+
+const keyFor = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
+const emptyLine = (): PurchaseLineInput => ({ description: '', quantity: 1, unitCostCents: 0, markupPercent: 8, notes: '' });
+const emptyPurchase = (): PurchaseInput => ({
+  supplierId: '', supplierInvoiceNumber: '', orderDate: getTodayISO(), expectedDate: null,
+  notes: '', lines: [emptyLine()],
+});
+const emptyShipment = (): PurchaseShipmentInput => ({
+  receiptId: '', courierId: '', courierServiceId: null, waybill: '', shippedAt: getTodayISO(),
+  expectedAt: null, chargeCents: 0, notes: '',
+});
+const field = 'w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100';
+const label = 'mb-1 block text-xs font-semibold text-slate-600';
+
+function StatusPill({ status }: { status: string }) {
+  const styles: Record<string, string> = {
+    draft: 'bg-slate-100 text-slate-700', ordered: 'bg-blue-50 text-blue-700',
+    partially_received: 'bg-amber-50 text-amber-800', received: 'bg-emerald-50 text-emerald-700',
+    cancelled: 'bg-rose-50 text-rose-700', booked: 'bg-slate-100 text-slate-700',
+    in_transit: 'bg-blue-50 text-blue-700', delivered: 'bg-emerald-50 text-emerald-700',
+    exception: 'bg-amber-50 text-amber-800',
+  };
+  return <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${styles[status] || 'bg-slate-100 text-slate-700'}`}>{status.replaceAll('_', ' ')}</span>;
+}
+
+function dateTime(value: string) {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+export const PurchasesView: React.FC = () => {
+  const api = getApiClient();
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [couriers, setCouriers] = useState<Courier[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [selected, setSelected] = useState<Purchase | null>(null);
+  const [receipts, setReceipts] = useState<PurchaseReceipt[]>([]);
+  const [shipments, setShipments] = useState<PurchaseShipment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [supplierFilter, setSupplierFilter] = useState('all');
+  const [showCreate, setShowCreate] = useState(false);
+  const [createForm, setCreateForm] = useState<PurchaseInput>(emptyPurchase());
+  const [createKey, setCreateKey] = useState(() => keyFor('purchase'));
+  const [headerForm, setHeaderForm] = useState({ supplierInvoiceNumber: '', expectedDate: '', notes: '' });
+  const [lineForm, setLineForm] = useState<PurchaseLineInput>(emptyLine());
+  const [editingLineId, setEditingLineId] = useState('');
+  const [receiveQuantities, setReceiveQuantities] = useState<Record<string, string>>({});
+  const [receiveKey, setReceiveKey] = useState(() => keyFor('receipt'));
+  const [shipmentForm, setShipmentForm] = useState<PurchaseShipmentInput>(emptyShipment());
+  const [shipmentCharge, setShipmentCharge] = useState('0.00');
+  const [shipmentKey, setShipmentKey] = useState(() => keyFor('shipment'));
+
+  const loadDetails = useCallback(async (purchase: Purchase | null) => {
+    if (!purchase) {
+      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]);
+      return;
+    }
+    setSelected(purchase); setSelectedId(purchase.id);
+    setHeaderForm({
+      supplierInvoiceNumber: purchase.supplierInvoiceNumber,
+      expectedDate: purchase.expectedDate || '',
+      notes: purchase.notes,
+    });
+    const [receiptRows, shipmentRows] = await Promise.all([
+      api.listPurchaseReceipts(purchase.id),
+      api.listPurchaseShipments(purchase.id),
+    ]);
+    setReceipts(receiptRows);
+    setShipments(shipmentRows);
+    setReceiveQuantities(Object.fromEntries(purchase.lines.map((line) => [line.id, String(Math.max(0, line.quantityOrdered - line.quantityReceived))])));
+    setReceiveKey(keyFor('receipt'));
+    setShipmentForm((current) => ({ ...emptyShipment(), courierId: couriers.find((courier) => !courier.archivedAt)?.id || '', receiptId: receiptRows.find((receipt) => !shipmentRows.some((shipment) => shipment.receiptId === receipt.id))?.id || '' }));
+    setShipmentCharge('0.00');
+    setShipmentKey(keyFor('shipment'));
+  }, [api, couriers]);
+
+  const load = useCallback(async (preferredId = selectedId) => {
+    setLoading(true); setError('');
+    try {
+      const [purchaseRows, supplierRows, courierRows] = await Promise.all([
+        api.listPurchases(), api.listSuppliers(), api.listCouriers(),
+      ]);
+      setPurchases(purchaseRows); setSuppliers(supplierRows); setCouriers(courierRows);
+      const next = purchaseRows.find((purchase) => purchase.id === preferredId) || purchaseRows[0] || null;
+      await loadDetails(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load purchase records.');
+    } finally { setLoading(false); }
+  }, [api, selectedId, loadDetails]);
+
+  useEffect(() => { void load(''); }, []); // initial load only
+
+  const visiblePurchases = useMemo(() => purchases.filter((purchase) =>
+    (statusFilter === 'all' || purchase.status === statusFilter) &&
+    (supplierFilter === 'all' || purchase.supplierId === supplierFilter) &&
+    (!query.trim() || [purchase.reference, purchase.supplierName, purchase.supplierInvoiceNumber].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())))
+  ), [purchases, statusFilter, supplierFilter, query]);
+
+  const activeCouriers = couriers.filter((courier) => !courier.archivedAt);
+  const selectedCourier = activeCouriers.find((courier) => courier.id === shipmentForm.courierId);
+  const activeServices = selectedCourier?.services.filter((service) => !service.archivedAt) || [];
+  const unshippedReceipts = receipts.filter((receipt) => !shipments.some((shipment) => shipment.receiptId === receipt.id));
+  const outstandingLines = (selected?.lines || []).filter((line) => line.quantityOrdered > line.quantityReceived);
+
+  const refresh = async () => { await load(selectedId); setNotice('Purchase records refreshed.'); };
+
+  const updateCreateForm = (patch: Partial<PurchaseInput>) => {
+    setCreateForm((current) => ({ ...current, ...patch }));
+    setCreateKey(keyFor('purchase'));
+  };
+  const updateCreateLine = (index: number, patch: Partial<PurchaseLineInput>) => {
+    setCreateForm((current) => ({ ...current, lines: current.lines.map((line, i) => i === index ? { ...line, ...patch } : line) }));
+    setCreateKey(keyFor('purchase'));
+  };
+
+  const saveNewPurchase = async () => {
+    if (!createForm.supplierId) { setError('Choose a supplier before creating the purchase.'); return; }
+    if (!createForm.lines.length || createForm.lines.some((line) => !line.description.trim() || line.quantity < 1 || line.unitCostCents <= 0 || ![8, 9, 10].includes(line.markupPercent))) {
+      setError('Complete every purchase line with a description, quantity, unit cost and 8–10% markup.'); return;
+    }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const created = await api.createPurchase(createForm, createKey);
+      setShowCreate(false); setCreateForm(emptyPurchase()); setCreateKey(keyFor('purchase'));
+      await load(created.id);
+      setNotice(`Purchase ${created.reference} created as a draft.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not create purchase.'); }
+    finally { setSaving(false); }
+  };
+
+  const saveHeader = async () => {
+    if (!selected) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const updated = await api.updatePurchase(selected.id, {
+        supplierInvoiceNumber: headerForm.supplierInvoiceNumber,
+        expectedDate: headerForm.expectedDate || null,
+        notes: headerForm.notes,
+      });
+      setPurchases((current) => current.map((item) => item.id === updated.id ? updated : item));
+      await loadDetails(updated);
+      setNotice('Purchase details saved.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not update purchase.'); }
+    finally { setSaving(false); }
+  };
+
+  const changePurchaseStatus = async (status: 'ordered' | 'cancelled') => {
+    if (!selected) return;
+    const prompt = status === 'ordered'
+      ? 'Place this purchase order? Its lines become locked after ordering.'
+      : 'Cancel this purchase? Any stock already received will remain in inventory.';
+    if (!window.confirm(prompt)) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const updated = await api.setPurchaseStatus(selected.id, status);
+      setPurchases((current) => current.map((item) => item.id === updated.id ? updated : item));
+      await loadDetails(updated);
+      setNotice(status === 'ordered' ? 'Purchase order placed.' : 'Purchase cancelled. Received stock was preserved.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not change purchase status.'); }
+    finally { setSaving(false); }
+  };
+
+  const saveLine = async () => {
+    if (!selected) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const updated = editingLineId
+        ? await api.updatePurchaseLine(selected.id, editingLineId, lineForm)
+        : await api.addPurchaseLine(selected.id, lineForm);
+      setPurchases((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setEditingLineId(''); setLineForm(emptyLine());
+      await loadDetails(updated);
+      setNotice(editingLineId ? 'Purchase line updated.' : 'Purchase line added.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not save purchase line.'); }
+    finally { setSaving(false); }
+  };
+
+  const editLine = (line: Purchase['lines'][number]) => {
+    setEditingLineId(line.id);
+    setLineForm({ description: line.description, quantity: line.quantityOrdered, unitCostCents: line.unitCostCents, markupPercent: line.markupPercent, notes: line.notes });
+  };
+
+  const deleteLine = async (lineId: string) => {
+    if (!selected || !window.confirm('Remove this line from the draft purchase?')) return;
+    setSaving(true); setError('');
+    try {
+      const updated = await api.deletePurchaseLine(selected.id, lineId);
+      setPurchases((current) => current.map((item) => item.id === updated.id ? updated : item));
+      await loadDetails(updated);
+      setNotice('Purchase line removed.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not remove purchase line.'); }
+    finally { setSaving(false); }
+  };
+
+  const receiveStock = async () => {
+    if (!selected) return;
+    const lines = selected.lines.map((line) => ({ lineId: line.id, quantity: Number(receiveQuantities[line.id] || 0) })).filter((line) => line.quantity > 0);
+    if (!lines.length || lines.some((line) => !Number.isInteger(line.quantity))) { setError('Enter at least one whole-unit quantity to receive.'); return; }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const result = await api.receivePurchase(selected.id, { lines }, receiveKey);
+      setPurchases((current) => current.map((item) => item.id === result.purchase.id ? result.purchase : item));
+      await loadDetails(result.purchase);
+      setNotice(`Receipt posted. ${result.items.length} stock item record(s) added to inventory.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not receive purchase stock.'); }
+    finally { setSaving(false); }
+  };
+
+  const updateShipmentForm = (patch: Partial<PurchaseShipmentInput>) => {
+    setShipmentForm((current) => ({ ...current, ...patch }));
+    setShipmentKey(keyFor('shipment'));
+  };
+
+  const createShipment = async () => {
+    if (!selected) return;
+    if (!shipmentForm.receiptId || !shipmentForm.courierId || !shipmentForm.waybill.trim()) {
+      setError('Choose a receipt and courier, then enter the waybill.'); return;
+    }
+    const normalizedCharge = shipmentCharge.trim().replace(/^R\s*/i, '');
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(normalizedCharge)) {
+      setError('Enter a valid courier charge in rand, for example 125.50.');
+      return;
+    }
+    const chargeCents = parseRandsToCents(normalizedCharge);
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const created = await api.createPurchaseShipment(selected.id, { ...shipmentForm, chargeCents }, shipmentKey);
+      setShipmentForm(emptyShipment()); setShipmentCharge('0.00'); setShipmentKey(keyFor('shipment'));
+      await loadDetails(selected);
+      setNotice(`Shipment ${created.waybill} recorded. Freight will be posted when it is marked delivered.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not record shipment.'); }
+    finally { setSaving(false); }
+  };
+
+  const changeShipmentStatus = async (shipment: PurchaseShipment, status: PurchaseShipmentStatus) => {
+    const action = status === 'delivered'
+      ? 'Mark this shipment delivered and post its courier charge to the received stock? This also unlocks stock allocation.'
+      : `Change shipment status to ${status.replaceAll('_', ' ')}?`;
+    if (!window.confirm(action)) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      await api.setPurchaseShipmentStatus(shipment.id, status, status === 'delivered' ? 'Marked delivered in JobCard' : '');
+      await loadDetails(selected);
+      setNotice(status === 'delivered' ? 'Shipment delivered. Courier cost allocated to received stock.' : `Shipment marked ${status.replaceAll('_', ' ')}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not update shipment status.'); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Purchase orders</h2>
+          <p className="mt-1 text-sm text-slate-500">Create supplier orders, receive stock, track courier waybills and post landed freight costs.</p>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" onClick={() => void refresh()} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"><RefreshCw className="h-4 w-4" /> Refresh</button>
+          <button type="button" onClick={() => { setShowCreate((value) => !value); setError(''); }} className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"><Plus className="h-4 w-4" /> New purchase</button>
+        </div>
+      </header>
+
+      {error && <div role="alert" className="mb-4 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>}
+      {notice && <div role="status" className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
+
+      {showCreate && (
+        <section className="mb-5 rounded-lg border border-indigo-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="mb-4 flex items-center justify-between"><h3 className="text-sm font-bold">New supplier purchase</h3><button type="button" onClick={() => setShowCreate(false)} className="text-xs font-semibold text-slate-500 hover:text-slate-800">Close</button></div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label><span className={label}>Supplier *</span><select className={field} value={createForm.supplierId} onChange={(event) => updateCreateForm({ supplierId: event.target.value })}><option value="">Select supplier…</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label>
+            <label><span className={label}>Order date *</span><input type="date" className={field} value={createForm.orderDate} onChange={(event) => updateCreateForm({ orderDate: event.target.value })} /></label>
+            <label><span className={label}>Expected date</span><input type="date" className={field} min={createForm.orderDate} value={createForm.expectedDate || ''} onChange={(event) => updateCreateForm({ expectedDate: event.target.value || null })} /></label>
+            <label><span className={label}>Supplier invoice / reference</span><input className={field} value={createForm.supplierInvoiceNumber} onChange={(event) => updateCreateForm({ supplierInvoiceNumber: event.target.value })} /></label>
+            <label className="sm:col-span-2 lg:col-span-4"><span className={label}>Notes</span><textarea rows={2} className={field} value={createForm.notes} onChange={(event) => updateCreateForm({ notes: event.target.value })} /></label>
+          </div>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-xs">
+              <thead className="border-b border-slate-200 text-slate-500"><tr><th className="py-2 pr-2">Description</th><th className="py-2 pr-2">Qty</th><th className="py-2 pr-2">Unit cost (R)</th><th className="py-2 pr-2">Markup</th><th className="py-2 pr-2">Line total</th><th /></tr></thead>
+              <tbody>{createForm.lines.map((line, index) => <tr key={index} className="border-b border-slate-100">
+                <td className="py-2 pr-2"><input aria-label={`Description for purchase line ${index + 1}`} className={field} value={line.description} onChange={(event) => updateCreateLine(index, { description: event.target.value })} placeholder="Stock item description" /></td>
+                <td className="py-2 pr-2"><input aria-label={`Quantity for purchase line ${index + 1}`} type="number" min="1" step="1" className={field} value={line.quantity} onChange={(event) => updateCreateLine(index, { quantity: Number(event.target.value) })} /></td>
+                <td className="py-2 pr-2"><input aria-label={`Unit cost in rand for purchase line ${index + 1}`} inputMode="decimal" className={field} value={(line.unitCostCents / 100).toFixed(2)} onChange={(event) => updateCreateLine(index, { unitCostCents: parseRandsToCents(event.target.value) })} /></td>
+                <td className="py-2 pr-2"><select aria-label={`Markup for purchase line ${index + 1}`} className={field} value={line.markupPercent} onChange={(event) => updateCreateLine(index, { markupPercent: Number(event.target.value) })}><option value={8}>8%</option><option value={9}>9%</option><option value={10}>10%</option></select></td>
+                <td className="whitespace-nowrap py-2 pr-2 font-semibold">{formatCents(line.quantity * line.unitCostCents)}</td>
+                <td className="py-2 text-right"><button type="button" disabled={createForm.lines.length <= 1} onClick={() => { updateCreateForm({ lines: createForm.lines.filter((_, i) => i !== index) }); }} className="text-rose-600 disabled:opacity-30">Remove</button></td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <button type="button" onClick={() => updateCreateForm({ lines: [...createForm.lines, emptyLine()] })} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700"><Plus className="h-3.5 w-3.5" /> Add line</button>
+            <div className="flex items-center gap-4"><span className="text-xs text-slate-500">Purchase total</span><strong className="text-lg">{formatCents(createForm.lines.reduce((sum, line) => sum + line.quantity * line.unitCostCents, 0))}</strong><button type="button" onClick={() => void saveNewPurchase()} disabled={saving || !suppliers.length} className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"><Save className="h-4 w-4" /> Create draft</button></div>
+          </div>
+        </section>
+      )}
+
+      <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(280px,0.75fr)_minmax(0,1.6fr)]">
+        <section className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <div className="border-b border-slate-200 p-3">
+            <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold">Purchase register</h3><span className="text-[10px] text-slate-400">{visiblePurchases.length} records</span></div>
+            <input className={field} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search PO, supplier or invoice…" />
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <select className={field} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="draft">Draft</option><option value="ordered">Ordered</option><option value="partially_received">Part received</option><option value="received">Received</option><option value="cancelled">Cancelled</option></select>
+              <select className={field} value={supplierFilter} onChange={(event) => setSupplierFilter(event.target.value)}><option value="all">All suppliers</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select>
+            </div>
+          </div>
+          {loading ? <div role="status" className="p-8 text-center text-xs text-slate-500">Loading purchases…</div> : (
+            <div className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto">
+              {visiblePurchases.map((purchase) => <button key={purchase.id} type="button" onClick={() => { void loadDetails(purchase).catch((err) => setError(err instanceof Error ? err.message : 'Could not load purchase details.')); setNotice(''); setError(''); }} className={`block w-full px-4 py-3 text-left hover:bg-slate-50 ${selectedId === purchase.id ? 'bg-indigo-50' : ''}`}>
+                <div className="flex items-center justify-between gap-2"><strong className="text-sm text-slate-800">{purchase.reference}</strong><StatusPill status={purchase.status} /></div>
+                <div className="mt-1 text-xs text-slate-600">{purchase.supplierName}</div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-400"><span>{purchase.orderDate}</span><span className="font-semibold text-slate-600">{formatCents(purchase.totalCents)}</span></div>
+              </button>)}
+              {visiblePurchases.length === 0 && <p className="p-6 text-center text-xs text-slate-500">No purchase orders match these filters.</p>}
+            </div>
+          )}
+        </section>
+
+        <section className="min-w-0 space-y-5">
+          {!selected ? <div className="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center"><ClipboardList className="mx-auto h-8 w-8 text-slate-300" /><p className="mt-3 text-sm font-semibold text-slate-700">Select a purchase order</p><p className="mt-1 text-xs text-slate-500">Choose a record from the register or create a new purchase.</p></div> : (
+            <>
+              <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div><div className="flex flex-wrap items-center gap-2"><h3 className="text-lg font-bold">{selected.reference}</h3><StatusPill status={selected.status} /></div><p className="mt-1 text-sm text-slate-600">{selected.supplierName} · Ordered {selected.orderDate}</p><p className="mt-1 text-xs text-slate-500">{selected.lines.length} line(s) · {formatCents(selected.totalCents)}</p></div>
+                  <div className="flex flex-wrap gap-2">
+                    {selected.status === 'draft' && <button type="button" onClick={() => void changePurchaseStatus('ordered')} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Place order</button>}
+                    {['draft', 'ordered', 'partially_received'].includes(selected.status) && <button type="button" onClick={() => void changePurchaseStatus('cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 disabled:opacity-50">Cancel purchase</button>}
+                  </div>
+                </div>
+                {selected.status === 'draft' ? (
+                  <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                    <label><span className={label}>Supplier invoice / reference</span><input className={field} value={headerForm.supplierInvoiceNumber} onChange={(event) => setHeaderForm({ ...headerForm, supplierInvoiceNumber: event.target.value })} /></label>
+                    <label><span className={label}>Expected date</span><input type="date" min={selected.orderDate} className={field} value={headerForm.expectedDate} onChange={(event) => setHeaderForm({ ...headerForm, expectedDate: event.target.value })} /></label>
+                    <label className="sm:col-span-2"><span className={label}>Notes</span><textarea rows={2} className={field} value={headerForm.notes} onChange={(event) => setHeaderForm({ ...headerForm, notes: event.target.value })} /></label>
+                    <div className="sm:col-span-2 flex justify-end"><button type="button" onClick={() => void saveHeader()} disabled={saving} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50">Save details</button></div>
+                  </div>
+                ) : (
+                  <div className="mt-4 grid gap-2 border-t border-slate-100 pt-3 text-xs sm:grid-cols-3">
+                    <div><span className="block text-slate-400">Supplier invoice</span><strong>{selected.supplierInvoiceNumber || 'Not recorded'}</strong></div>
+                    <div><span className="block text-slate-400">Expected date</span><strong>{selected.expectedDate || 'Not set'}</strong></div>
+                    <div><span className="block text-slate-400">Notes</span><strong className="font-medium">{selected.notes || 'None'}</strong></div>
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
+                <div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-bold">Purchase lines</h3><span className="text-xs text-slate-500">{formatCents(selected.totalCents)}</span></div>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[560px] text-left text-xs">
+                    <thead className="border-b border-slate-200 text-slate-500"><tr><th className="py-2 pr-2">Item</th><th className="py-2 pr-2">Ordered</th><th className="py-2 pr-2">Received</th><th className="py-2 pr-2">Unit cost</th><th className="py-2 pr-2">Line total</th>{selected.status === 'draft' && <th />}</tr></thead>
+                    <tbody>{selected.lines.map((line) => <tr key={line.id} className="border-b border-slate-100"><td className="py-2 pr-2"><strong>{line.description}</strong><div className="text-[10px] text-slate-400">{line.markupPercent}% markup</div></td><td className="py-2 pr-2">{line.quantityOrdered}</td><td className="py-2 pr-2">{line.quantityReceived}</td><td className="py-2 pr-2">{formatCents(line.unitCostCents)}</td><td className="py-2 pr-2 font-semibold">{formatCents(line.unitCostCents * line.quantityOrdered)}</td>{selected.status === 'draft' && <td className="whitespace-nowrap py-2 text-right"><button type="button" aria-label={`Edit ${line.description}`} onClick={() => editLine(line)} className="mr-2 font-semibold text-indigo-700">Edit</button><button type="button" aria-label={`Remove ${line.description}`} onClick={() => void deleteLine(line.id)} disabled={selected.lines.length <= 1 || saving} className="font-semibold text-rose-600 disabled:opacity-30">Remove</button></td>}</tr>)}</tbody>
+                  </table>
+                </div>
+                {selected.status === 'draft' && <div className="mt-4 border-t border-slate-100 pt-4">
+                  <h4 className="mb-2 text-xs font-bold">{editingLineId ? 'Edit purchase line' : 'Add purchase line'}</h4>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                    <label className="lg:col-span-2"><span className={label}>Description</span><input className={field} value={lineForm.description} onChange={(event) => setLineForm({ ...lineForm, description: event.target.value })} /></label>
+                    <label><span className={label}>Quantity</span><input type="number" min="1" className={field} value={lineForm.quantity} onChange={(event) => setLineForm({ ...lineForm, quantity: Number(event.target.value) })} /></label>
+                    <label><span className={label}>Unit cost (R)</span><input inputMode="decimal" className={field} value={(lineForm.unitCostCents / 100).toFixed(2)} onChange={(event) => setLineForm({ ...lineForm, unitCostCents: parseRandsToCents(event.target.value) })} /></label>
+                    <label><span className={label}>Markup</span><select className={field} value={lineForm.markupPercent} onChange={(event) => setLineForm({ ...lineForm, markupPercent: Number(event.target.value) })}><option value={8}>8%</option><option value={9}>9%</option><option value={10}>10%</option></select></label>
+                  </div>
+                  <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => { setEditingLineId(''); setLineForm(emptyLine()); }} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Reset</button><button type="button" onClick={() => void saveLine()} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{editingLineId ? 'Save line' : 'Add line'}</button></div>
+                </div>}
+              </section>
+
+              {['ordered', 'partially_received'].includes(selected.status) && (
+                <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
+                  <div className="mb-3 flex items-center gap-2"><PackageCheck className="h-4 w-4 text-indigo-600" /><h3 className="text-sm font-bold">Receive stock</h3></div>
+                  <p className="mb-3 text-xs text-slate-500">Enter the quantities arriving in this delivery. Each receipt creates traceable stock entries.</p>
+                  <div className="overflow-x-auto"><table className="w-full min-w-[500px] text-left text-xs"><thead className="border-b border-slate-200 text-slate-500"><tr><th className="py-2">Item</th><th>Outstanding</th><th className="w-36">Receive now</th></tr></thead><tbody>{outstandingLines.map((line) => <tr key={line.id} className="border-b border-slate-100"><td className="py-2 pr-2 font-semibold">{line.description}</td><td>{line.quantityOrdered - line.quantityReceived}</td><td><input aria-label={`Quantity to receive for ${line.description}`} type="number" min="0" max={line.quantityOrdered - line.quantityReceived} step="1" className={field} value={receiveQuantities[line.id] ?? '0'} onChange={(event) => { setReceiveQuantities((current) => ({ ...current, [line.id]: event.target.value })); setReceiveKey(keyFor('receipt')); }} /></td></tr>)}</tbody></table></div>
+                  <div className="mt-3 flex justify-end"><button type="button" onClick={() => void receiveStock()} disabled={saving || !outstandingLines.length} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Post receipt to inventory</button></div>
+                </section>
+              )}
+
+              <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
+                <div className="mb-3 flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Receipts & courier shipments</h3><span className="text-xs text-slate-500">{receipts.length} receipt(s) · {shipments.length} shipment(s)</span></div>
+                {receipts.length === 0 ? <p className="rounded-md bg-slate-50 p-4 text-xs text-slate-500">No stock receipts recorded yet.</p> : <div className="space-y-3">
+                  {receipts.map((receipt) => {
+                    const shipment = shipments.find((item) => item.receiptId === receipt.id);
+                    return <div key={receipt.id} className="rounded-md border border-slate-200 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-xs">Receipt {receipt.id.slice(-8)}</strong><span className="ml-2 text-[10px] text-slate-400">{dateTime(receipt.receivedAt)}</span></div>{shipment ? <StatusPill status={shipment.status} /> : <span className="text-[10px] font-semibold text-amber-700">Shipment not recorded</span>}</div>
+                      <ul className="mt-2 space-y-1 text-xs text-slate-600">{receipt.lines.map((line) => <li key={line.id} className="flex justify-between gap-2"><span>{line.description}</span><span className="font-semibold">× {line.quantity}</span></li>)}</ul>
+                      {shipment && <div className="mt-3 border-t border-slate-100 pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-xs">{shipment.courierName} · {shipment.waybill}</strong><div className="mt-1 text-[10px] text-slate-500">Courier charge {formatCents(shipment.chargeCents)}{shipment.expectedAt ? ` · Expected ${shipment.expectedAt}` : ''}</div></div>{shipment.trackingUrl && <a href={shipment.trackingUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:underline">Track <ExternalLink className="h-3 w-3" /></a>}</div>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {shipment.status === 'booked' && <><button type="button" onClick={() => void changeShipmentStatus(shipment, 'in_transit')} disabled={saving} className="rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold">Mark in transit</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">Cancel shipment</button></>}
+                          {shipment.status === 'in_transit' && <><button type="button" onClick={() => void changeShipmentStatus(shipment, 'delivered')} disabled={saving} className="rounded-md bg-emerald-600 px-2.5 py-1.5 text-[10px] font-semibold text-white">Mark delivered & post freight</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'exception')} disabled={saving} className="rounded-md border border-amber-300 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800">Report exception</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">Cancel shipment</button></>}
+                          {shipment.status === 'exception' && <><button type="button" onClick={() => void changeShipmentStatus(shipment, 'in_transit')} disabled={saving} className="rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold">Resume transit</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">Cancel shipment</button></>}
+                        </div>
+                        {shipment.allocations.length > 0 && <div className="mt-3 rounded bg-emerald-50 p-3"><div className="mb-2 flex items-center gap-2 text-xs font-bold text-emerald-800"><CheckCircle2 className="h-4 w-4" /> Landed cost allocated</div>{shipment.allocations.map((allocation) => <div key={allocation.stockItemId} className="flex justify-between gap-2 text-[11px] text-emerald-900"><span>{allocation.description} × {allocation.quantity}</span><strong>{formatCents(allocation.allocatedCents)}</strong></div>)}</div>}
+                        <div className="mt-3 border-t border-slate-100 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Status history</p>{shipment.events.map((event) => <div key={event.id} className="flex flex-wrap items-center justify-between gap-2 py-1 text-[10px] text-slate-500"><span><strong className="text-slate-700">{event.toStatus.replaceAll('_', ' ')}</strong>{event.note ? ` · ${event.note}` : ''}</span><span>{dateTime(event.occurredAt)}</span></div>)}</div>
+                      </div>}
+                    </div>;
+                  })}
+                </div>}
+
+                {unshippedReceipts.length > 0 && selected.status !== 'cancelled' && (
+                  <div className="mt-4 border-t border-slate-100 pt-4">
+                    <div className="mb-3 flex items-center gap-2"><Truck className="h-4 w-4 text-indigo-600" /><h4 className="text-xs font-bold">Record courier shipment</h4></div>
+                    {activeCouriers.length === 0 ? <p className="text-xs text-slate-500">Add an active courier in the Couriers tab before recording shipments.</p> : (
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <label><span className={label}>Purchase receipt *</span><select className={field} value={shipmentForm.receiptId} onChange={(event) => updateShipmentForm({ receiptId: event.target.value })}>{unshippedReceipts.map((receipt) => <option key={receipt.id} value={receipt.id}>{receipt.id.slice(-8)} · {receipt.lines.length} line(s)</option>)}</select></label>
+                        <label><span className={label}>Courier *</span><select className={field} value={shipmentForm.courierId} onChange={(event) => updateShipmentForm({ courierId: event.target.value, courierServiceId: null })}><option value="">Select courier…</option>{activeCouriers.map((courier) => <option key={courier.id} value={courier.id}>{courier.name}</option>)}</select></label>
+                        <label><span className={label}>Courier service</span><select className={field} value={shipmentForm.courierServiceId || ''} onChange={(event) => updateShipmentForm({ courierServiceId: event.target.value || null })}><option value="">Not specified</option>{activeServices.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label>
+                        <label><span className={label}>Waybill / tracking number *</span><input className={field} value={shipmentForm.waybill} onChange={(event) => updateShipmentForm({ waybill: event.target.value })} /></label>
+                        <label><span className={label}>Actual courier charge (R)</span><input inputMode="decimal" className={field} value={shipmentCharge} onChange={(event) => { setShipmentCharge(event.target.value); setShipmentKey(keyFor('shipment')); }} /></label>
+                        <label><span className={label}>Shipped date</span><input type="date" className={field} value={shipmentForm.shippedAt || ''} onChange={(event) => updateShipmentForm({ shippedAt: event.target.value || null })} /></label>
+                        <label><span className={label}>Expected delivery</span><input type="date" min={shipmentForm.shippedAt || undefined} className={field} value={shipmentForm.expectedAt || ''} onChange={(event) => updateShipmentForm({ expectedAt: event.target.value || null })} /></label>
+                        <label className="sm:col-span-2 lg:col-span-3"><span className={label}>Shipment notes</span><input className={field} value={shipmentForm.notes} onChange={(event) => updateShipmentForm({ notes: event.target.value })} /></label>
+                      </div>
+                    )}
+                    {activeCouriers.length > 0 && <div className="mt-3 flex justify-end"><button type="button" onClick={() => void createShipment()} disabled={saving || !unshippedReceipts.length} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save shipment</button></div>}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};

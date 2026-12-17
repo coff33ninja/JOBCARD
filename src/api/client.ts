@@ -36,6 +36,17 @@ import {
   CourierInput,
   CourierService,
   CourierServiceInput,
+  Purchase,
+  PurchaseInput,
+  PurchaseUpdateInput,
+  PurchaseLineInput,
+  PurchaseStatus,
+  PurchaseReceipt,
+  PurchaseReceiptResult,
+  ReceivePurchaseInput,
+  PurchaseShipment,
+  PurchaseShipmentInput,
+  PurchaseShipmentStatus,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -124,6 +135,18 @@ export interface ApiClient {
   createCourierService(courierId: string, input: CourierServiceInput): Promise<CourierService>;
   updateCourierService(id: string, input: CourierServiceInput): Promise<CourierService>;
   setCourierServiceArchived(id: string, archived: boolean): Promise<CourierService>;
+  listPurchases(filters?: { supplierId?: string; status?: PurchaseStatus; from?: ISODate; to?: ISODate }): Promise<Purchase[]>;
+  createPurchase(input: PurchaseInput, idempotencyKey: string): Promise<Purchase>;
+  updatePurchase(id: string, input: PurchaseUpdateInput): Promise<Purchase>;
+  setPurchaseStatus(id: string, status: "ordered" | "cancelled"): Promise<Purchase>;
+  addPurchaseLine(id: string, input: PurchaseLineInput): Promise<Purchase>;
+  updatePurchaseLine(id: string, lineId: string, input: PurchaseLineInput): Promise<Purchase>;
+  deletePurchaseLine(id: string, lineId: string): Promise<Purchase>;
+  listPurchaseReceipts(id: string): Promise<PurchaseReceipt[]>;
+  receivePurchase(id: string, input: ReceivePurchaseInput, idempotencyKey: string): Promise<PurchaseReceiptResult>;
+  listPurchaseShipments(id: string): Promise<PurchaseShipment[]>;
+  createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment>;
+  setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note?: string): Promise<PurchaseShipment>;
   listServices(includeInactive?: boolean): Promise<CatalogueService[]>;
   listServiceCategories(): Promise<ServiceCategory[]>;
   createService(input: CreateCatalogueServiceInput): Promise<CatalogueService>;

@@ -274,6 +274,139 @@ export type SupplierInput = Omit<Supplier, 'id' | 'archivedAt' | 'createdAt' | '
 export type CourierInput = Omit<Courier, 'id' | 'archivedAt' | 'createdAt' | 'updatedAt' | 'services'>;
 export type CourierServiceInput = Omit<CourierService, 'id' | 'courierId' | 'archivedAt' | 'createdAt' | 'updatedAt'>;
 
+
+export type PurchaseStatus = 'draft' | 'ordered' | 'partially_received' | 'received' | 'cancelled';
+export type PurchaseShipmentStatus = 'booked' | 'in_transit' | 'delivered' | 'exception' | 'cancelled';
+
+export interface PurchaseLineInput {
+  description: string;
+  quantity: number;
+  unitCostCents: Cents;
+  markupPercent: number;
+  notes: string;
+}
+
+export interface PurchaseInput {
+  supplierId: string;
+  supplierInvoiceNumber: string;
+  orderDate: ISODate;
+  expectedDate: ISODate | null;
+  notes: string;
+  lines: PurchaseLineInput[];
+}
+
+export interface PurchaseUpdateInput {
+  supplierInvoiceNumber: string;
+  expectedDate: ISODate | null;
+  notes: string;
+}
+
+export interface PurchaseLine {
+  id: string;
+  purchaseId: string;
+  description: string;
+  quantityOrdered: number;
+  quantityReceived: number;
+  unitCostCents: Cents;
+  markupPercent: number;
+  notes: string;
+}
+
+export interface Purchase {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  reference: string;
+  supplierInvoiceNumber: string;
+  orderDate: ISODate;
+  expectedDate: ISODate | null;
+  status: PurchaseStatus;
+  currency: 'ZAR';
+  notes: string;
+  lines: PurchaseLine[];
+  totalCents: Cents;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PurchaseReceiptLineInput {
+  lineId: string;
+  quantity: number;
+}
+
+export interface PurchaseReceiptLine {
+  id: string;
+  purchaseLineId: string;
+  description: string;
+  quantity: number;
+  stockItemId: string;
+}
+
+export interface PurchaseReceipt {
+  id: string;
+  receivedAt: string;
+  lines: PurchaseReceiptLine[];
+}
+
+export interface PurchaseReceiptResult {
+  receiptId: string;
+  receivedAt: string;
+  purchase: Purchase;
+  items: StockItem[];
+}
+
+export interface ReceivePurchaseInput {
+  lines: PurchaseReceiptLineInput[];
+}
+
+export interface PurchaseShipmentInput {
+  receiptId: string;
+  courierId: string;
+  courierServiceId?: string | null;
+  waybill: string;
+  shippedAt?: ISODate | null;
+  expectedAt?: ISODate | null;
+  chargeCents: Cents;
+  notes: string;
+}
+
+export interface PurchaseShipmentEvent {
+  id: string;
+  fromStatus: PurchaseShipmentStatus | null;
+  toStatus: PurchaseShipmentStatus;
+  note: string;
+  occurredAt: string;
+}
+
+export interface PurchaseShipmentAllocation {
+  stockItemId: string;
+  description: string;
+  quantity: number;
+  allocatedCents: Cents;
+}
+
+export interface PurchaseShipment {
+  id: string;
+  purchaseId: string;
+  receiptId: string;
+  courierId: string;
+  courierName: string;
+  courierServiceId: string | null;
+  courierService: string | null;
+  trackingUrl: string;
+  waybill: string;
+  status: PurchaseShipmentStatus;
+  shippedAt: ISODate | null;
+  expectedAt: ISODate | null;
+  deliveredAt: string | null;
+  chargeCents: Cents;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  events: PurchaseShipmentEvent[];
+  allocations: PurchaseShipmentAllocation[];
+}
+
 export interface StockAllocationResult {
   item: StockItem;
   document: Doc;

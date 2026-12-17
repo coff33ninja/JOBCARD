@@ -76,5 +76,5 @@ A failure at any point rolls back the status and every cost mutation. Retrying a
 - To protect client pricing, active stock allocations must be reversed before a shipment can be recorded. Once a shipment exists, stock linked to it cannot be allocated while it is booked, in transit or in exception. Allocation becomes available after delivery posts freight, or after cancellation.
 - Allocation basis is value-weighted. Weight, quantity, equal and manual allocation are not implemented.
 - Courier rate cards are reference data only; the shipment stores the actual invoiced charge.
-- Shipment creation/status management is currently exposed by the backend API. Purchase-management frontend integration and interactive tracking links remain separate UI work.
+- Shipment creation/status management is exposed by the backend API and the Procurement administration Purchases tab. Courier tracking URLs are rendered as external links when the courier tracking template contains `{waybill}`.
 - Supplier invoices/payments, customs/handling costs, client courier pass-through, returns and credits remain separate increments.
