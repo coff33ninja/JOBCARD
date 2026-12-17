@@ -111,6 +111,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+v+"/approvals/history", s.listActionApprovalHistory)
 	mux.HandleFunc("POST "+v+"/approvals/{id}/decision", s.decideActionApproval)
 	mux.HandleFunc("POST "+v+"/approvals/{id}/reconciliation", s.reconcileActionApproval)
+	mux.HandleFunc("GET "+v+"/attachments/diagnostics", s.attachmentDiagnostics)
 	mux.HandleFunc("GET "+v+"/backup/status", s.backupStatus)
 	mux.HandleFunc("POST "+v+"/backup/run", s.runBackup)
 	mux.HandleFunc("GET "+v+"/settings", s.getSettings)

@@ -1,6 +1,6 @@
 # Private contract attachments
 
-Status: private contract-document and proof-of-payment storage, upload/list/private download, UI preview/download and backup/restore coverage implemented. Orphan-file reconciliation remains separate work.
+Status: private contract-document and proof-of-payment storage, upload/list/private download, UI preview/download, backup/restore and read-only integrity diagnostics implemented.
 
 ## Storage
 
@@ -38,7 +38,13 @@ The backup creator already walks the complete DataDir and records size and SHA-2
 
 Go API tests cover contract and payment-proof upload/list/download, private-path omission from JSON, correct bytes and response headers, spoofed content, unsupported extensions, empty files, the 10 MiB limit, traversal filenames, unknown contract/payment/document IDs, stored-byte corruption and same-proof retry idempotency. Backup restore tests cover both attachment paths and content. Frontend contract tests pass against MockApi and the real isolated HTTP server. Headless Edge exercised valid-PDF upload, failure/retry, preview and download at desktop and a forced 390px mobile viewport; both layouts had no horizontal overflow. The existing security middleware remains in force.
 
+## Diagnostics and maintenance
+
+The authenticated `GET /api/v1/attachments/diagnostics` endpoint performs a read-only integrity scan across contract documents and payment proofs. It reports missing/unreadable files, unsafe paths/types, size/hash mismatches and orphan files. Orphan paths are returned as SHA-256 fingerprints rather than filesystem paths. The scan never deletes or repairs data; operators must review findings and use a verified backup before any manual repair.
+
+API contract: [attachments diagnostics](../api/attachments/diagnostics.md).
+
 ## Remaining
 
-- Add diagnostics/maintenance reconciliation for orphan files and metadata rows whose files are missing.
+- Add a guided operator repair workflow only after the report has been reviewed against real backup/restore cases.
 - Attachment deletion is intentionally not exposed; proof and contract records remain append-only.

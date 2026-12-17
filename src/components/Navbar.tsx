@@ -70,7 +70,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
 
             {/* Desktop Navigation */}
-            <nav className="hidden md:flex items-center space-x-1 ml-8">
+            <nav className="hidden xl:flex items-center space-x-1 ml-8">
               {navItems.map((item) => {
                 const isActive = activeTab === item.tab;
                 return (
@@ -92,7 +92,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Quick Action Button: New Document */}
-          <div className="hidden sm:flex items-center gap-2 relative">
+          <div className="hidden xl:flex items-center gap-2 relative">
             <div className="relative">
               <button
                 onClick={() => setNewDocMenuOpen(!newDocMenuOpen)}
@@ -146,7 +146,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Mobile hamburger menu */}
-          <div className="flex md:hidden">
+          <div className="flex xl:hidden">
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="text-slate-300 hover:text-white p-2 rounded-md"
@@ -160,7 +160,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Mobile Menu Panel */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-slate-800 px-4 pt-2 pb-3 space-y-1">
+        <div className="xl:hidden border-t border-slate-800 px-4 pt-2 pb-3 space-y-1">
           {navItems.map((item) => (
             <button
               key={item.tab}
