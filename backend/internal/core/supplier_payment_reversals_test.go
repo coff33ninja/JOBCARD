@@ -36,6 +36,9 @@ func TestSupplierPaymentReversalsRestoreInvoiceBalanceAndRemainAppendOnly(t *tes
 	if len(partial.Payments) != 1 || partial.Payments[0].ReversedCents != 6000 || len(partial.Payments[0].Reversals) != 1 {
 		t.Fatalf("payment reversal detail=%+v", partial.Payments)
 	}
+	if len(partial.Events) == 0 || partial.Events[len(partial.Events)-1].Note != "Payment reversed" {
+		t.Fatalf("reversal status event was not recorded accurately: %+v", partial.Events)
+	}
 
 	retry, err := s.ReverseSupplierPayment(invoice.ID, payment.ID, SupplierPaymentReversalInput{
 		Date: "2026-12-18", AmountCents: 6000, Reason: "Supplier refunded freight overcharge", IdempotencyKey: "supplier-reversal-partial-001",
