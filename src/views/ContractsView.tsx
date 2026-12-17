@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FileText, Plus, RefreshCw, Save, X } from 'lucide-react';
+import { Download, Eye, FileText, Plus, RefreshCw, Save, Upload, X } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { Client, Contract, ContractBillingCycle, ContractInput, ContractStatus } from '../api/types.ts';
+import { Client, Contract, ContractBillingCycle, ContractDocument, ContractDocumentKind, ContractInput, ContractStatus } from '../api/types.ts';
 import { parseRandsToCents } from '../domain/money.ts';
 
 const emptyForm = (clientId = ''): ContractInput => ({
@@ -25,6 +25,13 @@ export const ContractsView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [contractDocuments, setContractDocuments] = useState<ContractDocument[]>([]);
+  const [documentsLoading, setDocumentsLoading] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [documentKind, setDocumentKind] = useState<ContractDocumentKind>('signed_contract');
+  const [uploading, setUploading] = useState(false);
+  const [fileInputKey, setFileInputKey] = useState(0);
+  const [preview, setPreview] = useState<{ id: string; url: string; mimeType: string; filename: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -36,6 +43,16 @@ export const ContractsView: React.FC = () => {
     } finally { setLoading(false); }
   }, [api]);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!selectedId) { setContractDocuments([]); setDocumentsLoading(false); return; }
+    let current = true;
+    setDocumentsLoading(true);
+    api.listContractDocuments(selectedId).then((rows) => { if (current) setContractDocuments(rows); }).catch((err) => {
+      if (current) { setContractDocuments([]); setError(err instanceof Error ? err.message : 'Could not load contract documents.'); }
+    }).finally(() => { if (current) setDocumentsLoading(false); });
+    return () => { current = false; };
+  }, [api, selectedId]);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
 
   const visible = useMemo(() => contracts.filter((item) =>
     (statusFilter === 'all' || item.status === statusFilter) &&
@@ -44,11 +61,11 @@ export const ContractsView: React.FC = () => {
   const selected = contracts.find((item) => item.id === selectedId);
 
   const startNew = () => {
-    setSelectedId(''); setForm(emptyForm(clients[0]?.id || '')); setAmountText('0.00');
+    setSelectedId(''); setForm(emptyForm(clients[0]?.id || '')); setAmountText('0.00'); setSelectedFile(null); setPreview(null);
     setEditing(true); setError(''); setNotice('');
   };
   const selectContract = (item: Contract) => {
-    setSelectedId(item.id);
+    setSelectedId(item.id); setSelectedFile(null); setPreview(null);
     setForm({ clientId: item.clientId, title: item.title, status: item.status, startDate: item.startDate, endDate: item.endDate, billingCycle: item.billingCycle, billingDay: item.billingDay, amountCents: item.amountCents, description: item.description, notes: item.notes });
     setAmountText((item.amountCents / 100).toFixed(2));
     setEditing(false); setError(''); setNotice('');
@@ -74,6 +91,36 @@ export const ContractsView: React.FC = () => {
       await load(); selectContract(updated); setNotice('Contract status updated.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not update contract status.'); }
     finally { setSaving(false); }
+  };
+  const uploadDocument = async () => {
+    if (!selectedId || !selectedFile) return;
+    setUploading(true); setError(''); setNotice('');
+    try {
+      await api.uploadContractDocument(selectedId, selectedFile, documentKind);
+      const rows = await api.listContractDocuments(selectedId);
+      setContractDocuments(rows); setSelectedFile(null); setFileInputKey((key) => key + 1);
+      setNotice('Document uploaded and verified.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Document upload failed. Select the file again to retry.'); }
+    finally { setUploading(false); }
+  };
+  const previewDocument = async (document: ContractDocument) => {
+    setError('');
+    try {
+      const blob = await api.getContractDocumentFile(document.id);
+      const url = URL.createObjectURL(blob);
+      setPreview({ id: document.id, url, mimeType: document.mimeType, filename: document.originalFilename });
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not open this document.'); }
+  };
+  const downloadDocument = async (document: ContractDocument) => {
+    setError('');
+    try {
+      const blob = await api.getContractDocumentFile(document.id);
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement('a');
+      anchor.href = url; anchor.download = document.originalFilename; anchor.style.display = 'none';
+      window.document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not download this document.'); }
   };
   const patch = <K extends keyof ContractInput>(key: K, value: ContractInput[K]) => setForm((current) => ({ ...current, [key]: value }));
 
@@ -139,7 +186,42 @@ export const ContractsView: React.FC = () => {
             {(selected.status === 'active' || selected.status === 'paused') && <button type="button" disabled={saving} onClick={() => void changeStatus('ended')} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold">End contract</button>}
             {selected.status !== 'ended' && selected.status !== 'cancelled' && <button type="button" disabled={saving} onClick={() => { if (window.confirm('Cancel this contract? This status change is recorded and cannot be undone.')) void changeStatus('cancelled'); }} className="rounded-md border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700">Cancel contract</button>}
           </div>
-          <div className="mt-5 rounded-md bg-slate-50 p-3 text-xs text-slate-600"><FileText className="mr-1 inline h-4 w-4"/> Attachments are not enabled in this increment. Contract documents and payment proofs will use the separate secure-upload workflow.</div>
+          <section className="mt-6 border-t border-slate-100 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div><h3 className="font-bold text-slate-900">Contract documents</h3><p className="mt-1 text-xs text-slate-500">Signed agreements, addenda and acceptance documents. PDF and image files up to 10 MB.</p></div>
+              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{contractDocuments.length} file{contractDocuments.length === 1 ? '' : 's'}</span>
+            </div>
+            <div className="mt-3 grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_180px]">
+              <label className="block min-w-0 text-xs font-semibold text-slate-600">Choose a document
+                <input key={fileInputKey} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setSelectedFile(event.target.files?.[0] || null)} className="mt-1 block w-full min-w-0 text-sm font-normal file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-indigo-700"/>
+              </label>
+              <label className="block text-xs font-semibold text-slate-600">Document type
+                <select value={documentKind} onChange={(event) => setDocumentKind(event.target.value as ContractDocumentKind)} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+                  <option value="signed_contract">Signed contract</option><option value="addendum">Addendum</option><option value="acceptance">Acceptance</option><option value="other">Other</option>
+                </select>
+              </label>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 text-xs text-slate-500">{selectedFile ? selectedFile.name + ' · ' + Math.max(1, Math.round(selectedFile.size / 1024)) + ' KB' : 'No file selected'}</p>
+              <button type="button" onClick={() => void uploadDocument()} disabled={!selectedFile || uploading} className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"><Upload className="h-4 w-4"/>{uploading ? 'Uploading…' : 'Upload document'}</button>
+            </div>
+            {uploading && <p role="status" aria-live="polite" className="mt-2 text-xs font-medium text-indigo-700">Uploading and verifying document. Keep this page open…</p>}
+            <div className="mt-4 divide-y divide-slate-100 rounded-md border border-slate-200">
+              {documentsLoading ? <p role="status" className="p-4 text-center text-sm text-slate-500">Loading documents…</p> : contractDocuments.length === 0 ? <p className="p-4 text-center text-sm text-slate-500">No documents attached yet.</p> : contractDocuments.map((document) => (
+                <div key={document.id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-3">
+                  <div className="flex min-w-0 items-start gap-2"><FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-400"/><div className="min-w-0"><p className="break-all text-sm font-semibold text-slate-800">{document.originalFilename}</p><p className="mt-0.5 text-xs capitalize text-slate-500">{document.kind.replace('_', ' ')} · {Math.max(1, Math.round(document.sizeBytes / 1024))} KB · {new Date(document.uploadedAt).toLocaleDateString('en-ZA')}</p></div></div>
+                  <div className="flex shrink-0 gap-1">
+                    <button type="button" onClick={() => void previewDocument(document)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-700"><Eye className="h-3.5 w-3.5"/> Preview</button>
+                    <button type="button" onClick={() => void downloadDocument(document)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-700"><Download className="h-3.5 w-3.5"/> Download</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {preview && <div className="mt-4 overflow-hidden rounded-md border border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2"><p className="min-w-0 break-all text-sm font-semibold text-slate-700">Preview: {preview.filename}</p><button type="button" onClick={() => setPreview(null)} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold">Close preview</button></div>
+              {preview.mimeType.startsWith('image/') ? <img src={preview.url} alt={preview.filename} className="mx-auto max-h-[520px] max-w-full object-contain"/> : <iframe title={'Preview '+preview.filename} src={preview.url} className="h-[520px] w-full bg-slate-100"/>}
+            </div>}
+          </section>
         </> : <div className="flex min-h-64 flex-col items-center justify-center text-center"><FileText className="h-10 w-10 text-slate-300"/><h2 className="mt-3 font-semibold text-slate-800">No contract selected</h2><p className="mt-1 text-sm text-slate-500">Choose a contract or create a new agreement.</p></div>}
       </section>
     </div>

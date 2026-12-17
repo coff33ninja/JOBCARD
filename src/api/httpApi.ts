@@ -39,6 +39,8 @@ import {
   CourierService,
   CourierServiceInput,
   Contract,
+  ContractDocument,
+  ContractDocumentKind,
   ContractInput,
   ContractStatus,
 } from './types.ts';
@@ -312,7 +314,7 @@ const DashboardSummarySchema = z.object({
 });
 
 const ContractDocumentSchema = z.object({
-  id: z.string(), contractId: z.string(), kind: z.string(), originalFilename: z.string(),
+  id: z.string(), contractId: z.string(), kind: z.enum(['signed_contract', 'addendum', 'acceptance', 'other']), originalFilename: z.string(),
   mimeType: z.string(), sizeBytes: z.number(), sha256: z.string(), uploadedAt: z.string(),
 });
 const ContractSchema = z.object({
@@ -391,6 +393,32 @@ export class HttpApi implements ApiClient {
   }
   async setContractStatus(id: string, status: ContractStatus): Promise<Contract> {
     return this.request('/contracts/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify({ status }) }, ContractSchema);
+  }
+
+  async listContractDocuments(contractId: string): Promise<ContractDocument[]> {
+    return this.request('/contracts/' + encodeURIComponent(contractId) + '/documents', { method: 'GET' }, z.array(ContractDocumentSchema));
+  }
+  async uploadContractDocument(contractId: string, file: File, kind: ContractDocumentKind): Promise<ContractDocument> {
+    const form = new FormData();
+    form.append('kind', kind);
+    form.append('file', file, file.name);
+    const headers: Record<string, string> = { Accept: 'application/json', ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) };
+    const response = await fetch(`${this.baseUrl}/contracts/${encodeURIComponent(contractId)}/documents`, { method: 'POST', headers, body: form });
+    if (!response.ok) {
+      let errorBody: { error?: { code?: string; message?: string; fields?: Record<string, string> } } = {};
+      try { errorBody = await response.json(); } catch { /* non-JSON response */ }
+      throw new ApiError(response.status, errorBody.error?.code || 'HTTP_ERROR', errorBody.error?.message || `Upload failed with status ${response.status}`, errorBody.error?.fields);
+    }
+    return ContractDocumentSchema.parse(await response.json());
+  }
+  async getContractDocumentFile(id: string): Promise<Blob> {
+    const response = await fetch(`${this.baseUrl}/contract-documents/${encodeURIComponent(id)}/file`, { method: 'GET', headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
+    if (!response.ok) {
+      let errorBody: { error?: { code?: string; message?: string } } = {};
+      try { errorBody = await response.json(); } catch { /* non-JSON response */ }
+      throw new ApiError(response.status, errorBody.error?.code || 'HTTP_ERROR', errorBody.error?.message || `Download failed with status ${response.status}`);
+    }
+    return response.blob();
   }
 
   async listClients(): Promise<Client[]> {

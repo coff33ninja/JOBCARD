@@ -47,6 +47,27 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     await assert.rejects(() => api.setContractStatus(created.id, 'active'));
   });
 
+  test(`[${name}] Contract document upload, listing and retrieval`, async () => {
+    const api = createClient();
+    const client = await api.createClient({ name: 'Contract Attachment Client' });
+    const contract = await api.createContract({
+      clientId: client.id, title: 'Signed agreement', status: 'active', startDate: '2026-12-01',
+      endDate: null, billingCycle: 'monthly', billingDay: 1, amountCents: 20000, description: '', notes: '',
+    });
+    const contents = '%PDF-1.7\\nContract attachment test\\n%%EOF';
+    const file = new File([contents], 'signed-agreement.pdf', { type: 'application/pdf' });
+    const uploaded = await api.uploadContractDocument(contract.id, file, 'signed_contract');
+    assert.equal(uploaded.contractId, contract.id);
+    assert.equal(uploaded.originalFilename, file.name);
+    assert.equal(uploaded.kind, 'signed_contract');
+    const listed = await api.listContractDocuments(contract.id);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, uploaded.id);
+    assert.equal(await (await api.getContractDocumentFile(uploaded.id)).text(), contents);
+    await assert.rejects(() => api.listContractDocuments('missing-contract'));
+    await assert.rejects(() => api.getContractDocumentFile('missing-contract-document'));
+  });
+
   test(`[${name}] Client CRUD operations`, async () => {
     const api = createClient();
     const initialClients = await api.listClients();

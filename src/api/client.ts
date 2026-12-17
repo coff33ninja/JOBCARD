@@ -37,6 +37,8 @@ import {
   CourierService,
   CourierServiceInput,
   Contract,
+  ContractDocument,
+  ContractDocumentKind,
   ContractInput,
   ContractStatus,
 } from './types.ts';
@@ -101,6 +103,9 @@ export interface ApiClient {
   createContract(input: ContractInput): Promise<Contract>;
   updateContract(id: string, input: ContractInput): Promise<Contract>;
   setContractStatus(id: string, status: ContractStatus): Promise<Contract>;
+  listContractDocuments(contractId: string): Promise<ContractDocument[]>;
+  uploadContractDocument(contractId: string, file: File, kind: ContractDocumentKind): Promise<ContractDocument>;
+  getContractDocumentFile(id: string): Promise<Blob>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
   listStockAllocations(): Promise<StockAllocation[]>;

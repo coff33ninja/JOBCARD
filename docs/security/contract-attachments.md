@@ -1,6 +1,6 @@
 # Private contract attachments
 
-Status: backend storage, upload, listing, private download and backup/restore coverage implemented. Contracts UI upload/preview integration remains separate work.
+Status: private backend storage, upload, listing, preview/download UI, and backup/restore coverage implemented. Payment-proof attachments and orphan-file reconciliation remain separate work.
 
 ## Storage
 
@@ -36,12 +36,10 @@ The backup creator already walks the complete DataDir and records size and SHA-2
 
 ## Validation evidence
 
-Go API tests cover upload/list/download, private-path omission from JSON, correct bytes and response headers, spoofed content, unsupported extensions, empty files, the 10 MiB limit, traversal filenames, unknown document IDs and stored-byte corruption. Backup restore tests cover the attachment path and content. The existing security middleware remains in force.
+Go API tests cover upload/list/download, private-path omission from JSON, correct bytes and response headers, spoofed content, unsupported extensions, empty files, the 10 MiB limit, traversal filenames, unknown contract/document IDs and stored-byte corruption. Backup restore tests cover the attachment path and content. Frontend contract tests pass against both MockApi and the real isolated HTTP server. Headless Edge exercised an actual valid-PDF upload and preview at desktop and a forced 390px mobile viewport; both layouts had no horizontal overflow. The existing security middleware remains in force.
 
 ## Not yet included
 
-- Contracts screen file picker, upload progress/error/retry, and preview/download controls.
 - Payment-proof upload and payment association.
 - Attachment deletion and orphan-file reconciliation.
 - Startup scan/report of metadata rows whose files are missing.
-- Full visual/browser acceptance of the Contracts attachment workflow.

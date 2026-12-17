@@ -206,3 +206,11 @@ func TestContractDocumentDownloadRejectsCorruptedStoredBytes(t *testing.T) {
 		t.Fatalf("corrupt attachment status = %d, want 409", download.StatusCode)
 	}
 }
+
+func TestContractDocumentListRejectsUnknownContract(t *testing.T) {
+	ts := testServer(t, "")
+	response := do(t, http.MethodGet, ts.URL+"/api/v1/contracts/missing-contract/documents", "", nil)
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown contract document list status = %d, want 404", response.StatusCode)
+	}
+}

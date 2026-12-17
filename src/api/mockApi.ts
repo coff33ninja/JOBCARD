@@ -39,6 +39,8 @@ import {
   CourierService,
   CourierServiceInput,
   Contract,
+  ContractDocument,
+  ContractDocumentKind,
   ContractInput,
   ContractStatus,
 } from './types.ts';
@@ -57,6 +59,7 @@ export class MockApi implements ApiClient {
   private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
   private contracts: Contract[] = [];
+  private readonly contractDocumentFiles = new Map<string, Blob>();
   private stockItems: StockItem[] = [];
   private readonly supplierIds = new Map<string, string>();
   private suppliers: Supplier[] = [];
@@ -126,6 +129,34 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(this.contracts.filter((item) =>
       (!filters.status || item.status === filters.status) && (!filters.clientId || item.clientId === filters.clientId)
     ).sort((a, b) => b.startDate.localeCompare(a.startDate))));
+  }
+
+  async listContractDocuments(contractId: string): Promise<ContractDocument[]> {
+    const contract = this.contracts.find((entry) => entry.id === contractId);
+    if (!contract) throw new ApiError(404, 'NOT_FOUND', 'Contract not found');
+    return JSON.parse(JSON.stringify(contract.documents));
+  }
+
+  async uploadContractDocument(contractId: string, file: File, kind: ContractDocumentKind): Promise<ContractDocument> {
+    const contract = this.contracts.find((entry) => entry.id === contractId);
+    if (!contract) throw new ApiError(404, 'NOT_FOUND', 'Contract not found');
+    if (!file.size) throw new ApiError(400, 'EMPTY_FILE', 'Uploaded file is empty');
+    if (file.size > 10 * 1024 * 1024) throw new ApiError(413, 'UPLOAD_TOO_LARGE', 'Upload exceeds the 10 MB file limit');
+    const extension = file.name.toLowerCase().slice(file.name.lastIndexOf('.'));
+    const mimeTypes: Record<string, string> = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+    const mimeType = mimeTypes[extension];
+    if (!mimeType) throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Only PDF, PNG, JPEG and WebP files are accepted');
+    const id = 'mock-contract-document-' + Date.now() + '-' + this.nextMockId++;
+    const document: ContractDocument = { id, contractId, kind, originalFilename: file.name, mimeType, sizeBytes: file.size, sha256: '0'.repeat(64), uploadedAt: new Date().toISOString() };
+    contract.documents.push(document);
+    this.contractDocumentFiles.set(id, new Blob([file], { type: mimeType }));
+    return { ...document };
+  }
+
+  async getContractDocumentFile(id: string): Promise<Blob> {
+    const file = this.contractDocumentFiles.get(id);
+    if (!file) throw new ApiError(404, 'NOT_FOUND', 'Contract document not found');
+    return file;
   }
 
   async getContract(id: string): Promise<Contract> {

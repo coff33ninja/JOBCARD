@@ -30,6 +30,10 @@ var contractDocumentTypes = map[string]string{
 }
 
 func (s *Server) listContractDocuments(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.Svc.GetContract(r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
 	docs, err := s.Svc.ListContractDocuments(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)

@@ -91,8 +91,9 @@ export interface ServiceSelection {
 
 export type ContractStatus = 'draft' | 'active' | 'paused' | 'ended' | 'cancelled';
 export type ContractBillingCycle = 'weekly' | 'monthly' | 'quarterly' | 'annual' | 'once_off';
+export type ContractDocumentKind = 'signed_contract' | 'addendum' | 'acceptance' | 'other';
 export interface ContractDocument {
-  id: string; contractId: string; kind: string; originalFilename: string;
+  id: string; contractId: string; kind: ContractDocumentKind; originalFilename: string;
   mimeType: string; sizeBytes: number; sha256: string; uploadedAt: string;
 }
 export interface Contract {
