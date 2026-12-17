@@ -1025,6 +1025,52 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 	}
 }
 
+func TestInspectIntegrityReportsLegacyStockAndServiceCatalogueViolations(t *testing.T) {
+	dataDir := t.TempDir()
+	s, err := NewService(dataDir, filepath.Join(dataDir, "Clients"), func() string { return "2026-12-17" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.DB.SetMaxOpenConns(1)
+	if _, err := s.DB.Exec("PRAGMA ignore_check_constraints=ON"); err != nil {
+		t.Fatal(err)
+	}
+	for _, trigger := range []string{"stock_intakes_validate_domain_insert", "stock_intakes_validate_domain_update", "stock_items_validate_domain_insert", "stock_items_validate_domain_update", "service_categories_validate_insert", "service_categories_validate_update", "services_validate_insert", "services_validate_update", "service_price_history_validate_insert", "service_price_history_validate_update"} {
+		if _, err := s.DB.Exec("DROP TRIGGER " + trigger); err != nil {
+			t.Fatalf("drop %s to simulate a legacy writer: %v", trigger, err)
+		}
+	}
+	if _, err := s.DB.Exec("INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES('legacy-intake','legacy-source','',0,0,'2026-12-17T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents) VALUES('legacy-stock-item','legacy-intake',' ',0,0,99,0)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO service_categories(key,label) VALUES('legacy-category',' ')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO services(id,code,name,category,delivery_mode,price_basis,price_cents,price_unit,quote_required,booking_action,active,created_at,updated_at) VALUES('legacy-service','',' ','legacy-category','bad','bad',-1,'bad',2,'bad',2,'2026-12-17T00:00:00Z','2026-12-17T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO service_price_history(id,service_id,price_basis,price_cents,changed_at) VALUES('legacy-price-history','legacy-service','bad',-1,'2026-12-17T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.InspectIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, finding := range report.Findings {
+		found[finding.Code] = true
+	}
+	for _, code := range []string{"STOCK_INTAKE_INVALID", "STOCK_ITEM_INVALID", "SERVICE_CATEGORY_INVALID", "SERVICE_INVALID", "SERVICE_PRICE_HISTORY_INVALID"} {
+		if !found[code] {
+			t.Errorf("integrity scan did not report %s: %+v", code, report.Findings)
+		}
+	}
+}
+
 func TestInspectIntegrityReturnsNoFindingsForValidDatabase(t *testing.T) {
 	s := newTestService(t)
 	client := mustClient(t, s)

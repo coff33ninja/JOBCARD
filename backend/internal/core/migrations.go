@@ -84,6 +84,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "document_money_validation_triggers",
 		Apply:   migrateDocumentMoneyValidationTriggers,
 	},
+	{
+		Version: 15,
+		Name:    "stock_and_service_catalogue_validation_triggers",
+		Apply:   migrateStockAndServiceCatalogueValidationTriggers,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -682,6 +687,124 @@ CREATE INDEX IF NOT EXISTS idx_quotation_revision_idempotency_document_id
 `)
 	if err != nil {
 		return fmt.Errorf("create quotation revision idempotency storage: %w", err)
+	}
+	return nil
+}
+
+func migrateStockAndServiceCatalogueValidationTriggers(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS stock_intakes_validate_domain_insert
+BEFORE INSERT ON stock_intakes
+WHEN NEW.source IS NULL OR NEW.source NOT IN ('purchase','on_hand')
+ OR NEW.couriered IS NULL OR NEW.couriered NOT IN (0,1)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock intake source or courier flag');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_intakes_validate_domain_update
+BEFORE UPDATE OF source,couriered ON stock_intakes
+WHEN NEW.source IS NULL OR NEW.source NOT IN ('purchase','on_hand')
+ OR NEW.couriered IS NULL OR NEW.couriered NOT IN (0,1)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock intake source or courier flag');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_items_validate_domain_insert
+BEFORE INSERT ON stock_items
+WHEN NEW.description IS NULL OR LENGTH(TRIM(NEW.description))=0
+ OR NEW.quantity_received IS NULL OR NEW.quantity_received<1
+ OR NEW.unit_cost_cents IS NULL OR NEW.unit_cost_cents<=0
+ OR NEW.markup_percent IS NULL OR NEW.markup_percent NOT BETWEEN 8 AND 10
+ OR NEW.courier_allocated_cents IS NULL OR NEW.courier_allocated_cents<0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock item description, quantity, cost, markup, or courier allocation');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_items_validate_domain_update
+BEFORE UPDATE OF description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents ON stock_items
+WHEN NEW.description IS NULL OR LENGTH(TRIM(NEW.description))=0
+ OR NEW.quantity_received IS NULL OR NEW.quantity_received<1
+ OR NEW.unit_cost_cents IS NULL OR NEW.unit_cost_cents<=0
+ OR NEW.markup_percent IS NULL OR NEW.markup_percent NOT BETWEEN 8 AND 10
+ OR NEW.courier_allocated_cents IS NULL OR NEW.courier_allocated_cents<0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock item description, quantity, cost, markup, or courier allocation');
+END;
+
+CREATE TRIGGER IF NOT EXISTS service_categories_validate_insert
+BEFORE INSERT ON service_categories
+WHEN NEW.key IS NULL OR LENGTH(TRIM(NEW.key))=0
+ OR NEW.label IS NULL OR LENGTH(TRIM(NEW.label))=0
+BEGIN
+ SELECT RAISE(ABORT, 'service category key and label must not be blank');
+END;
+
+CREATE TRIGGER IF NOT EXISTS service_categories_validate_update
+BEFORE UPDATE OF key,label ON service_categories
+WHEN NEW.key IS NULL OR LENGTH(TRIM(NEW.key))=0
+ OR NEW.label IS NULL OR LENGTH(TRIM(NEW.label))=0
+BEGIN
+ SELECT RAISE(ABORT, 'service category key and label must not be blank');
+END;
+
+CREATE TRIGGER IF NOT EXISTS services_validate_insert
+BEFORE INSERT ON services
+WHEN NEW.code IS NULL OR LENGTH(TRIM(NEW.code))=0
+ OR NEW.name IS NULL OR LENGTH(TRIM(NEW.name))=0
+ OR NEW.category IS NULL OR NOT EXISTS (SELECT 1 FROM service_categories WHERE key=NEW.category)
+ OR NEW.delivery_mode IS NULL OR NEW.delivery_mode NOT IN ('remote','onsite','workshop','hybrid')
+ OR NEW.price_basis IS NULL OR NEW.price_basis NOT IN ('fixed','from','custom','per_unit')
+ OR NEW.price_unit IS NULL OR NEW.price_unit NOT IN ('service','hour','device_month','visit','pc')
+ OR (NEW.price_cents IS NOT NULL AND NEW.price_cents<0)
+ OR (NEW.price_basis='custom' AND NEW.price_cents IS NOT NULL)
+ OR (NEW.price_basis<>'custom' AND NEW.price_cents IS NULL)
+ OR NEW.quote_required IS NULL OR NEW.quote_required NOT IN (0,1)
+ OR NEW.booking_action IS NULL OR NEW.booking_action NOT IN ('book','quote')
+ OR NEW.active IS NULL OR NEW.active NOT IN (0,1)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid service catalogue record');
+END;
+
+CREATE TRIGGER IF NOT EXISTS services_validate_update
+BEFORE UPDATE OF code,name,category,delivery_mode,price_basis,price_cents,price_unit,quote_required,booking_action,active ON services
+WHEN NEW.code IS NULL OR LENGTH(TRIM(NEW.code))=0
+ OR NEW.name IS NULL OR LENGTH(TRIM(NEW.name))=0
+ OR NEW.category IS NULL OR NOT EXISTS (SELECT 1 FROM service_categories WHERE key=NEW.category)
+ OR NEW.delivery_mode IS NULL OR NEW.delivery_mode NOT IN ('remote','onsite','workshop','hybrid')
+ OR NEW.price_basis IS NULL OR NEW.price_basis NOT IN ('fixed','from','custom','per_unit')
+ OR NEW.price_unit IS NULL OR NEW.price_unit NOT IN ('service','hour','device_month','visit','pc')
+ OR (NEW.price_cents IS NOT NULL AND NEW.price_cents<0)
+ OR (NEW.price_basis='custom' AND NEW.price_cents IS NOT NULL)
+ OR (NEW.price_basis<>'custom' AND NEW.price_cents IS NULL)
+ OR NEW.quote_required IS NULL OR NEW.quote_required NOT IN (0,1)
+ OR NEW.booking_action IS NULL OR NEW.booking_action NOT IN ('book','quote')
+ OR NEW.active IS NULL OR NEW.active NOT IN (0,1)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid service catalogue record');
+END;
+
+CREATE TRIGGER IF NOT EXISTS service_price_history_validate_insert
+BEFORE INSERT ON service_price_history
+WHEN NEW.price_basis IS NULL OR NEW.price_basis NOT IN ('fixed','from','custom','per_unit')
+ OR (NEW.price_cents IS NOT NULL AND NEW.price_cents<0)
+ OR (NEW.price_basis='custom' AND NEW.price_cents IS NOT NULL)
+ OR (NEW.price_basis<>'custom' AND NEW.price_cents IS NULL)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid service price history record');
+END;
+
+CREATE TRIGGER IF NOT EXISTS service_price_history_validate_update
+BEFORE UPDATE OF price_basis,price_cents ON service_price_history
+WHEN NEW.price_basis IS NULL OR NEW.price_basis NOT IN ('fixed','from','custom','per_unit')
+ OR (NEW.price_cents IS NOT NULL AND NEW.price_cents<0)
+ OR (NEW.price_basis='custom' AND NEW.price_cents IS NOT NULL)
+ OR (NEW.price_basis<>'custom' AND NEW.price_cents IS NULL)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid service price history record');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create stock and service catalogue validation triggers: %w", err)
 	}
 	return nil
 }

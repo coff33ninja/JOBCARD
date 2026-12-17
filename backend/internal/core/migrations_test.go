@@ -20,7 +20,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 14 || name != "document_money_validation_triggers" {
+	if version != 15 || name != "stock_and_service_catalogue_validation_triggers" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 	var creationTable, creationIndex int
@@ -77,11 +77,11 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 		t.Fatalf("stock allocation idempotency migration missing columns/index: columns=%d index=%d", allocationColumns, allocationIndex)
 	}
 	var integrityTriggerCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_intakes_validate_insert','stock_intakes_validate_update','stock_items_validate_insert','stock_items_validate_update','stock_allocations_validate_insert','stock_allocations_immutable_update','stock_allocations_immutable_delete','stock_invoice_links_validate_insert','stock_invoice_links_validate_update','documents_protect_stock_links_update','documents_protect_stock_links_delete','documents_validate_relationships_insert','documents_validate_relationships_update','documents_protect_relationships_update','documents_protect_relationships_delete','documents_prevent_duplicate_active_revision_insert','documents_prevent_duplicate_active_revision_update','documents_prevent_duplicate_quotation_conversion_insert','documents_prevent_duplicate_quotation_conversion_update','clients_validate_name_insert','clients_validate_name_update','documents_validate_type_insert','documents_validate_type_update','documents_validate_money_insert','documents_validate_money_update')").Scan(&integrityTriggerCount); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_intakes_validate_insert','stock_intakes_validate_update','stock_items_validate_insert','stock_items_validate_update','stock_allocations_validate_insert','stock_allocations_immutable_update','stock_allocations_immutable_delete','stock_invoice_links_validate_insert','stock_invoice_links_validate_update','documents_protect_stock_links_update','documents_protect_stock_links_delete','documents_validate_relationships_insert','documents_validate_relationships_update','documents_protect_relationships_update','documents_protect_relationships_delete','documents_prevent_duplicate_active_revision_insert','documents_prevent_duplicate_active_revision_update','documents_prevent_duplicate_quotation_conversion_insert','documents_prevent_duplicate_quotation_conversion_update','clients_validate_name_insert','clients_validate_name_update','documents_validate_type_insert','documents_validate_type_update','documents_validate_money_insert','documents_validate_money_update','stock_intakes_validate_domain_insert','stock_intakes_validate_domain_update','stock_items_validate_domain_insert','stock_items_validate_domain_update','service_categories_validate_insert','service_categories_validate_update','services_validate_insert','services_validate_update','service_price_history_validate_insert','service_price_history_validate_update')").Scan(&integrityTriggerCount); err != nil {
 		t.Fatal(err)
 	}
-	if integrityTriggerCount != 25 {
-		t.Fatalf("integrity trigger count = %d, want 25", integrityTriggerCount)
+	if integrityTriggerCount != 35 {
+		t.Fatalf("integrity trigger count = %d, want 35", integrityTriggerCount)
 	}
 
 	if _, err := db.Exec("INSERT INTO clients(id,name,created_at) VALUES('migration-client','Preserved Client','2026-12-16T00:00:00Z')"); err != nil {
@@ -98,8 +98,93 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 14 || clients != 1 {
+	if ledgerRows != 15 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
+	}
+}
+
+func TestStockAndServiceCatalogueValidationTriggersPreserveLegacyRowsAndRejectInvalidWrites(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := migrateBaselineSchema(db); err != nil {
+		t.Fatalf("create legacy baseline schema: %v", err)
+	}
+	if _, err := db.Exec("PRAGMA ignore_check_constraints=ON"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES('legacy-intake','purchase','Legacy Supplier',0,0,'2026-12-17T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE stock_intakes SET source='legacy-source' WHERE id='legacy-intake'"); err != nil {
+		t.Fatalf("seed legacy stock source: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents) VALUES('legacy-stock-item','legacy-intake',' ',0,0,99,0)"); err != nil {
+		t.Fatalf("seed legacy stock item: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO service_categories(key,label) VALUES('legacy-category',' ')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO services(id,code,name,category,delivery_mode,price_basis,price_cents,price_unit,quote_required,booking_action,active,created_at,updated_at) VALUES('legacy-service','',' ','legacy-category','bad','bad',-1,'bad',2,'bad',2,'2026-12-17T00:00:00Z','2026-12-17T00:00:00Z')"); err != nil {
+		t.Fatalf("seed legacy service: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO service_price_history(id,service_id,price_basis,price_cents,changed_at) VALUES('legacy-price-history','legacy-service','bad',-1,'2026-12-17T00:00:00Z')"); err != nil {
+		t.Fatalf("seed legacy service price history: %v", err)
+	}
+	if err := migrateStockAndServiceCatalogueValidationTriggers(db); err != nil {
+		t.Fatalf("apply stock/service validation triggers: %v", err)
+	}
+	if err := migrateStockAndServiceCatalogueValidationTriggers(db); err != nil {
+		t.Fatalf("reapply stock/service validation triggers: %v", err)
+	}
+	var source, description, categoryLabel, deliveryMode, priceBasis, priceUnit, bookingAction, historyBasis string
+	var quantity, unitCost, markup, quoteRequired, active int
+	var priceCents, historyCents int64
+	if err := db.QueryRow("SELECT source FROM stock_intakes WHERE id='legacy-intake'").Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT description,quantity_received,unit_cost_cents,markup_percent FROM stock_items WHERE id='legacy-stock-item'").Scan(&description, &quantity, &unitCost, &markup); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT label FROM service_categories WHERE key='legacy-category'").Scan(&categoryLabel); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT delivery_mode,price_basis,price_cents,price_unit,quote_required,booking_action,active FROM services WHERE id='legacy-service'").Scan(&deliveryMode, &priceBasis, &priceCents, &priceUnit, &quoteRequired, &bookingAction, &active); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT price_basis,price_cents FROM service_price_history WHERE id='legacy-price-history'").Scan(&historyBasis, &historyCents); err != nil {
+		t.Fatal(err)
+	}
+	if source != "legacy-source" || description != " " || quantity != 0 || unitCost != 0 || markup != 99 || categoryLabel != " " || deliveryMode != "bad" || priceBasis != "bad" || priceCents != -1 || priceUnit != "bad" || quoteRequired != 2 || bookingAction != "bad" || active != 2 || historyBasis != "bad" || historyCents != -1 {
+		t.Fatalf("migration rewrote legacy rows: intake=%q stock=%q/%d/%d/%d category=%q service=%q/%q/%d/%q/%d/%q/%d history=%q/%d", source, description, quantity, unitCost, markup, categoryLabel, deliveryMode, priceBasis, priceCents, priceUnit, quoteRequired, bookingAction, active, historyBasis, historyCents)
+	}
+	if _, err := db.Exec("INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES('invalid-intake','legacy-source','',0,0,'2026-12-17T00:00:00Z')"); err == nil {
+		t.Fatal("unsupported stock source insert was accepted")
+	}
+	if _, err := db.Exec("INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents) VALUES('invalid-stock-item','legacy-intake',' ',0,0,99,0)"); err == nil {
+		t.Fatal("invalid stock item insert was accepted")
+	}
+	if _, err := db.Exec("INSERT INTO service_categories(key,label) VALUES('invalid-category',' ')"); err == nil {
+		t.Fatal("blank service category insert was accepted")
+	}
+	if _, err := db.Exec("INSERT INTO services(id,code,name,category,delivery_mode,price_basis,price_cents,price_unit,quote_required,booking_action,active,created_at,updated_at) VALUES('invalid-service','',' ','legacy-category','bad','bad',-1,'bad',2,'bad',2,'2026-12-17T00:00:00Z','2026-12-17T00:00:00Z')"); err == nil {
+		t.Fatal("invalid service insert was accepted")
+	}
+	if _, err := db.Exec("INSERT INTO service_price_history(id,service_id,price_basis,price_cents,changed_at) VALUES('invalid-price-history','legacy-service','bad',-1,'2026-12-17T00:00:00Z')"); err == nil {
+		t.Fatal("invalid service price history insert was accepted")
+	}
+	if _, err := db.Exec("UPDATE stock_intakes SET source='purchase',supplier='Recovered Supplier' WHERE id='legacy-intake'"); err != nil {
+		t.Fatalf("valid stock intake repair blocked: %v", err)
+	}
+	if _, err := db.Exec("UPDATE stock_items SET description='Recovered item',quantity_received=1,unit_cost_cents=1,markup_percent=8 WHERE id='legacy-stock-item'"); err != nil {
+		t.Fatalf("valid stock item repair blocked: %v", err)
+	}
+	if _, err := db.Exec("UPDATE service_categories SET label='Recovered category' WHERE key='legacy-category'"); err != nil {
+		t.Fatalf("valid category repair blocked: %v", err)
+	}
+	if _, err := db.Exec("UPDATE services SET code='RECOVERED',name='Recovered service',delivery_mode='remote',price_basis='fixed',price_cents=0,price_unit='service',quote_required=0,booking_action='book',active=1 WHERE id='legacy-service'"); err != nil {
+		t.Fatalf("valid service repair blocked: %v", err)
+	}
+	if _, err := db.Exec("UPDATE service_price_history SET price_basis='fixed',price_cents=0 WHERE id='legacy-price-history'"); err != nil {
+		t.Fatalf("valid price history repair blocked: %v", err)
 	}
 }
 
@@ -238,7 +323,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -460,7 +545,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 14 {
+	if migrationCount != 15 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }

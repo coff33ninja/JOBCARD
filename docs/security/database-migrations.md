@@ -38,11 +38,12 @@ The migration registry is append-only. Future schema changes must add a new, hig
 
 Synthetic tests cover:
 
-- Applying the baseline, payment-integrity, payment-idempotency, stock, document-relationship, replacement-quotation, quotation-conversion, document-creation-idempotency, client-creation-idempotency, quotation-revision-idempotency, base-record-validation, and document-money-validation migrations and recording versions 1 through 14.
+- Applying the baseline, payment-integrity, payment-idempotency, stock, document-relationship, replacement-quotation, quotation-conversion, document-creation-idempotency, client-creation-idempotency, quotation-revision-idempotency, base-record-validation, document-money-validation, and stock/service-catalogue validation migrations and recording versions 1 through 15.
 - Preserving historical payment and stock intake rows without idempotency keys/fingerprints.
 - Adding stock intake idempotency columns/index without changing a pre-existing synthetic legacy intake.
 - Adding stock allocation idempotency columns/index without changing a pre-existing synthetic legacy allocation.
 - Installing stock integrity triggers without rewriting a pre-existing synthetic over-allocation; the same trigger rejects additional invalid writes.
+- Installing v15 stock/service-catalogue validation triggers without rewriting legacy source, courier, quantity, cost, markup, category, service or price-history values; direct SQL invalid writes are rejected and valid repairs remain possible.
 - Rejecting invalid document link types, cross-client links, self-links, and deletion/reassignment of referenced documents.
 - Rejecting a second active replacement quotation draft for the same source, including direct SQL inserts and updates, while preserving existing rows.
 - Rejecting a second invoice linked to the same quotation through direct SQL insert/update while preserving historical links; a dedicated migration test seeds duplicate legacy invoice links before trigger installation and verifies both remain unchanged while new duplicates are rejected.
@@ -56,7 +57,7 @@ Synthetic tests cover:
 - Rejecting a non-contiguous version ledger before creating application tables.
 - Rejecting a ledger whose recorded migration name does not match the registered name for that version, before creating application tables.
 - Reopening unversioned legacy databases with selected older document/client columns removed, preserving existing records while restoring the required columns.
-- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1 through 14, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
+- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1 through 15, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
 - Existing approval migration tests continue to cover older approval-table layouts.
 
 The historical initial-release fixture is synthetic and based on the first Go service schema found in Git history. It is stronger than a hand-picked missing-column fixture, but does not cover every release or every possible user-modified database. The focused historical-upgrade test passed on 2026-12-16. The full backend test suite, go vet, and Windows Go executable build passed after introducing the migration framework on 2026-12-16. Detailed command results are in docs/AI_ENGINEERING_DIALOGUE.md.
@@ -65,4 +66,4 @@ The historical initial-release fixture is synthetic and based on the first Go se
 
 The versioned migration and historical fixture have been tested only against isolated synthetic databases. The migration has not yet been run against the configured live JobCard database. Before first launching a build containing this migration framework against real records, create and verify a fresh backup using the supported backup path.
 
-The broader legacy-schema review remains open for remaining tables and historical releases. Migration v14 is covered by synthetic legacy-preservation and invalid-write tests. Installed-app upgrade/rollback acceptance and actual hardware/power-loss testing remain separate requirements.
+Migration v15 adds insert/update triggers for stock intake source/courier flags, stock item description/quantity/cost/markup, service categories, service catalogue fields/pricing, and service price-history pricing. It preserves invalid legacy rows for inspection and repair. Synthetic tests verify idempotent application, legacy-value preservation, rejection of invalid direct writes, and valid repairs. The broader legacy-schema review remains open for remaining tables and historical releases. Installed-app upgrade/rollback acceptance and actual hardware/power-loss testing remain separate requirements.

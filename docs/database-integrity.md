@@ -12,14 +12,16 @@ The scan currently checks:
 
 - SQLite foreign-key violations.
 - Blank client names.
-- Supported document types.
+- Supported document types and nonnegative document monetary amounts.
+- Stock intake source/courier rules and stock item quantity, cost, markup and allocation values.
+- Service category labels, service catalogue fields/pricing, and service price-history pricing.
 - Job-card, quotation, and quotation-revision links, including document type and same-client ownership.
 - Duplicate invoice conversions where multiple invoices are linked to the same source quotation.
 - Payments attached only to invoices.
 - Stock invoice links and stock allocations pointing to invoices for the correct client.
 - Allocated stock quantity and courier cost not exceeding the stock intake allocation.
 
-The report deliberately omits client names, contact details, payment references, and private notes. Record identifiers are included so an operator can locate affected records. `CLIENT_NAME_INVALID` identifies blank names, `DOCUMENT_TYPE_INVALID` identifies unsupported legacy document types, and `DOCUMENT_MONEY_INVALID` identifies negative tax, subtotal, total, or deposit amounts.
+The report deliberately omits client names, contact details, payment references, and private notes. Record identifiers are included so an operator can locate affected records. `CLIENT_NAME_INVALID` identifies blank names, `DOCUMENT_TYPE_INVALID` identifies unsupported legacy document types, and `DOCUMENT_MONEY_INVALID` identifies negative tax, subtotal, total, or deposit amounts. `STOCK_INTAKE_INVALID`, `STOCK_ITEM_INVALID`, `SERVICE_CATEGORY_INVALID`, `SERVICE_INVALID`, and `SERVICE_PRICE_HISTORY_INVALID` identify invalid legacy stock and service-catalogue values.
 
 ## Important
 
