@@ -16,10 +16,16 @@ import {
   DocumentRevision,
   ClientDuplicateMatch,
   StockAllocationResult,
+  StockAllocation,
+  StockAllocationReversalResult,
   StockIntakeInput,
   StockItem,
   ActionApproval,
   BackupStatus,
+  CatalogueService,
+  ServiceCategory,
+  ServiceSelection,
+  ServiceUsage,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -79,8 +85,14 @@ export interface ApiClient {
   reconcileActionApproval(id: string, outcome: 'confirmed_executed' | 'confirmed_not_executed', explanation: string): Promise<ActionApproval>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
+  listStockAllocations(): Promise<StockAllocation[]>;
+  reverseStockAllocation(allocationId: string, reason: string, idempotencyKey: string): Promise<StockAllocationReversalResult>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;
   allocateStock(itemId: string, clientId: string, quantity: number, idempotencyKey?: string): Promise<StockAllocationResult>;
+  listServices(): Promise<CatalogueService[]>;
+  listServiceCategories(): Promise<ServiceCategory[]>;
+  listServiceUsage(): Promise<ServiceUsage[]>;
+  addServices(documentId: string, services: ServiceSelection[]): Promise<Doc>;
   listArchivedClients(): Promise<Client[]>;
   findPotentialDuplicateClients(input: CreateClientInput): Promise<ClientDuplicateMatch[]>;
   createClient(input: CreateClientInput): Promise<Client>;

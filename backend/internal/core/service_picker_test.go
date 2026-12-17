@@ -306,3 +306,32 @@ func TestIssueBlocksUnconfirmedFromPriceOnInvoices(t *testing.T) {
 		t.Fatalf("quotation with a from price must issue: %v", err)
 	}
 }
+
+func TestServiceUsageTrackingRanksSelectionsAndIsAppendOnly(t *testing.T) {
+	s := newTestService(t)
+	cat := importCatalogue(t, s)
+	client := mustClient(t, s)
+	q := emptyDraft(t, s, "quotation", client.ID)
+	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 2, cat), pick("REM-02", 1, cat)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)}); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := s.ListServiceUsage(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage) < 2 || usage[0].ServiceID != cat["REM-01"].ID || usage[0].Count != 2 {
+		t.Fatalf("usage ranking = %+v", usage)
+	}
+	if usage[0].LastUsedAt == "" {
+		t.Fatal("usage timestamp missing")
+	}
+	if _, err := s.DB.Exec("UPDATE service_usage_events SET quantity=99 WHERE service_id=?", cat["REM-01"].ID); err == nil {
+		t.Fatal("service usage event update was accepted")
+	}
+	if _, err := s.DB.Exec("DELETE FROM service_usage_events WHERE service_id=?", cat["REM-01"].ID); err == nil {
+		t.Fatal("service usage event deletion was accepted")
+	}
+}

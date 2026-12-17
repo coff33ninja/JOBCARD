@@ -232,3 +232,74 @@ func TestStockAllocationAPIIdempotencyHeaderPreventsDuplicateCharges(t *testing.
 		t.Fatalf("idempotent retry duplicated invoice lines: %+v", doc.Lines)
 	}
 }
+
+func TestStockAllocationReversalHTTPWorkflow(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1"
+	clientResponse := do(t, http.MethodPost, base+"/clients", `{"name":"Reversal API Client"}`, jsonHdr)
+	var client domain.Client
+	if err := json.NewDecoder(clientResponse.Body).Decode(&client); err != nil {
+		t.Fatal(err)
+	}
+	clientResponse.Body.Close()
+	intake := do(t, http.MethodPost, base+"/stock/intakes", `{"source":"on_hand","supplier":"","couriered":false,"courierCostCents":0,"items":[{"description":"API Reversal SSD","quantity":2,"unitCostCents":10000,"markupPercent":9}]}`, jsonHdr)
+	var items []core.StockItem
+	if err := json.NewDecoder(intake.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	intake.Body.Close()
+	assigned := do(t, http.MethodPost, base+"/stock/items/"+items[0].ID+"/assign", `{"clientId":"`+client.ID+`","quantity":1}`, jsonHdr)
+	var allocation core.StockAllocationResult
+	if err := json.NewDecoder(assigned.Body).Decode(&allocation); err != nil {
+		t.Fatal(err)
+	}
+	assigned.Body.Close()
+	history := do(t, http.MethodGet, base+"/stock/allocations", "", nil)
+	var allocations []core.StockAllocation
+	if err := json.NewDecoder(history.Body).Decode(&allocations); err != nil {
+		t.Fatal(err)
+	}
+	history.Body.Close()
+	if len(allocations) != 1 || allocations[0].ReversedAt != nil {
+		t.Fatalf("unexpected allocation history: %+v", allocations)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, base+"/stock/allocations/"+allocations[0].ID+"/reverse", strings.NewReader(`{"reason":"Client cancelled before issue"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "stock-reversal-http-001")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("reverse allocation status=%d", response.StatusCode)
+	}
+	var result core.StockAllocationReversalResult
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if result.Item.QuantityAvailable != 2 || len(result.Document.Lines) != 0 {
+		t.Fatalf("unexpected reversal result: %+v", result)
+	}
+
+	inventory := do(t, http.MethodGet, base+"/stock", "", nil)
+	if err := json.NewDecoder(inventory.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	inventory.Body.Close()
+	if len(items) != 1 || items[0].QuantityAvailable != 2 {
+		t.Fatalf("inventory was not restored: %+v", items)
+	}
+	history = do(t, http.MethodGet, base+"/stock/allocations", "", nil)
+	if err := json.NewDecoder(history.Body).Decode(&allocations); err != nil {
+		t.Fatal(err)
+	}
+	history.Body.Close()
+	if len(allocations) != 1 || allocations[0].ReversedAt == nil {
+		t.Fatalf("reversal not visible in immutable history: %+v", allocations)
+	}
+}

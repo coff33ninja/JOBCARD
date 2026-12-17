@@ -404,3 +404,35 @@ func scanCatalogueService(row rowScanner) (CatalogueService, error) {
 	svc.Active = active != 0
 	return svc, nil
 }
+
+// ServiceUsage is a privacy-minimal aggregate used to rank quick picks.
+type ServiceUsage struct {
+	ServiceID  string `json:"serviceId"`
+	Count      int    `json:"count"`
+	LastUsedAt string `json:"lastUsedAt"`
+}
+
+// ListServiceUsage returns active services ranked by recent selection frequency.
+func (s *Service) ListServiceUsage(limit int) ([]ServiceUsage, error) {
+	if limit < 1 || limit > 50 {
+		limit = 8
+	}
+	rows, err := s.DB.Query(`SELECT service_id,COUNT(*),MAX(selected_at)
+FROM service_usage_events
+GROUP BY service_id
+ORDER BY COUNT(*) DESC,MAX(selected_at) DESC,service_id
+LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ServiceUsage{}
+	for rows.Next() {
+		var usage ServiceUsage
+		if err := rows.Scan(&usage.ServiceID, &usage.Count, &usage.LastUsedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, usage)
+	}
+	return out, rows.Err()
+}

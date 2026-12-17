@@ -99,6 +99,16 @@ var schemaMigrations = []schemaMigration{
 		Name:    "settings_and_migration_ledger_guards",
 		Apply:   migrateSettingsAndMigrationLedgerGuards,
 	},
+	{
+		Version: 18,
+		Name:    "stock_allocation_reversals_and_audit",
+		Apply:   migrateStockAllocationReversals,
+	},
+	{
+		Version: 19,
+		Name:    "service_usage_tracking",
+		Apply:   migrateServiceUsageTracking,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1107,6 +1117,111 @@ END;
 `)
 	if err != nil {
 		return fmt.Errorf("create base record validation triggers: %w", err)
+	}
+	return nil
+}
+
+func migrateStockAllocationReversals(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS stock_allocation_reversals(
+  id TEXT PRIMARY KEY,
+  allocation_id TEXT NOT NULL UNIQUE REFERENCES stock_allocations(id) ON DELETE RESTRICT,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  reversed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_allocation_reversals_allocation
+  ON stock_allocation_reversals(allocation_id);
+
+CREATE TRIGGER IF NOT EXISTS stock_allocation_reversals_validate_insert
+BEFORE INSERT ON stock_allocation_reversals
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.allocation_id IS NULL OR LENGTH(TRIM(NEW.allocation_id))=0
+ OR NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NEW.reason IS NULL OR LENGTH(TRIM(NEW.reason))=0
+ OR LENGTH(NEW.reason)>300
+ OR NEW.reversed_at IS NULL OR LENGTH(TRIM(NEW.reversed_at))=0
+ OR NOT EXISTS (
+   SELECT 1 FROM stock_allocations a
+   JOIN documents d ON d.id=a.invoice_id
+   WHERE a.id=NEW.allocation_id AND d.type='invoice'
+     AND d.number IS NULL AND d.archived_at IS NULL AND d.status='draft'
+ )
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock allocation reversal');
+END;
+CREATE TRIGGER IF NOT EXISTS stock_allocation_reversals_prevent_update
+BEFORE UPDATE ON stock_allocation_reversals
+BEGIN
+ SELECT RAISE(ABORT, 'stock allocation reversal records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS stock_allocation_reversals_prevent_delete
+BEFORE DELETE ON stock_allocation_reversals
+BEGIN
+ SELECT RAISE(ABORT, 'stock allocation reversal records are immutable');
+END;
+
+DROP TRIGGER IF EXISTS stock_allocations_validate_insert;
+CREATE TRIGGER stock_allocations_validate_insert
+BEFORE INSERT ON stock_allocations
+WHEN NEW.quantity < 1
+ OR NEW.courier_cost_cents < 0
+ OR COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a
+              WHERE a.item_id=NEW.item_id
+                AND NOT EXISTS (SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)+NEW.quantity>
+     COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.item_id),0)
+ OR COALESCE((SELECT SUM(a.courier_cost_cents) FROM stock_allocations a
+              WHERE a.item_id=NEW.item_id
+                AND NOT EXISTS (SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)+NEW.courier_cost_cents>
+     COALESCE((SELECT courier_allocated_cents FROM stock_items WHERE id=NEW.item_id),0)
+ OR NOT EXISTS (SELECT 1 FROM clients WHERE id=NEW.client_id)
+ OR NEW.invoice_id IS NULL
+ OR NOT EXISTS (SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id)
+BEGIN
+ SELECT RAISE(ABORT, 'invalid stock allocation quantity, courier share, client, or invoice');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create stock allocation reversal ledger and guards: %w", err)
+	}
+	return nil
+}
+
+func migrateServiceUsageTracking(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS service_usage_events(
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE RESTRICT,
+  document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE RESTRICT,
+  quantity REAL NOT NULL CHECK(quantity>0),
+  selected_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_service_usage_service_date ON service_usage_events(service_id,selected_at DESC);
+CREATE TRIGGER IF NOT EXISTS service_usage_events_validate_insert
+BEFORE INSERT ON service_usage_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.service_id IS NULL OR NOT EXISTS(SELECT 1 FROM services WHERE id=NEW.service_id)
+ OR NEW.document_id IS NULL OR NOT EXISTS(SELECT 1 FROM documents WHERE id=NEW.document_id)
+ OR NEW.quantity IS NULL OR NEW.quantity<=0
+ OR NEW.selected_at IS NULL OR LENGTH(TRIM(NEW.selected_at))=0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid service usage event');
+END;
+CREATE TRIGGER IF NOT EXISTS service_usage_events_prevent_update
+BEFORE UPDATE ON service_usage_events
+BEGIN
+ SELECT RAISE(ABORT, 'service usage events are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS service_usage_events_prevent_delete
+BEFORE DELETE ON service_usage_events
+BEGIN
+ SELECT RAISE(ABORT, 'service usage events are append-only');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create service usage tracking: %w", err)
 	}
 	return nil
 }

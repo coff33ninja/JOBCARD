@@ -20,7 +20,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 17 || name != "settings_and_migration_ledger_guards" {
+	if version != 19 || name != "service_usage_tracking" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 	var creationTable, creationIndex int
@@ -32,6 +32,16 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	}
 	if creationTable != 1 || creationIndex != 1 {
 		t.Fatalf("document creation idempotency migration missing table/index: table=%d index=%d", creationTable, creationIndex)
+	}
+	var reversalTable, reversalForeignKeys int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='stock_allocation_reversals'").Scan(&reversalTable); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_foreign_key_list('stock_allocation_reversals')").Scan(&reversalForeignKeys); err != nil {
+		t.Fatal(err)
+	}
+	if reversalTable != 1 || reversalForeignKeys != 1 {
+		t.Fatalf("stock reversal ledger table/FK = %d/%d", reversalTable, reversalForeignKeys)
 	}
 	var creationForeignKeys int
 	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_foreign_key_list('document_creation_idempotency')").Scan(&creationForeignKeys); err != nil {
@@ -77,11 +87,11 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 		t.Fatalf("stock allocation idempotency migration missing columns/index: columns=%d index=%d", allocationColumns, allocationIndex)
 	}
 	var integrityTriggerCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_intakes_validate_insert','stock_intakes_validate_update','stock_items_validate_insert','stock_items_validate_update','stock_allocations_validate_insert','stock_allocations_immutable_update','stock_allocations_immutable_delete','stock_invoice_links_validate_insert','stock_invoice_links_validate_update','documents_protect_stock_links_update','documents_protect_stock_links_delete','documents_validate_relationships_insert','documents_validate_relationships_update','documents_protect_relationships_update','documents_protect_relationships_delete','documents_prevent_duplicate_active_revision_insert','documents_prevent_duplicate_active_revision_update','documents_prevent_duplicate_quotation_conversion_insert','documents_prevent_duplicate_quotation_conversion_update','clients_validate_name_insert','clients_validate_name_update','documents_validate_type_insert','documents_validate_type_update','documents_validate_money_insert','documents_validate_money_update','stock_intakes_validate_domain_insert','stock_intakes_validate_domain_update','stock_items_validate_domain_insert','stock_items_validate_domain_update','service_categories_validate_insert','service_categories_validate_update','services_validate_insert','services_validate_update','service_price_history_validate_insert','service_price_history_validate_update','audit_log_validate_insert','audit_log_prevent_update','audit_log_prevent_delete','document_revisions_validate_insert','document_revisions_prevent_update','document_revisions_prevent_delete','service_price_history_prevent_update','service_price_history_prevent_delete','action_approvals_validate_insert','action_approvals_validate_update','action_approvals_prevent_delete','action_approval_reconciliations_validate_insert','action_approval_reconciliations_prevent_update','action_approval_reconciliations_prevent_delete','document_creation_idempotency_validate_insert','document_creation_idempotency_prevent_update','document_creation_idempotency_prevent_delete','client_creation_idempotency_validate_insert','client_creation_idempotency_prevent_update','client_creation_idempotency_prevent_delete','quotation_revision_idempotency_validate_insert','quotation_revision_idempotency_prevent_update','quotation_revision_idempotency_prevent_delete','settings_validate_insert','settings_validate_update','schema_migrations_validate_insert','schema_migrations_prevent_update','schema_migrations_prevent_delete')").Scan(&integrityTriggerCount); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_intakes_validate_insert','stock_intakes_validate_update','stock_items_validate_insert','stock_items_validate_update','stock_allocations_validate_insert','stock_allocations_immutable_update','stock_allocations_immutable_delete','stock_invoice_links_validate_insert','stock_invoice_links_validate_update','documents_protect_stock_links_update','documents_protect_stock_links_delete','documents_validate_relationships_insert','documents_validate_relationships_update','documents_protect_relationships_update','documents_protect_relationships_delete','documents_prevent_duplicate_active_revision_insert','documents_prevent_duplicate_active_revision_update','documents_prevent_duplicate_quotation_conversion_insert','documents_prevent_duplicate_quotation_conversion_update','clients_validate_name_insert','clients_validate_name_update','documents_validate_type_insert','documents_validate_type_update','documents_validate_money_insert','documents_validate_money_update','stock_intakes_validate_domain_insert','stock_intakes_validate_domain_update','stock_items_validate_domain_insert','stock_items_validate_domain_update','service_categories_validate_insert','service_categories_validate_update','services_validate_insert','services_validate_update','service_price_history_validate_insert','service_price_history_validate_update','audit_log_validate_insert','audit_log_prevent_update','audit_log_prevent_delete','document_revisions_validate_insert','document_revisions_prevent_update','document_revisions_prevent_delete','service_price_history_prevent_update','service_price_history_prevent_delete','action_approvals_validate_insert','action_approvals_validate_update','action_approvals_prevent_delete','action_approval_reconciliations_validate_insert','action_approval_reconciliations_prevent_update','action_approval_reconciliations_prevent_delete','document_creation_idempotency_validate_insert','document_creation_idempotency_prevent_update','document_creation_idempotency_prevent_delete','client_creation_idempotency_validate_insert','client_creation_idempotency_prevent_update','client_creation_idempotency_prevent_delete','quotation_revision_idempotency_validate_insert','quotation_revision_idempotency_prevent_update','quotation_revision_idempotency_prevent_delete','settings_validate_insert','settings_validate_update','schema_migrations_validate_insert','schema_migrations_prevent_update','schema_migrations_prevent_delete','stock_allocation_reversals_validate_insert','stock_allocation_reversals_prevent_update','stock_allocation_reversals_prevent_delete','service_usage_events_validate_insert','service_usage_events_prevent_update','service_usage_events_prevent_delete')").Scan(&integrityTriggerCount); err != nil {
 		t.Fatal(err)
 	}
-	if integrityTriggerCount != 63 {
-		t.Fatalf("integrity trigger count = %d, want 63", integrityTriggerCount)
+	if integrityTriggerCount != 69 {
+		t.Fatalf("integrity trigger count = %d, want 69", integrityTriggerCount)
 	}
 
 	if _, err := db.Exec("INSERT INTO clients(id,name,created_at) VALUES('migration-client','Preserved Client','2026-12-16T00:00:00Z')"); err != nil {
@@ -98,7 +108,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 17 || clients != 1 {
+	if ledgerRows != 19 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -483,7 +493,7 @@ END;
 		t.Fatalf("migration error = %v, want injected ledger failure", err)
 	}
 
-	for _, table := range []string{"clients", "documents", "payments", "settings", "stock_items", "services", "document_creation_idempotency", "client_creation_idempotency", "quotation_revision_idempotency"} {
+	for _, table := range []string{"clients", "documents", "payments", "settings", "stock_items", "services", "document_creation_idempotency", "client_creation_idempotency", "quotation_revision_idempotency", "stock_allocation_reversals", "service_usage_events"} {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count); err != nil {
 			t.Fatal(err)
@@ -513,7 +523,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'append_only_record_guards','2026-12-16T00:00:00Z'),(17,'settings_and_migration_ledger_guards','2026-12-16T00:00:00Z'),(18,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'append_only_record_guards','2026-12-16T00:00:00Z'),(17,'settings_and_migration_ledger_guards','2026-12-16T00:00:00Z'),(18,'stock_allocation_reversals_and_audit','2026-12-16T00:00:00Z'),(19,'service_usage_tracking','2026-12-16T00:00:00Z'),(20,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -735,7 +745,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 17 {
+	if migrationCount != 19 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }

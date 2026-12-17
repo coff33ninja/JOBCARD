@@ -1,6 +1,6 @@
 # Service Catalogue & Labour Pricing
 
-Status: design proposal, not implemented
+Status: partially implemented. The 67-entry catalogue, document picker, usage ranking and quick picks are implemented. Catalogue administration/edit/archive UI and visual acceptance remain open.
 Data: [`seed/service-catalogue.json`](../seed/service-catalogue.json) — 67 services, transcribed from the published pricing page
 Related: [PROCUREMENT_SUPPLIERS_AND_COURIERS.md](PROCUREMENT_SUPPLIERS_AND_COURIERS.md)
 
@@ -209,7 +209,7 @@ GET  /services/{id}
 POST /services                      (catalogue admin)
 PUT  /services/{id}
 POST /services/{id}/archive
-GET  /services/usage?limit=10
+GET  /services/usage                 (implemented; returns top 8)
 POST /documents/{id}/services       { "services": [{ "serviceId": "...", "qty": 1 }] }
 ```
 
@@ -480,4 +480,8 @@ Implemented (backend, tested):
 - Issuing an invoice that still has a line with `priceBasis: "from"` fails with `SERVICE_PRICE_UNCONFIRMED`. To confirm a price, update the draft line to `priceBasis: "fixed"` with the agreed price. Quotations can be issued with `from` prices.
 - MCP tools `list_services` (slim rows) and `add_services`. `update_draft` lines accept the snapshot fields so a rewrite does not drop the flag.
 
-Not built yet: picker modal and quick-pick chips, `GET /services/usage`, catalogue admin endpoints and screen, MockApi/contract coverage for the catalogue, archiving a service from the UI.
+Implemented on 2026-12-17: the document editor opens a service-picker modal backed by `GET /services` and `GET /services/categories`, with search across code/name/description, category and delivery-mode filters, catalogue/name/price sorting, quantity selection, fixed/from/per-unit/custom price labels, and an indicative running total. Custom services remain visible but are disabled for invoices. `POST /documents/{id}/services` is exposed through `ApiClient`; the editor creates a draft first when necessary, then adds selected services and refreshes editor state. `MockApi` uses the same domain rules and seed catalogue.
+
+Implemented on 2026-12-17: migration v19 adds append-only `service_usage_events`. The add-services transaction records service ID, document ID, quantity and timestamp without copying client contact data. `GET /services/usage` returns the top eight by selection frequency and recency. The picker displays the five most frequently selected compatible services as quick-pick chips. Backend and MockApi tests cover usage ranking; frontend typecheck and 71 tests pass, and `go test ./...` passes.
+
+Still not built: catalogue administration/edit/price-history screen, category administration, service archive/unarchive controls and associated UI permissions. Visual browser acceptance across quotation, invoice and job-card flows remains in Stage 3.

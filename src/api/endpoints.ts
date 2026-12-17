@@ -73,6 +73,22 @@ export const ENDPOINTS: EndpointDefinition[] = [
     summary: 'List stock intake entries and available quantities',
   },
   {
+    method: 'GET',
+    path: '/stock/allocations',
+    clientMethod: 'listStockAllocations',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/allocations.md',
+    summary: 'List active and reversed stock allocation history',
+  },
+  {
+    method: 'POST',
+    path: '/stock/allocations/:id/reverse',
+    clientMethod: 'reverseStockAllocation',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/reverse.md',
+    summary: 'Reverse a stock allocation from an unchanged unpaid draft invoice',
+  },
+  {
     method: 'POST',
     path: '/stock/intakes',
     clientMethod: 'createStockIntake',
@@ -87,6 +103,14 @@ export const ENDPOINTS: EndpointDefinition[] = [
     mcpTool: 'allocate_stock',
     doc: 'docs/api/stock/assign.md',
     summary: 'Assign stock to a client and add it to their draft invoice',
+  },
+  {
+    method: 'GET',
+    path: '/services/usage',
+    clientMethod: 'listServiceUsage',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/services/usage.md',
+    summary: 'List frequently selected services for quick picks',
   },
   {
     method: 'GET',

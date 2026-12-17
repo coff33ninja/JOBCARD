@@ -509,6 +509,50 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     });
     await assert.rejects(() => api.setFollowUp(quote.id, '2000-01-01'), expectError(400, 'INVALID_DOCUMENT_TYPE'));
   });
+  test(`[${name}] Service catalogue listing and document selection`, async () => {
+    const api = createClient();
+    const services = await api.listServices();
+    const categories = await api.listServiceCategories();
+    assert.equal(services.length, 67);
+    assert.equal(categories.length, 6);
+    const fixed = services.find((service) => service.code === 'REM-01');
+    const from = services.find((service) => service.code === 'ONS-01');
+    const custom = services.find((service) => service.code === 'ONS-04');
+    assert.ok(fixed && from && custom);
+
+    const clients = await api.listClients();
+    assert.ok(clients.length > 0);
+    let quoteId = '';
+    let invoiceId = '';
+    try {
+      const quote = await api.createDraft({ type: 'quotation', clientId: clients[0].id, reference: 'Catalogue contract test' });
+      quoteId = quote.id;
+      const updatedQuote = await api.addServices(quote.id, [
+        { serviceId: fixed.id, qty: 2 },
+        { serviceId: from.id, qty: 1 },
+        { serviceId: custom.id, qty: 1 },
+      ]);
+      assert.equal(updatedQuote.lines.length, 2);
+      assert.ok(updatedQuote.workItems.length >= 3);
+      assert.equal(updatedQuote.lines[0].serviceCode, 'REM-01');
+      assert.equal(updatedQuote.lines[1].priceBasis, 'from');
+      assert.ok(updatedQuote.notes.includes('Indicative pricing.'));
+      assert.ok(updatedQuote.terms.includes('Indicative pricing.'));
+
+      const invoice = await api.createDraft({ type: 'invoice', clientId: clients[0].id, reference: 'Catalogue invoice contract test' });
+      invoiceId = invoice.id;
+      await assert.rejects(() => api.addServices(invoice.id, [{ serviceId: custom.id, qty: 1 }]), (err: unknown) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.status, 409);
+        assert.equal(err.code, 'SERVICE_NOT_QUOTABLE');
+        return true;
+      });
+    } finally {
+      if (quoteId) await api.deleteDraft(quoteId, true);
+      if (invoiceId) await api.deleteDraft(invoiceId, true);
+    }
+  });
+
   test(`[${name}] Settings and Dashboard queries`, async () => {
     const api = createClient();
     const settings = await api.getSettings();

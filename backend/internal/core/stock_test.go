@@ -710,3 +710,175 @@ func TestStockIntegrityTriggerMigrationPreservesExistingLegacyAllocation(t *test
 		t.Fatal("stock integrity trigger accepted a new allocation on top of legacy over-allocation")
 	}
 }
+
+func TestStockAllocationReversalRestoresInventoryAndAuditsAtomically(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "purchase", Supplier: "Reversal Supplier", Couriered: true, CourierCostCents: 101,
+		Items: []StockIntakeLineInput{{Description: "Reversal SSD", Quantity: 3, UnitCostCents: 10000, MarkupPercent: 9}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocation, err := s.AllocateStockWithIdempotency(items[0].ID, client.ID, 2, "stock-alloc-reversal-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocation.Item.QuantityAvailable != 1 || len(allocation.Document.Lines) == 0 {
+		t.Fatalf("unexpected allocation result: %+v", allocation)
+	}
+
+	input := StockAllocationReversalInput{Reason: "Client changed mind", IdempotencyKey: "stock-reversal-001"}
+	reversed, err := s.ReverseStockAllocation(func() string {
+		var id string
+		if err := s.DB.QueryRow("SELECT id FROM stock_allocations WHERE item_id=?", items[0].ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reversed.Item.QuantityAvailable != 3 {
+		t.Fatalf("available quantity after reversal=%d, want 3", reversed.Item.QuantityAvailable)
+	}
+	if len(reversed.Document.Lines) != 0 || reversed.Document.SubtotalCents != 0 || reversed.Document.TotalCents != 0 {
+		t.Fatalf("reversal did not remove exact stock charges: %+v", reversed.Document)
+	}
+	var allocationRows, reversalRows, auditRows int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocations").Scan(&allocationRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocation_reversals").Scan(&reversalRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='stock_allocation_reversed'").Scan(&auditRows); err != nil {
+		t.Fatal(err)
+	}
+	if allocationRows != 1 || reversalRows != 1 || auditRows != 1 {
+		t.Fatalf("history/audit not preserved atomically: allocations=%d reversals=%d audit=%d", allocationRows, reversalRows, auditRows)
+	}
+
+	replay, err := s.ReverseStockAllocation(reversed.AllocationID, input)
+	if err != nil {
+		t.Fatalf("identical reversal retry: %v", err)
+	}
+	if replay.Item.QuantityAvailable != 3 {
+		t.Fatalf("retry changed available stock: %+v", replay.Item)
+	}
+	if _, err := s.ReverseStockAllocation(reversed.AllocationID, StockAllocationReversalInput{Reason: "Different reason", IdempotencyKey: "stock-reversal-001"}); err == nil {
+		t.Fatal("changed-payload idempotency key reuse was accepted")
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='stock_allocation_reversed'").Scan(&auditRows); err != nil {
+		t.Fatal(err)
+	}
+	if auditRows != 1 {
+		t.Fatalf("idempotent retry wrote %d audit rows", auditRows)
+	}
+
+	again, err := s.AllocateStock(items[0].ID, client.ID, 3)
+	if err != nil {
+		t.Fatalf("reallocation after reversal: %v", err)
+	}
+	if again.Item.QuantityAvailable != 0 {
+		t.Fatalf("reallocation available=%d, want 0", again.Item.QuantityAvailable)
+	}
+}
+
+func TestStockAllocationReversalRejectsEditedOrIssuedInvoiceWithoutMutation(t *testing.T) {
+	for _, mode := range []string{"edited", "issued"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newTestService(t)
+			client := mustClient(t, s)
+			items, err := s.CreateStockIntake(StockIntakeInput{Source: "on_hand", Items: []StockIntakeLineInput{{Description: "Guard SSD", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 9}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			allocation, err := s.AllocateStock(items[0].ID, client.ID, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var allocationID string
+			if err := s.DB.QueryRow("SELECT id FROM stock_allocations WHERE item_id=?", items[0].ID).Scan(&allocationID); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "edited" {
+				doc := allocation.Document
+				doc.Lines[0].UnitPriceCents++
+				doc.SubtotalCents++
+				doc.TotalCents++
+				if err := updateDoc(s.DB, &doc); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := s.IssueDocument(allocation.Document.ID, "2026-12-17"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = s.ReverseStockAllocation(allocationID, StockAllocationReversalInput{Reason: "Test", IdempotencyKey: "stock-reversal-guard-001"})
+			if err == nil {
+				t.Fatal("invalid reversal unexpectedly succeeded")
+			}
+			var reversalRows int
+			if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocation_reversals").Scan(&reversalRows); err != nil {
+				t.Fatal(err)
+			}
+			if reversalRows != 0 {
+				t.Fatalf("failed reversal wrote %d reversal records", reversalRows)
+			}
+			current, err := s.ListStockItems()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current[0].QuantityAvailable != 0 {
+				t.Fatalf("failed reversal changed inventory: %+v", current[0])
+			}
+		})
+	}
+}
+
+func TestStockAllocationReversalAuditFailureRollsBackInvoiceAndInventory(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{Source: "on_hand", Items: []StockIntakeLineInput{{Description: "Audit SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 9}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocation, err := s.AllocateStock(items[0].ID, client.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allocationID string
+	if err := s.DB.QueryRow("SELECT id FROM stock_allocations WHERE item_id=?", items[0].ID).Scan(&allocationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER reject_stock_reversal_audit BEFORE INSERT ON audit_log WHEN NEW.action='stock_allocation_reversed' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ReverseStockAllocation(allocationID, StockAllocationReversalInput{Reason: "Audit failure test", IdempotencyKey: "stock-reversal-audit-001"})
+	if err == nil {
+		t.Fatal("reversal succeeded despite audit failure")
+	}
+	current, err := s.ListStockItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current[0].QuantityAvailable != 1 {
+		t.Fatalf("audit failure changed inventory: %+v", current[0])
+	}
+	doc, err := s.GetDocument(allocation.Document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Lines) != 1 {
+		t.Fatalf("audit failure changed invoice lines: %+v", doc.Lines)
+	}
+	var reversals int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_allocation_reversals").Scan(&reversals); err != nil {
+		t.Fatal(err)
+	}
+	if reversals != 0 {
+		t.Fatalf("audit failure persisted %d reversal rows", reversals)
+	}
+}

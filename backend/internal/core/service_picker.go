@@ -132,6 +132,9 @@ func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection
 		if svc.PriceBasis == "from" || svc.PriceBasis == "custom" {
 			indicative = true
 		}
+		if _, err := tx.Exec(`INSERT INTO service_usage_events(id,service_id,document_id,quantity,selected_at) VALUES(?,?,?,?,?)`, newID("service-usage"), svc.ID, d.ID, qty, nowISO()); err != nil {
+			return d, fmt.Errorf("record service usage: %w", err)
+		}
 
 		if svc.PriceBasis != "custom" {
 			desc := svc.Name

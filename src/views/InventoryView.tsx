@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { Client, StockItem, StockSource } from '../api/types.ts';
+import { Client, StockItem, StockSource, StockAllocation } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
 interface IntakeRow {
@@ -32,6 +32,8 @@ function createIntakeIdempotencyKey(): string {
 export const InventoryView: React.FC = () => {
   const api = getApiClient();
   const [items, setItems] = useState<StockItem[]>([]);
+  const [allocations, setAllocations] = useState<StockAllocation[]>([]);
+  const [reversalReasons, setReversalReasons] = useState<Record<string, string>>({});
   const [clients, setClients] = useState<Client[]>([]);
   const [source, setSource] = useState<StockSource>('purchase');
   const [supplier, setSupplier] = useState('');
@@ -50,9 +52,10 @@ export const InventoryView: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [stockItems, activeClients] = await Promise.all([api.listStockItems(), api.listClients()]);
+      const [stockItems, activeClients, stockAllocations] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations()]);
       setItems(stockItems);
       setClients(activeClients);
+      setAllocations(stockAllocations);
       setError('');
     } catch (loadError) {
       setError(messageFromError(loadError));
@@ -174,6 +177,29 @@ export const InventoryView: React.FC = () => {
       }
     } catch (assignError) {
       setError(messageFromError(assignError));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReverseAllocation = async (allocation: StockAllocation) => {
+    const reason = (reversalReasons[allocation.id] || '').trim();
+    if (!reason) {
+      setError('Enter a reason before reversing this stock allocation.');
+      return;
+    }
+    if (!window.confirm(`Reverse ${allocation.quantity} × ${allocation.itemDescription} from ${allocation.clientName}'s draft invoice? This restores stock and removes the exact stock charges.`)) return;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const key = createIntakeIdempotencyKey();
+      await api.reverseStockAllocation(allocation.id, reason, key);
+      setNotice(`Reversed allocation for ${allocation.clientName}; stock has been restored.`);
+      setReversalReasons((current) => ({ ...current, [allocation.id]: '' }));
+      await loadData();
+    } catch (reverseError) {
+      setError(messageFromError(reverseError));
     } finally {
       setSaving(false);
     }
@@ -457,6 +483,51 @@ export const InventoryView: React.FC = () => {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </section>
+
+      <section className="mt-8 rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h2 className="text-lg font-semibold text-slate-900">Allocation history</h2>
+          <p className="mt-1 text-sm text-slate-500">Original allocations remain in the audit trail. Reversal is available only while the linked invoice is still an unchanged, unpaid draft.</p>
+        </div>
+        {allocations.length === 0 ? (
+          <p className="px-5 py-6 text-sm text-slate-500">No stock allocations recorded yet.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {allocations.map((allocation) => (
+              <div key={allocation.id} className="grid gap-3 px-5 py-4 md:grid-cols-[minmax(0,1fr)_minmax(280px,420px)] md:items-center">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">{allocation.quantity} × {allocation.itemDescription}</p>
+                  <p className="mt-1 text-xs text-slate-600">{allocation.clientName} · {allocation.invoiceNumber || 'Draft invoice'} · {allocation.createdAt.slice(0, 10)}</p>
+                  <p className="mt-1 text-xs text-slate-500">Courier share: {formatCents(allocation.courierCostCents)}</p>
+                  {allocation.reversedAt && <p className="mt-1 text-xs font-semibold text-amber-700">Reversed {allocation.reversedAt.slice(0, 10)}</p>}
+                </div>
+                {allocation.reversedAt ? (
+                  <span className="text-xs text-slate-500">Reversal recorded. Original allocation retained.</span>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={reversalReasons[allocation.id] || ''}
+                      onChange={(event) => setReversalReasons((current) => ({ ...current, [allocation.id]: event.target.value }))}
+                      maxLength={300}
+                      placeholder="Reason for reversal"
+                      aria-label={`Reason for reversing ${allocation.itemDescription} allocation`}
+                      className="min-w-48 flex-1 rounded-md border border-slate-300 px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleReverseAllocation(allocation)}
+                      disabled={saving || !reversalReasons[allocation.id]?.trim()}
+                      className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Reverse allocation
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </section>

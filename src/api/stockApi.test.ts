@@ -109,3 +109,31 @@ test('MockApi prevents duplicate stock allocation retries and rejects idempotenc
   );
   assert.equal((await api.listStockItems())[0].quantityAvailable, 2);
 });
+
+
+test('MockApi reverses stock allocation once and retains reversal history', async () => {
+  const api = new MockApi(undefined, '2026-11-08');
+  const client = await api.createClient({ name: 'Reversal Client' });
+  const [item] = await api.createStockIntake({
+    source: 'on_hand', supplier: '', couriered: false, courierCostCents: 0,
+    items: [{ description: 'Reversal SSD', quantity: 2, unitCostCents: 10000, markupPercent: 9 }],
+  });
+  const assigned = await api.allocateStock(item.id, client.id, 1);
+  const [allocation] = await api.listStockAllocations();
+  assert.ok(allocation);
+  assert.equal(allocation.reversedAt, null);
+  const reversed = await api.reverseStockAllocation(allocation.id, 'Client cancelled', 'stock-reversal-mock-001');
+  assert.equal(reversed.item.quantityAvailable, 2);
+  assert.equal(reversed.document.lines.length, 0);
+  const history = await api.listStockAllocations();
+  assert.equal(history.length, 1);
+  assert.ok(history[0].reversedAt);
+  const replay = await api.reverseStockAllocation(allocation.id, 'Client cancelled', 'stock-reversal-mock-001');
+  assert.equal(replay.item.quantityAvailable, 2);
+  await assert.rejects(
+    api.reverseStockAllocation(allocation.id, 'Different reason', 'stock-reversal-mock-001'),
+    /different stock reversal/i,
+  );
+  assert.equal((await api.listStockItems())[0].quantityAvailable, 2);
+  assert.equal(assigned.document.lines.length, 1);
+});

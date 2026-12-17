@@ -307,6 +307,7 @@ SELECT i.id,i.intake_id,t.source,t.supplier,t.couriered,t.courier_cost_cents,
 FROM stock_items i
 JOIN stock_intakes t ON t.id=i.intake_id
 LEFT JOIN stock_allocations a ON a.item_id=i.id
+ AND NOT EXISTS (SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)
 GROUP BY i.id
 ORDER BY i.rowid`)
 	if err != nil {
@@ -515,6 +516,7 @@ SELECT i.id,i.intake_id,t.source,t.supplier,t.couriered,t.courier_cost_cents,
 FROM stock_items i
 JOIN stock_intakes t ON t.id=i.intake_id
 LEFT JOIN stock_allocations a ON a.item_id=i.id
+ AND NOT EXISTS (SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)
 WHERE i.id=?
 GROUP BY i.id`, id).Scan(
 		&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &couriered, &item.CourierCostCents,
@@ -586,4 +588,230 @@ func stockInvoiceLines(item StockItem, quantity int, courierShare int64) ([]doma
 	}
 	lines = append(lines, domain.Line{Description: item.Description, Qty: float64(unitsWithExtraCent), UnitPriceCents: extraPrice})
 	return lines, nil
+}
+
+// StockAllocationReversalInput requests a full reversal of one stock allocation.
+type StockAllocationReversalInput struct {
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"-"`
+}
+
+// StockAllocationReversalResult reports restored stock and the corrected draft invoice.
+type StockAllocationReversalResult struct {
+	AllocationID string     `json:"allocationId"`
+	Item         StockItem  `json:"item"`
+	Document     domain.Doc `json:"document"`
+	ReversedAt   string     `json:"reversedAt"`
+}
+
+// ReverseStockAllocation reverses one allocation without deleting its immutable history.
+// Only the exact stock lines on an unissued, unmodified draft invoice may be removed.
+func (s *Service) ReverseStockAllocation(allocationID string, in StockAllocationReversalInput) (StockAllocationReversalResult, error) {
+	allocationID = strings.TrimSpace(allocationID)
+	in.Reason = strings.TrimSpace(in.Reason)
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if allocationID == "" {
+		return StockAllocationReversalResult{}, invalid("Allocation ID is required", map[string]string{"allocationId": "Required"})
+	}
+	if in.Reason == "" || len(in.Reason) > 300 {
+		return StockAllocationReversalResult{}, invalid("A reversal reason of 1-300 characters is required", map[string]string{"reason": "Enter a reason (maximum 300 characters)"})
+	}
+	if rawKey == "" || rawKey != key || !validIdempotencyKey(key) {
+		return StockAllocationReversalResult{}, invalid("A valid Idempotency-Key is required", map[string]string{"idempotencyKey": "Required; use 8-128 ASCII letters, digits, or . _ : -"})
+	}
+	encoded, err := json.Marshal(struct {
+		AllocationID string `json:"allocationId"`
+		Reason       string `json:"reason"`
+	}{allocationID, in.Reason})
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	sum := sha256.Sum256(encoded)
+	fingerprint := hex.EncodeToString(sum[:])
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	defer tx.Rollback()
+
+	var priorID, priorFingerprint, priorAt string
+	err = tx.QueryRow(`SELECT id,request_fingerprint,reversed_at FROM stock_allocation_reversals WHERE idempotency_key=?`, key).
+		Scan(&priorID, &priorFingerprint, &priorAt)
+	if err == nil {
+		if priorFingerprint != fingerprint {
+			return StockAllocationReversalResult{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different stock reversal")
+		}
+		result, err := stockReversalResult(s, tx, allocationID, priorAt)
+		if err != nil {
+			return StockAllocationReversalResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return StockAllocationReversalResult{}, err
+		}
+		return result, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return StockAllocationReversalResult{}, err
+	}
+
+	var itemID, clientID, invoiceID string
+	var quantity int
+	var courierShare int64
+	err = tx.QueryRow(`SELECT item_id,client_id,quantity,courier_cost_cents,invoice_id
+FROM stock_allocations WHERE id=?`, allocationID).Scan(&itemID, &clientID, &quantity, &courierShare, &invoiceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return StockAllocationReversalResult{}, notFound("Stock allocation", allocationID)
+	}
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	var alreadyReversed int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM stock_allocation_reversals WHERE allocation_id=?", allocationID).Scan(&alreadyReversed); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	if alreadyReversed != 0 {
+		return StockAllocationReversalResult{}, appErr(http.StatusConflict, "ALLOCATION_ALREADY_REVERSED", "This stock allocation has already been reversed")
+	}
+
+	doc, err := s.getDoc(tx, invoiceID)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	if doc.Type != "invoice" || doc.ClientID != clientID || doc.Number != nil || doc.ArchivedAt != nil || doc.Status != "draft" || len(doc.Payments) != 0 {
+		return StockAllocationReversalResult{}, appErr(http.StatusConflict, "STOCK_REVERSAL_REQUIRES_DRAFT", "Stock can only be reversed while its linked invoice remains an unpaid, unissued draft")
+	}
+	item, _, _, err := getStockItem(tx, itemID)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	expected, err := stockInvoiceLines(item, quantity, courierShare)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	updatedLines, err := removeExactStockLines(doc.Lines, expected)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	doc.Lines = updatedLines
+	settings, err := getSettings(tx)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	totals := domain.CalcTotals(doc.Lines, settings.TaxRate, doc.Payments)
+	doc.SubtotalCents, doc.TaxCents, doc.TotalCents = totals.Subtotal, totals.Tax, totals.Total
+	doc.UpdatedAt = nowISO()
+	if err := updateDoc(tx, &doc); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	reversedAt := nowISO()
+	if _, err := tx.Exec(`INSERT INTO stock_allocation_reversals(id,allocation_id,idempotency_key,request_fingerprint,reason,reversed_at)
+VALUES(?,?,?,?,?,?)`, newID("stock-reversal"), allocationID, key, fingerprint, in.Reason, reversedAt); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	detail, _ := json.Marshal(map[string]any{"allocationId": allocationID, "invoiceId": invoiceID, "quantity": quantity})
+	if _, err := tx.Exec(`INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)`,
+		reversedAt, "api", "stock_allocation_reversed", allocationID, string(detail)); err != nil {
+		return StockAllocationReversalResult{}, fmt.Errorf("record stock reversal audit event: %w", err)
+	}
+	result, err := stockReversalResult(s, tx, allocationID, reversedAt)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	return result, nil
+}
+
+func removeExactStockLines(current, expected []domain.Line) ([]domain.Line, error) {
+	out := append([]domain.Line(nil), current...)
+	for _, wanted := range expected {
+		remaining := wanted.Qty
+		for i := 0; i < len(out) && remaining > 0; i++ {
+			if out[i].Description != wanted.Description || out[i].UnitPriceCents != wanted.UnitPriceCents {
+				continue
+			}
+			take := out[i].Qty
+			if take > remaining {
+				take = remaining
+			}
+			out[i].Qty -= take
+			remaining -= take
+			if out[i].Qty == 0 {
+				out = append(out[:i], out[i+1:]...)
+				i--
+			}
+		}
+		if remaining > 0 {
+			return nil, appErr(http.StatusConflict, "STOCK_LINES_CHANGED", "The linked draft invoice no longer contains the exact stock charges; no reversal was made")
+		}
+	}
+	return domain.NormalizeLines(out), nil
+}
+
+func stockReversalResult(s *Service, q queryer, allocationID, reversedAt string) (StockAllocationReversalResult, error) {
+	var itemID, invoiceID string
+	if err := q.QueryRow("SELECT item_id,invoice_id FROM stock_allocations WHERE id=?", allocationID).Scan(&itemID, &invoiceID); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	item, _, _, err := getStockItem(q, itemID)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	doc, err := s.getDoc(q, invoiceID)
+	if err != nil {
+		return StockAllocationReversalResult{}, err
+	}
+	return StockAllocationReversalResult{AllocationID: allocationID, Item: item, Document: doc, ReversedAt: reversedAt}, nil
+}
+
+// StockAllocation is the auditable history of a stock assignment.
+type StockAllocation struct {
+	ID               string  `json:"id"`
+	ItemID           string  `json:"itemId"`
+	ItemDescription  string  `json:"itemDescription"`
+	ClientID         string  `json:"clientId"`
+	ClientName       string  `json:"clientName"`
+	Quantity         int     `json:"quantity"`
+	CourierCostCents int64   `json:"courierCostCents"`
+	InvoiceID        string  `json:"invoiceId"`
+	InvoiceNumber    *string `json:"invoiceNumber"`
+	CreatedAt        string  `json:"createdAt"`
+	ReversedAt       *string `json:"reversedAt"`
+}
+
+// ListStockAllocations returns active and reversed allocation history, newest first.
+func (s *Service) ListStockAllocations() ([]StockAllocation, error) {
+	rows, err := s.DB.Query(`SELECT a.id,a.item_id,i.description,a.client_id,c.name,a.quantity,a.courier_cost_cents,
+a.invoice_id,d.number,a.created_at,r.reversed_at
+FROM stock_allocations a
+JOIN stock_items i ON i.id=a.item_id
+JOIN clients c ON c.id=a.client_id
+JOIN documents d ON d.id=a.invoice_id
+LEFT JOIN stock_allocation_reversals r ON r.allocation_id=a.id
+ORDER BY a.rowid DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StockAllocation{}
+	for rows.Next() {
+		var a StockAllocation
+		var number, reversed sql.NullString
+		if err := rows.Scan(&a.ID, &a.ItemID, &a.ItemDescription, &a.ClientID, &a.ClientName, &a.Quantity, &a.CourierCostCents, &a.InvoiceID, &number, &a.CreatedAt, &reversed); err != nil {
+			return nil, err
+		}
+		if number.Valid {
+			v := number.String
+			a.InvoiceNumber = &v
+		}
+		if reversed.Valid {
+			v := reversed.String
+			a.ReversedAt = &v
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }

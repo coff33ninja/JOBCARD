@@ -41,3 +41,12 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, item)
 }
+
+func (s *Server) listServiceUsage(w http.ResponseWriter, _ *http.Request) {
+	items, err := s.Svc.ListServiceUsage(8)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}

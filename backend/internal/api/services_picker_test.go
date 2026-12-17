@@ -97,3 +97,27 @@ func TestAddServicesEndpoint(t *testing.T) {
 		t.Fatalf("issued document: %d %+v", r.StatusCode, errBody)
 	}
 }
+
+
+func TestServiceUsageEndpointReflectsDraftSelections(t *testing.T) {
+	api := pickerServer(t)
+	var client struct{ ID string }
+	decodeBody(t, do(t, "POST", api+"/clients", `{"name":"Usage Client"}`, jsonHdr), &client)
+	var quote struct{ ID string }
+	decodeBody(t, do(t, "POST", api+"/documents", fmt.Sprintf(`{"type":"quotation","clientId":%q,"reference":"Usage"}`, client.ID), jsonHdr), &quote)
+	var services []struct{ ID string; Code string }
+	decodeBody(t, do(t, "GET", api+"/services?q=REM-01", "", nil), &services)
+	if len(services) == 0 { t.Fatal("service missing") }
+	for _, qty := range []int{2,1} {
+		res := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf(`{"services":[{"serviceId":%q,"qty":%d}]}`, services[0].ID, qty), jsonHdr)
+		if res.StatusCode != http.StatusOK { t.Fatalf("add service status=%d",res.StatusCode) }
+		res.Body.Close()
+	}
+	usageResponse := do(t, "GET", api+"/services/usage", "", nil)
+	if usageResponse.StatusCode != http.StatusOK { t.Fatalf("usage status=%d",usageResponse.StatusCode) }
+	var usage []core.ServiceUsage
+	decodeBody(t, usageResponse, &usage)
+	if len(usage) == 0 || usage[0].ServiceID != services[0].ID || usage[0].Count != 2 {
+		t.Fatalf("unexpected usage ranking: %+v", usage)
+	}
+}

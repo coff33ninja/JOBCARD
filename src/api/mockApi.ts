@@ -1,4 +1,4 @@
-import {
+﻿import {
   ApiClient,
   CreateClientInput,
   CreateDraftInput,
@@ -16,14 +16,23 @@ import {
   DashboardSummary,
   DocumentRevision,
   StockAllocationResult,
+  StockAllocation,
+  StockAllocationReversalResult,
   StockIntakeInput,
   StockItem,
   ApiError,
   ISODate,
   ActionApproval,
   BackupStatus,
+  CatalogueService,
+  ServiceCategory,
+  ServiceSelection,
+  ServiceUsage,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
+import rawCatalogue from '../../seed/service-catalogue.json';
+import { loadCatalogue, RawCatalogue } from './catalogueLoader.ts';
+import { applyServices } from '../domain/servicePicker.ts';
 import { getTodayISO, addDays, calculateDaysOverdue, parseISODate } from '../domain/dates.ts';
 import { calculateTotals } from '../domain/totals.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus, convertQuotationToInvoice } from '../domain/status.ts';
@@ -34,6 +43,11 @@ export class MockApi implements ApiClient {
   private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
   private stockItems: StockItem[] = [];
+  private stockAllocations: StockAllocation[] = [];
+  private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
+  private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
+  private readonly services: CatalogueService[] = this.serviceCatalogue.services;
+  private readonly serviceCategories: ServiceCategory[] = this.serviceCatalogue.categories;
   private readonly stockInvoiceIds = new Map<string, string>();
   private readonly allocatedCourierCents = new Map<string, number>();
   private quotationRevisions: DocumentRevision[] = [];
@@ -101,6 +115,49 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(this.stockItems));
   }
 
+  async listStockAllocations(): Promise<StockAllocation[]> {
+    return JSON.parse(JSON.stringify(this.stockAllocations));
+  }
+
+  async reverseStockAllocation(allocationId: string, reason: string, idempotencyKey: string): Promise<StockAllocationReversalResult> {
+    const fingerprint = JSON.stringify({ allocationId, reason: reason.trim() });
+    const previous = this.stockReversalIdempotency.get(idempotencyKey);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different stock reversal');
+      return JSON.parse(JSON.stringify(previous.result));
+    }
+    const allocation = this.stockAllocations.find((entry) => entry.id === allocationId);
+    if (!allocation) throw new ApiError(404, 'NOT_FOUND', 'Stock allocation not found');
+    if (allocation.reversedAt) throw new ApiError(409, 'ALLOCATION_ALREADY_REVERSED', 'This stock allocation has already been reversed');
+    if (!reason.trim() || reason.trim().length > 300) throw new ApiError(400, 'VALIDATION_FAILED', 'A reversal reason of 1-300 characters is required');
+    const item = this.stockItems.find((entry) => entry.id === allocation.itemId);
+    const document = this.documents.find((entry) => entry.id === allocation.invoiceId);
+    if (!item || !document) throw new ApiError(409, 'ALLOCATION_RESULT_UNAVAILABLE', 'The linked stock or invoice is unavailable');
+    if (document.number || document.archivedAt || document.status !== 'draft' || document.payments.length) throw new ApiError(409, 'STOCK_REVERSAL_REQUIRES_DRAFT', 'Stock can only be reversed while its linked invoice remains an unpaid, unissued draft');
+    const expected = mockStockLines(item, allocation.quantity, allocation.courierCostCents);
+    const nextLines = document.lines.map((line) => ({ ...line }));
+    for (const wanted of expected) {
+      let remaining = wanted.qty;
+      for (let i = 0; i < nextLines.length && remaining > 0; i++) {
+        const line = nextLines[i];
+        if (line.description !== wanted.description || line.unitPriceCents !== wanted.unitPriceCents) continue;
+        const take = Math.min(line.qty, remaining);
+        line.qty -= take; line.totalCents = Math.round(line.qty * line.unitPriceCents); remaining -= take;
+        if (line.qty === 0) { nextLines.splice(i, 1); i--; }
+      }
+      if (remaining > 0) throw new ApiError(409, 'STOCK_LINES_CHANGED', 'The linked draft invoice no longer contains the exact stock charges; no reversal was made');
+    }
+    document.lines = nextLines;
+    const totals = calculateTotals(document.lines, this.settings.taxRate, document.payments);
+    document.subtotalCents = totals.subtotalCents; document.taxCents = totals.taxCents; document.totalCents = totals.totalCents;
+    item.quantityAvailable += allocation.quantity;
+    this.allocatedCourierCents.set(item.id, Math.max(0, (this.allocatedCourierCents.get(item.id) || 0) - allocation.courierCostCents));
+    allocation.reversedAt = new Date().toISOString();
+    const result: StockAllocationReversalResult = { allocationId, item, document, reversedAt: allocation.reversedAt };
+    this.stockReversalIdempotency.set(idempotencyKey, { fingerprint, result: JSON.parse(JSON.stringify(result)) });
+    return JSON.parse(JSON.stringify(result));
+  }
+
   async createStockIntake(input: StockIntakeInput): Promise<StockItem[]> {
     const supplier = input.supplier.trim();
     if (input.source !== 'purchase' && input.source !== 'on_hand') {
@@ -125,7 +182,7 @@ export class MockApi implements ApiClient {
         Number.isSafeInteger(line.unitCostCents * line.quantity) &&
         Number.isInteger(line.markupPercent) && line.markupPercent >= 8 && line.markupPercent <= 10;
       if (!valid) {
-        throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8–10% markup');
+        throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8ΓÇô10% markup');
       }
       return line.unitCostCents * line.quantity;
     });
@@ -285,10 +342,41 @@ export class MockApi implements ApiClient {
     const document = await this.updateDraft(invoice.id, { lines: [...invoice.lines, ...invoiceLines] });
     item.quantityAvailable -= quantity;
     this.allocatedCourierCents.set(itemId, (this.allocatedCourierCents.get(itemId) || 0) + courierShare);
+    const client = this.clients.find((entry) => entry.id === clientId)!;
+    const allocationId = `mock-stock-allocation-${Date.now()}-${this.stockAllocations.length + 1}`;
+    this.stockAllocations.push({ id: allocationId, itemId, itemDescription: item.description, clientId, clientName: client.name, quantity, courierCostCents: courierShare, invoiceId: document.id, invoiceNumber: document.number, createdAt: new Date().toISOString(), reversedAt: null });
     if (idempotencyKey) {
       this.stockAllocationIdempotency.set(idempotencyKey, { itemId, documentId: document.id, quantity, fingerprint });
     }
     return JSON.parse(JSON.stringify({ item, document, quantityAssigned: quantity }));
+  }
+
+  async listServices(): Promise<CatalogueService[]> {
+    return JSON.parse(JSON.stringify(this.services.filter((service) => service.active)));
+  }
+
+  async listServiceCategories(): Promise<ServiceCategory[]> {
+    return JSON.parse(JSON.stringify(this.serviceCategories));
+  }
+
+  async listServiceUsage(): Promise<ServiceUsage[]> {
+    const counts = new Map<string, { count: number; lastUsedAt: string }>();
+    for (const document of this.documents) for (const line of document.lines) {
+      if (!line.serviceId) continue;
+      const current = counts.get(line.serviceId) || { count: 0, lastUsedAt: document.updatedAt };
+      current.count += 1;
+      if (document.updatedAt > current.lastUsedAt) current.lastUsedAt = document.updatedAt;
+      counts.set(line.serviceId, current);
+    }
+    return this.services.filter((service) => counts.has(service.id)).map((service) => ({ serviceId: service.id, ...counts.get(service.id)! })).sort((a, b) => b.count - a.count || b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, 8);
+  }
+
+  async addServices(documentId: string, services: ServiceSelection[]): Promise<Doc> {
+    const index = this.documents.findIndex((document) => document.id === documentId);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Document ${documentId} not found`);
+    const updated = applyServices(this.documents[index], this.services, services, this.settings.taxRate);
+    this.documents[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
   }
 
   async listArchivedClients(): Promise<Client[]> {
@@ -1218,4 +1306,19 @@ export class MockApi implements ApiClient {
     const nextSeq = String(maxNum + 1).padStart(3, '0');
     return `${prefix}-${year}-${nextSeq}`;
   }
+}
+
+function mockStockLines(item: StockItem, quantity: number, courierShare: number): Doc['lines'] {
+  const baseCourierPerUnit = Math.floor(courierShare / quantity);
+  const extraUnits = courierShare % quantity;
+  const basePrice = Math.round((item.unitCostCents + baseCourierPerUnit) * (100 + item.markupPercent) / 100);
+  const baseQty = quantity - extraUnits;
+  const lines: Doc['lines'] = [];
+  if (baseQty > 0) lines.push({ description: item.description, qty: baseQty, unitPriceCents: basePrice, totalCents: Math.round(baseQty * basePrice) });
+  if (extraUnits > 0) {
+    const extraPrice = Math.round((item.unitCostCents + baseCourierPerUnit + 1) * (100 + item.markupPercent) / 100);
+    if (extraPrice === basePrice) return [{ description: item.description, qty: quantity, unitPriceCents: basePrice, totalCents: Math.round(quantity * basePrice) }];
+    lines.push({ description: item.description, qty: extraUnits, unitPriceCents: extraPrice, totalCents: Math.round(extraUnits * extraPrice) });
+  }
+  return lines;
 }

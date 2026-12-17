@@ -21,7 +21,9 @@ import {
   LineItem,
   Settings,
   WorkItem,
+  ServiceSelection,
 } from '../api/types.ts';
+import { ServicePickerModal } from '../components/ServicePickerModal.tsx';
 import { CreateDraftInput } from '../api/client.ts';
 import { calculateTotals, calculateLineTotal } from '../domain/totals.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
@@ -85,6 +87,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const [isConfirmIssueOpen, setIsConfirmIssueOpen] = useState(false);
   const [isConfirmConvertOpen, setIsConfirmConvertOpen] = useState(false);
   const [isConfirmRevisionOpen, setIsConfirmRevisionOpen] = useState(false);
+  const [isServicePickerOpen, setIsServicePickerOpen] = useState(false);
   const [pendingRevisionInput, setPendingRevisionInput] = useState<Partial<CreateDraftInput> | null>(null);
   const draftCreationAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const quotationRevisionAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -274,6 +277,53 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
   const handleUpdateAuthorization = (field: keyof Authorization, val: string) => {
     setAuthorization({ ...authorization, [field]: val });
+  };
+
+  const handleAddSelectedServices = async (selections: ServiceSelection[]) => {
+    if (!clientId || !reference.trim()) {
+      throw new Error('Choose a client and enter the device / job reference before adding catalogue services.');
+    }
+    if (isIssued || isArchivedDraft) {
+      throw new Error('Catalogue services can only be added to an active draft.');
+    }
+    try {
+      setSaving(true);
+      setError(null);
+      let target = existingDoc;
+      if (!target) {
+        const draftInput: CreateDraftInput = {
+          type,
+          clientId,
+          reference: reference.trim(),
+          scope: scope.trim(),
+          jobCardId,
+          quotationId,
+          workItems: workItems.filter((item) => item.title.trim() || item.detail.trim()),
+          intakeItems: intakeItems.filter((item) => item.label.trim() || item.value.trim()).map((item) => ({ label: item.label.trim(), value: item.value.trim() })),
+          diagnosticSections: diagnosticSections.filter((item) => item.title.trim() || item.status.trim() || item.details.trim()).map((item) => ({ title: item.title.trim(), status: item.status.trim(), details: item.details.trim() })),
+          authorization,
+          lines: lines.filter((line) => line.description.trim() || line.unitPriceCents > 0),
+          depositCents: depositRands ? parseRandsToCents(depositRands) : null,
+          terms: terms.trim(),
+          exclusions: exclusions.trim(),
+          turnaround: turnaround.trim(),
+          notes: notes.trim(),
+        };
+        target = await api.createDraft(withDraftCreationIdempotency(draftInput));
+        setExistingDoc(target);
+      }
+      const updated = await api.addServices(target.id, selections);
+      setExistingDoc(updated);
+      setLines(updated.lines || []);
+      setWorkItems(updated.workItems || []);
+      setScope(updated.scope || '');
+      setExclusions(updated.exclusions || '');
+      setTurnaround(updated.turnaround || '');
+      setTerms(updated.terms || '');
+      setNotes(updated.notes || '');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const validateForm = (): boolean => {
@@ -612,6 +662,18 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm"
             />
           </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setIsServicePickerOpen(true)}
+            disabled={isIssued || isArchivedDraft || saving}
+            className="inline-flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <FileText className="h-4 w-4" />
+            Browse Service Catalogue
+          </button>
         </div>
 
         {/* Intake Inventory */}
@@ -1043,6 +1105,13 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
           setClients([...clients, created]);
           setClientId(created.id);
         }}
+      />
+
+      <ServicePickerModal
+        isOpen={isServicePickerOpen}
+        documentType={type}
+        onClose={() => setIsServicePickerOpen(false)}
+        onAdd={handleAddSelectedServices}
       />
 
       {/* Confirm Issue Modal */}

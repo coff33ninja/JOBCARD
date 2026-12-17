@@ -19,9 +19,15 @@ import {
   DocumentRevision,
   ClientDuplicateMatch,
   StockAllocationResult,
+  StockAllocation,
+  StockAllocationReversalResult,
   StockIntakeInput,
   StockItem,
   BackupStatus,
+  CatalogueService,
+  ServiceCategory,
+  ServiceSelection,
+  ServiceUsage,
 } from './types.ts';
 
 // Zod schemas for runtime response validation
@@ -142,6 +148,46 @@ const StockAllocationResultSchema = z.object({
   quantityAssigned: z.number().int(),
 });
 
+const StockAllocationSchema = z.object({
+  id: z.string(), itemId: z.string(), itemDescription: z.string(), clientId: z.string(), clientName: z.string(),
+  quantity: z.number().int(), courierCostCents: z.number(), invoiceId: z.string(), invoiceNumber: z.string().nullable(),
+  createdAt: z.string(), reversedAt: z.string().nullable(),
+});
+
+const StockAllocationReversalResultSchema = z.object({
+  allocationId: z.string(), item: StockItemSchema, document: DocSchema, reversedAt: z.string(),
+});
+
+const ServiceCategorySchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  sortOrder: z.number(),
+});
+
+const ServiceUsageSchema = z.object({ serviceId: z.string(), count: z.number().int(), lastUsedAt: z.string() });
+
+const CatalogueServiceSchema = z.object({
+  id: z.string(),
+  code: z.string(),
+  name: z.string(),
+  category: z.string(),
+  deliveryMode: z.enum(['remote', 'onsite', 'workshop', 'hybrid']),
+  priceBasis: z.enum(['fixed', 'from', 'custom', 'per_unit']),
+  priceCents: z.number().nullable(),
+  priceUnit: z.string(),
+  durationText: z.string(),
+  description: z.string(),
+  outcome: z.string(),
+  exclusions: z.string(),
+  notes: z.string(),
+  quoteRequired: z.boolean(),
+  bookingAction: z.string(),
+  sortOrder: z.number(),
+  active: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
 const DocumentRevisionSchema = z.object({
   id: z.string(),
   documentId: z.string(),
@@ -246,6 +292,11 @@ export class HttpApi implements ApiClient {
     schema?: z.ZodType<T>
   ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
+    const suppliedHeaders = (options.headers as Record<string, string>) || {};
+    const idempotencyKey = suppliedHeaders['Idempotency-Key'];
+    if (idempotencyKey !== undefined && (idempotencyKey.trim() !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid idempotency key');
+    }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -283,6 +334,18 @@ export class HttpApi implements ApiClient {
     return this.request('/stock', { method: 'GET' }, z.array(StockItemSchema));
   }
 
+  async listStockAllocations(): Promise<StockAllocation[]> {
+    return this.request('/stock/allocations', { method: 'GET' }, z.array(StockAllocationSchema));
+  }
+
+  async reverseStockAllocation(allocationId: string, reason: string, idempotencyKey: string): Promise<StockAllocationReversalResult> {
+    return this.request(`/stock/allocations/${encodeURIComponent(allocationId)}/reverse`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ reason }),
+    }, StockAllocationReversalResultSchema);
+  }
+
   async createStockIntake(input: StockIntakeInput): Promise<StockItem[]> {
     const { idempotencyKey, ...intake } = input;
     return this.request('/stock/intakes', {
@@ -298,6 +361,25 @@ export class HttpApi implements ApiClient {
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
       body: JSON.stringify({ clientId, quantity }),
     }, StockAllocationResultSchema);
+  }
+
+  async listServices(): Promise<CatalogueService[]> {
+    return this.request('/services', { method: 'GET' }, z.array(CatalogueServiceSchema));
+  }
+
+  async listServiceCategories(): Promise<ServiceCategory[]> {
+    return this.request('/services/categories', { method: 'GET' }, z.array(ServiceCategorySchema));
+  }
+
+  async listServiceUsage(): Promise<ServiceUsage[]> {
+    return this.request('/services/usage', { method: 'GET' }, z.array(ServiceUsageSchema));
+  }
+
+  async addServices(documentId: string, services: ServiceSelection[]): Promise<Doc> {
+    return this.request(`/documents/${encodeURIComponent(documentId)}/services`, {
+      method: 'POST',
+      body: JSON.stringify({ services }),
+    }, DocSchema);
   }
 
   async listArchivedClients(): Promise<Client[]> {

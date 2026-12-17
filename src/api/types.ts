@@ -42,6 +42,12 @@ export interface ServiceCategory {
   sortOrder: number;
 }
 
+export interface ServiceUsage {
+  serviceId: string;
+  count: number;
+  lastUsedAt: string;
+}
+
 export interface CatalogueService {
   id: string;
   code: string;
@@ -177,6 +183,27 @@ export interface StockAllocationResult {
   item: StockItem;
   document: Doc;
   quantityAssigned: number;
+}
+
+export interface StockAllocation {
+  id: string;
+  itemId: string;
+  itemDescription: string;
+  clientId: string;
+  clientName: string;
+  quantity: number;
+  courierCostCents: Cents;
+  invoiceId: string;
+  invoiceNumber: string | null;
+  createdAt: string;
+  reversedAt: string | null;
+}
+
+export interface StockAllocationReversalResult {
+  allocationId: string;
+  item: StockItem;
+  document: Doc;
+  reversedAt: string;
 }
 
 export interface ActionApproval {
