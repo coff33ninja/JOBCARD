@@ -190,12 +190,25 @@ test('MockApi supplier invoice ledger records partial payments and prevents over
   assert.equal(reversalRetry.payments[1].reversals.length, 1);
   await assert.rejects(api.reverseSupplierPayment(invoice.id, paid.payments[1].id, { ...reversalInput, amountCents: 10001 }, 'mock-supplier-reversal-over-001'), (error: unknown) =>
     error instanceof Error && 'code' in error && error.code === 'SUPPLIER_PAYMENT_REVERSAL_EXCEEDS_REMAINDER');
+  const creditInput = { creditNoteNumber: 'CN-2026-001', creditDate: '2026-12-20', subtotalCents: 2000, taxCents: 300, reason: 'Returned SSD' };
+  const credited = await api.createSupplierCreditNote(invoice.id, creditInput, 'mock-supplier-credit-001');
+  assert.equal(credited.creditedCents, 2300);
+  assert.equal(credited.balanceCents, 2700);
+  assert.equal(credited.status, 'partially_paid');
+  const creditRetry = await api.createSupplierCreditNote(invoice.id, creditInput, 'mock-supplier-credit-001');
+  assert.equal(creditRetry.creditNotes.length, 1);
+  await assert.rejects(api.createSupplierCreditNote(invoice.id, { ...creditInput, subtotalCents: 2500 }, 'mock-supplier-credit-over-001'), (error: unknown) =>
+    error instanceof Error && 'code' in error && error.code === 'SUPPLIER_CREDIT_NOTE_EXCEEDS_BALANCE');
   const settledAgain = await api.addSupplierPayment(invoice.id, {
-    date: '2026-12-21', amountCents: 5000, method: 'EFT', reference: 'REPAY-001', notes: '',
+    date: '2026-12-21', amountCents: 2700, method: 'EFT', reference: 'REPAY-001', notes: '',
   }, 'mock-supplier-payment-after-reversal-001');
   assert.equal(settledAgain.status, 'paid');
+  assert.equal(settledAgain.paidCents, 20700);
+  assert.equal(settledAgain.creditedCents, 2300);
+  assert.equal(settledAgain.balanceCents, 0);
   assert.equal((await api.listPurchaseSupplierInvoices(purchase.id)).length, 1);
-  assert.equal((await api.listSupplierInvoices(supplier.id))[0].paidCents, 23000);
+  assert.equal((await api.listSupplierInvoices(supplier.id))[0].paidCents, 20700);
+  assert.equal((await api.listSupplierInvoices(supplier.id))[0].creditedCents, 2300);
   await assert.rejects(api.voidSupplierInvoice(invoice.id, 'Mistake'), /Only unpaid supplier invoices can be voided/i);
 });
 

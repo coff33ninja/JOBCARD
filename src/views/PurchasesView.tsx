@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof,
+  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -73,6 +73,7 @@ export const PurchasesView: React.FC = () => {
   const [paymentAmount, setPaymentAmount] = useState('0.00');
   const [paymentKey, setPaymentKey] = useState(() => keyFor('supplier-payment'));
   const [reversalKeys, setReversalKeys] = useState<Record<string, { fingerprint: string; key: string }>>({});
+  const [creditNoteKeys, setCreditNoteKeys] = useState<Record<string, { fingerprint: string; key: string }>>({});
   const [payingInvoiceId, setPayingInvoiceId] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -365,6 +366,44 @@ export const PurchasesView: React.FC = () => {
   };
 
 
+
+  const createSupplierCreditNote = async (invoice: SupplierInvoice) => {
+    if (invoice.balanceCents <= 0 || invoice.status === 'voided') return;
+    const creditNoteNumber = window.prompt('Supplier credit note number:');
+    if (creditNoteNumber === null) return;
+    const normalizedNumber = creditNoteNumber.trim();
+    if (!normalizedNumber || normalizedNumber.length > 100) { setError('A credit note number of 1 to 100 characters is required.'); return; }
+    const subtotalText = window.prompt('Credit note subtotal (R):', '0.00');
+    if (subtotalText === null) return;
+    const subtotalCents = parseRandsToCents(subtotalText.trim().replace(/^R\s*/i, ''));
+    const taxText = window.prompt('Credit note VAT amount (R):', '0.00');
+    if (taxText === null) return;
+    const taxCents = parseRandsToCents(taxText.trim().replace(/^R\s*/i, ''));
+    if (!Number.isSafeInteger(subtotalCents) || !Number.isSafeInteger(taxCents) || subtotalCents < 0 || taxCents < 0 || subtotalCents + taxCents <= 0) {
+      setError('Enter valid non-negative subtotal and VAT amounts with a positive total.');
+      return;
+    }
+    const totalCents = subtotalCents + taxCents;
+    if (totalCents > invoice.balanceCents) { setError(`Credit note total ${formatCents(totalCents)} exceeds the outstanding balance of ${formatCents(invoice.balanceCents)}.`); return; }
+    const reason = window.prompt('Reason for this supplier credit note:');
+    if (reason === null) return;
+    const normalizedReason = reason.trim();
+    if (!normalizedReason || normalizedReason.length > 1000) { setError('A credit note reason of 1 to 1000 characters is required.'); return; }
+    const input: SupplierCreditNoteInput = { creditNoteNumber: normalizedNumber, creditDate: getTodayISO(), subtotalCents, taxCents, reason: normalizedReason };
+    const fingerprint = JSON.stringify({ invoiceId: invoice.id, input });
+    const previous = creditNoteKeys[invoice.id];
+    const idempotencyKey = previous?.fingerprint === fingerprint ? previous.key : keyFor('supplier-credit-note');
+    setCreditNoteKeys((current) => ({ ...current, [invoice.id]: { fingerprint, key: idempotencyKey } }));
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const updated = await api.createSupplierCreditNote(invoice.id, input, idempotencyKey);
+      await loadDetails(selected);
+      setCreditNoteKeys((current) => { const next = { ...current }; delete next[invoice.id]; return next; });
+      setNotice(`Supplier credit note recorded. Remaining balance: ${formatCents(updated.balanceCents)}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not record supplier credit note.'); }
+    finally { setSaving(false); }
+  };
+
   const reverseSupplierPayment = async (invoice: SupplierInvoice, payment: SupplierInvoice['payments'][number]) => {
     const remaining = payment.amountCents - payment.reversedCents;
     if (remaining <= 0) return;
@@ -618,21 +657,23 @@ export const PurchasesView: React.FC = () => {
                       const overdue = invoice.balanceCents > 0 && invoice.status !== 'voided' && invoice.dueDate < getTodayISO();
                       return <div key={invoice.id} className="rounded-md border border-slate-200 p-3">
                         <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div><div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{invoice.invoiceNumber}</strong><StatusPill status={invoice.status} />{overdue && <span className="rounded-full bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700">Overdue</span>}</div><p className="mt-1 text-[10px] text-slate-500">Invoice date {invoice.invoiceDate} · Due {invoice.dueDate}</p></div>
+                          <div><div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{invoice.invoiceNumber}</strong><StatusPill status={invoice.status} />{invoice.balanceCents === 0 && invoice.creditedCents > 0 && invoice.paidCents < invoice.totalCents && <span className="rounded-full bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800">Settled with credit</span>}{overdue && <span className="rounded-full bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700">Overdue</span>}</div><p className="mt-1 text-[10px] text-slate-500">Invoice date {invoice.invoiceDate} · Due {invoice.dueDate}</p></div>
                           <div className="flex gap-2">
-                            {invoice.balanceCents > 0 && invoice.status !== 'voided' && <button type="button" onClick={() => startSupplierPayment(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Record payment</button>}
+                            {invoice.balanceCents > 0 && invoice.status !== 'voided' && <><button type="button" onClick={() => void createSupplierCreditNote(invoice)} disabled={saving} className="rounded-md border border-amber-300 px-3 py-1.5 text-[10px] font-semibold text-amber-800 disabled:opacity-50">Record credit note</button><button type="button" onClick={() => startSupplierPayment(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Record payment</button></>}
                             {invoice.status === 'unpaid' && <button type="button" onClick={() => void voidSupplierInvoice(invoice)} disabled={saving} className="rounded-md border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Void invoice</button>}
                           </div>
                         </div>
-                        <div className="mt-3 grid grid-cols-2 gap-2 border-y border-slate-100 py-3 text-xs sm:grid-cols-5">
+                        <div className="mt-3 grid grid-cols-2 gap-2 border-y border-slate-100 py-3 text-xs sm:grid-cols-6">
                           <div><span className="block text-[10px] text-slate-400">Subtotal</span><strong>{formatCents(invoice.subtotalCents)}</strong></div>
                           <div><span className="block text-[10px] text-slate-400">Tax</span><strong>{formatCents(invoice.taxCents)}</strong></div>
                           <div><span className="block text-[10px] text-slate-400">Invoice total</span><strong>{formatCents(invoice.totalCents)}</strong></div>
                           <div><span className="block text-[10px] text-slate-400">Paid</span><strong className="text-emerald-700">{formatCents(invoice.paidCents)}</strong></div>
+                          <div><span className="block text-[10px] text-slate-400">Credited</span><strong className="text-amber-700">{formatCents(invoice.creditedCents)}</strong></div>
                           <div><span className="block text-[10px] text-slate-400">Outstanding</span><strong className={invoice.balanceCents > 0 ? 'text-amber-700' : 'text-emerald-700'}>{formatCents(invoice.balanceCents)}</strong></div>
                         </div>
                         {invoice.notes && <p className="mt-2 text-xs text-slate-500">{invoice.notes}</p>}
                         {invoice.voidReason && <p className="mt-2 rounded bg-rose-50 px-3 py-2 text-xs text-rose-700">Void reason: {invoice.voidReason}</p>}
+                        {invoice.creditNotes.length > 0 && <div className="mt-3 rounded-md border border-amber-100 bg-amber-50/50 p-3"><p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-amber-800">Supplier credit notes</p>{invoice.creditNotes.map((credit) => <div key={credit.id} className="flex flex-wrap items-start justify-between gap-2 border-b border-amber-100 py-1.5 last:border-0 text-xs"><span><strong>{credit.creditNoteNumber}</strong><span className="ml-2 text-[10px] text-slate-500">{credit.creditDate} · {credit.reason}</span></span><strong className="text-amber-800">{formatCents(credit.totalCents)}</strong></div>)}</div>}
                         <div className="mt-3 border-t border-slate-100 pt-3">
                           <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Invoice documents</p><label className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold text-slate-700">Attach PDF / image<input aria-label={`Attach file to supplier invoice ${invoice.invoiceNumber}`} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" className="sr-only" disabled={saving} onChange={(event) => { const file = event.target.files?.[0]; void uploadInvoiceFile(invoice, file); event.target.value = ''; }} /></label></div>
                           {(invoiceDocuments[invoice.id] || []).length === 0 ? <p className="text-[10px] text-slate-400">No invoice file attached.</p> : <div className="space-y-1">{(invoiceDocuments[invoice.id] || []).map((doc) => <div key={doc.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1.5 text-xs"><span>{doc.originalFilename} <span className="text-[10px] text-slate-400">· {(doc.sizeBytes / 1024).toFixed(1)} KB</span></span><button type="button" onClick={() => void downloadInvoiceFile(doc)} className="font-semibold text-indigo-700 hover:underline">Download</button></div>)}</div>}

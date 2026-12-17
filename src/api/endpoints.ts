@@ -210,6 +210,14 @@ export const ENDPOINTS: EndpointDefinition[] = [
   },
   {
     method: 'POST',
+    path: '/stock/supplier-invoices/:id/credit-notes',
+    clientMethod: 'createSupplierCreditNote',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-credit-note-create.md',
+    summary: 'Record an append-only supplier credit note against an invoice balance',
+  },
+  {
+    method: 'POST',
     path: '/stock/supplier-invoices/:id/payments',
     clientMethod: 'addSupplierPayment',
     mcpTool: 'not_exposed',

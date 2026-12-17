@@ -51,6 +51,7 @@ import {
   SupplierInvoiceInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
+  SupplierCreditNoteInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -157,6 +158,7 @@ export interface ApiClient {
   listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]>;
   createSupplierInvoice(purchaseId: string, input: SupplierInvoiceInput, idempotencyKey: string): Promise<SupplierInvoice>;
   addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice>;
+  createSupplierCreditNote(invoiceId: string, input: SupplierCreditNoteInput, idempotencyKey: string): Promise<SupplierInvoice>;
   reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice>;
   voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice>;
   listSupplierInvoiceDocuments(invoiceId: string): Promise<SupplierInvoiceDocument[]>;

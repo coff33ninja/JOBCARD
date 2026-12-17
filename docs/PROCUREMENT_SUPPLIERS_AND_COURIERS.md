@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migrations v21-v27 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, value-weighted landed costs, supplier invoices, append-only supplier payments and payment reversals, private invoice documents and private payment proofs. Supplier, courier, courier-service, purchase, shipment, invoice, payment and reversal APIs are implemented with audit/idempotency coverage. The Procurement Purchases tab includes order editing, receiving, courier tracking, invoice creation, partial/final payments, reversals, balances and void history. Still missing: credit notes, line-level invoice reconciliation, payments allocated across multiple invoices, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migrations v21-v28 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, value-weighted landed costs, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents and private payment proofs. Supplier, courier, courier-service, purchase, shipment, invoice, payment, reversal and credit-note APIs are implemented with audit/idempotency coverage. The Procurement Purchases tab includes order editing, receiving, courier tracking, invoice creation, partial/final payments, reversals, credit notes, balances and void history. Still missing: line-level invoice reconciliation, payments allocated across multiple invoices, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -12,7 +12,7 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 
 | Table | Columns that matter here | Limitation |
 |---|---|---|
-| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | Master-data UI/API, migration v25 invoice/payment ledger, v26 private attachments and v27 payment reversals exist; credit-note workflows remain open |
+| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | Master-data UI/API, migration v25 invoice/payment ledger, v26 private attachments, v27 payment reversals and v28 supplier credit notes are implemented; invoice-line reconciliation remains open |
 | `couriers` | Name, phone, email, account reference, tracking URL, notes, archive timestamps | Master-data UI/API and purchase shipment records exist; automatic carrier event polling/webhooks are not integrated |
 | `courier_services` | Pricing model, base/per-kg/per-km/minimum/free-over/fuel surcharge/zone | Actual freight is entered per shipment and allocated by value; rate-card estimates do not yet calculate the booked charge |
 | `purchases` / `purchase_lines` | Supplier, PO reference, dates, lifecycle, ordered/received quantities, unit cost and markup | Draft/order/cancel, receiving, shipment and supplier invoice/payment workflows are implemented |
@@ -29,12 +29,12 @@ Relevant code:
 
 Consequences of the current model:
 
-1. Purchases link to a shared supplier master record and retain the original supplier-name snapshot. Migration v25 adds supplier invoice and append-only payment records. Migration v26 adds private supplier invoice documents and payment proofs with MIME sniffing, SHA-256 integrity, deduplication, backup coverage and diagnostics. Migration v27 adds append-only full/partial payment reversals with idempotency, net-balance status recalculation and atomic audit events. Payment terms provide the default due date; credit notes and line-level invoice reconciliation remain open.
+1. Purchases link to a shared supplier master record and retain the original supplier-name snapshot. Migration v25 adds supplier invoice and append-only payment records. Migration v26 adds private supplier invoice documents and payment proofs with MIME sniffing, SHA-256 integrity, deduplication, backup coverage and diagnostics. Migration v27 adds append-only full/partial payment reversals with idempotency, net-balance status recalculation and atomic audit events. Payment terms provide the default due date. Migration v28 adds append-only credit notes with separate subtotal/VAT, invoice-balance limits, idempotency, supplier-level unique references, atomic audit and net settlement recalculation; line-level invoice reconciliation remains open.
 2. One courier charge covers the whole intake. If half the order is collected and half is delivered, or two couriers are used, the cost cannot be represented.
 3. Courier is always split **pro-rata by item value**. A R899 SSD absorbs 72% of the freight even when the R345 HDD is the heavy item. That distorts margin per part.
 4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
 5. Markup is restricted to 8, 9, or 10 percent by a `CHECK` constraint. A pass-through part at cost, or an accessory at 25%, cannot be recorded.
-6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs and payment reversals are now recorded. Remaining gaps are credit notes, invoice-line reconciliation and multi-invoice payment allocation.
+6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs, payment reversals and supplier credit notes are now recorded. Remaining gaps are invoice-line reconciliation and multi-invoice payment allocation.
 7. No returns, credits, damaged stock, or stock counts. A part used for testing stays "available" forever.
 8. No serial numbers, so warranty on a specific SSD or battery cannot be traced.
 
@@ -609,20 +609,22 @@ API reference: [shipments.md](api/stock/shipments.md)
 
 Supplier invoices are recorded against an ordered, partially received or fully received purchase. Multiple invoices may be linked to one purchase, while invoice numbers are unique per supplier (case-insensitive). Each invoice records the supplier invoice number, invoice date, due date, subtotal, tax and total in ZAR cents. The invoice total is always subtotal plus tax.
 
-Invoice states are unpaid, partially paid, paid or voided. The API derives paid and outstanding amounts from the immutable supplier payment ledger. Partial payments are supported. A payment cannot exceed the current invoice balance, including under concurrent requests. Payment creation, invoice status transition, status history and audit event commit in one transaction. Matching idempotency-key retries return the original result; changed-payload reuse is rejected.
+Invoice states are unpaid, partially paid, paid or voided. The API derives net cash paid from immutable payments less reversals, credited value from immutable supplier credit notes, and outstanding balance from invoice total minus both. A fully settled invoice may be settled by cash, supplier credit, or a combination; the UI identifies credit settlement explicitly. Partial payments and credits are supported. A payment or credit note cannot exceed the current outstanding invoice balance, including under concurrent requests. Payment, reversal and credit-note ledger changes recalculate invoice status and balance transactionally with their audit events. Matching idempotency-key retries return the original result; changed-payload reuse is rejected.
 
-Supplier payments are append-only and retain date, amount, method, reference and notes. Supported methods are Cash, EFT, Card, SnapScan, Zapper and Other. Only an unpaid invoice with no payments can be voided. A required void reason is retained on the invoice and in its immutable status history; repeating the same void reason is safe, while changing the reason conflicts.
+Supplier payments are append-only and retain date, amount, method, reference and notes. Supported methods are Cash, EFT, Card, SnapScan, Zapper and Other. Only an unpaid invoice with no payments or credit notes can be voided. A required void reason is retained on the invoice and in its immutable status history; repeating the same void reason is safe, while changing the reason conflicts.
 
-The Procurement Purchases tab can create invoices, display totals/paid/outstanding amounts, record partial or final payments, show payment and status history, and void unpaid invoices. The due date defaults from the supplier's configured payment terms but remains editable.
+The Procurement Purchases tab can create invoices, display totals/paid/credited/outstanding amounts, record partial or final payments, reverse payments, record supplier credit notes, show payment/credit/status history, and void eligible unpaid invoices. The due date defaults from the supplier's configured payment terms but remains editable.
 
 API routes:
 - GET /api/v1/stock/suppliers/{id}/invoices
 - GET /api/v1/stock/purchases/{id}/supplier-invoices
 - POST /api/v1/stock/purchases/{id}/supplier-invoices
 - POST /api/v1/stock/supplier-invoices/{id}/payments
+- POST /api/v1/stock/supplier-invoices/{id}/credit-notes
+- POST /api/v1/stock/supplier-invoices/{invoiceId}/payments/{paymentId}/reversals
 - POST /api/v1/stock/supplier-invoices/{id}/void
 
-Not included in the original invoice/payment increment: credit notes, line-level invoice reconciliation, and payments allocated across multiple invoices. Payment reversals are now handled by a separate append-only ledger; original payments and invoices cannot be edited or deleted to conceal history.
+Not included in the original invoice/payment increment: line-level invoice reconciliation and payments allocated across multiple invoices. Payment reversals and supplier credit notes are now handled by separate append-only ledgers; original payments, credits and invoices cannot be edited or deleted to conceal history.
 
 ## Supplier invoice documents and payment proofs (migration v26)
 
@@ -634,6 +636,18 @@ Uploads accept PDF, PNG, JPEG and WebP files up to 10 MB. The server checks the 
 
 Downloads resolve paths beneath the private attachment root, reject symlink escapes, and revalidate file size, SHA-256 and MIME before serving with private/no-store and nosniff headers. The attachment diagnostics endpoint checks supplier invoice documents and payment proofs for missing files, unsafe paths, size/hash/MIME mismatches and orphan files. Diagnostics remain read-only. Backup/restore tests cover both supplier invoice and payment-proof directory structures.
 
+
+
+## Supplier credit notes (migration v28)
+
+A supplier credit note is recorded against one exact supplier invoice. The record retains the supplier-issued reference, credit date, subtotal, VAT, total and reason. Credit-note references are unique per supplier without regard to letter case. Each credit note is append-only, idempotent and audited in the same transaction as its effect on the invoice balance.
+
+A credit note cannot exceed the invoice's current outstanding balance and cannot be applied to an already settled or voided invoice. Cash paid and credited amounts remain separate. The outstanding balance is calculated as invoice total minus net cash payments (payments less reversals) minus credit notes. A fully credited invoice is settled and the Purchases UI labels it as settled with credit. If a payment is later reversed, the remaining balance is restored after credit notes; a subsequent payment can settle it again. Cash refunds must be recorded as payment reversals, not credit notes.
+
+API route:
+- POST /api/v1/stock/supplier-invoices/{id}/credit-notes
+
+See `docs/api/stock/supplier-credit-note-create.md`.
 
 ## Supplier payment reversals (migration v27)
 

@@ -235,6 +235,21 @@ func (s *Server) addSupplierInvoicePayment(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, value)
 }
 
+func (s *Server) createSupplierCreditNote(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierCreditNoteInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	input.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	value, err := s.Svc.CreateSupplierCreditNote(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
 func (s *Server) reverseSupplierPayment(w http.ResponseWriter, r *http.Request) {
 	var input core.SupplierPaymentReversalInput
 	if err := decode(r, &input); err != nil {

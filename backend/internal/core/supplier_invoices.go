@@ -28,6 +28,7 @@ type SupplierInvoice struct {
 	TaxCents          int64                  `json:"taxCents"`
 	TotalCents        int64                  `json:"totalCents"`
 	PaidCents         int64                  `json:"paidCents"`
+	CreditedCents     int64                  `json:"creditedCents"`
 	BalanceCents      int64                  `json:"balanceCents"`
 	Status            string                 `json:"status"`
 	Notes             string                 `json:"notes"`
@@ -36,6 +37,7 @@ type SupplierInvoice struct {
 	UpdatedAt         string                 `json:"updatedAt"`
 	Payments          []SupplierPayment      `json:"payments"`
 	Events            []SupplierInvoiceEvent `json:"events"`
+	CreditNotes       []SupplierCreditNote   `json:"creditNotes"`
 }
 
 type SupplierPayment struct {
@@ -61,6 +63,29 @@ type SupplierPaymentReversal struct {
 	AmountCents       int64  `json:"amountCents"`
 	Reason            string `json:"reason"`
 	CreatedAt         string `json:"createdAt"`
+}
+
+type SupplierCreditNote struct {
+	ID                string `json:"id"`
+	SupplierInvoiceID string `json:"supplierInvoiceId"`
+	SupplierID        string `json:"supplierId"`
+	PurchaseID        string `json:"purchaseId"`
+	CreditNoteNumber  string `json:"creditNoteNumber"`
+	CreditDate        string `json:"creditDate"`
+	SubtotalCents     int64  `json:"subtotalCents"`
+	TaxCents          int64  `json:"taxCents"`
+	TotalCents        int64  `json:"totalCents"`
+	Reason            string `json:"reason"`
+	CreatedAt         string `json:"createdAt"`
+}
+
+type SupplierCreditNoteInput struct {
+	CreditNoteNumber string `json:"creditNoteNumber"`
+	CreditDate       string `json:"creditDate"`
+	SubtotalCents    int64  `json:"subtotalCents"`
+	TaxCents         int64  `json:"taxCents"`
+	Reason           string `json:"reason"`
+	IdempotencyKey   string `json:"-"`
 }
 
 type SupplierPaymentReversalInput struct {
@@ -464,6 +489,103 @@ func (s *Service) ReverseSupplierPayment(invoiceID, paymentID string, in Supplie
 	return updated, nil
 }
 
+func supplierCreditNoteFingerprint(invoiceID string, in SupplierCreditNoteInput) (string, error) {
+	payload, err := json.Marshal(struct {
+		InvoiceID string
+		Input     SupplierCreditNoteInput
+	}{invoiceID, in})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Service) CreateSupplierCreditNote(invoiceID string, in SupplierCreditNoteInput) (SupplierInvoice, error) {
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if in.IdempotencyKey != key || !validIdempotencyKey(key) {
+		return SupplierInvoice{}, invalid("A valid Idempotency-Key is required", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	in.CreditNoteNumber = strings.TrimSpace(in.CreditNoteNumber)
+	in.Reason = strings.TrimSpace(in.Reason)
+	if in.CreditNoteNumber == "" || len(in.CreditNoteNumber) > 100 || !domain.ValidDate(in.CreditDate) ||
+		in.SubtotalCents < 0 || in.TaxCents < 0 || in.SubtotalCents > math.MaxInt64-in.TaxCents ||
+		in.SubtotalCents+in.TaxCents <= 0 || in.Reason == "" || len(in.Reason) > 1000 {
+		return SupplierInvoice{}, invalid("A valid credit note number, date, positive total and reason are required", map[string]string{
+			"creditNoteNumber": "Required, up to 100 characters", "creditDate": "Must be YYYY-MM-DD",
+			"subtotalCents": "Must be zero or greater", "taxCents": "Must be zero or greater", "reason": "Required, up to 1000 characters",
+		})
+	}
+	fingerprint, err := supplierCreditNoteFingerprint(invoiceID, in)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	defer tx.Rollback()
+
+	var existingID, existingFingerprint, existingInvoiceID string
+	err = tx.QueryRow("SELECT id,request_fingerprint,supplier_invoice_id FROM supplier_credit_notes WHERE idempotency_key=?", key).
+		Scan(&existingID, &existingFingerprint, &existingInvoiceID)
+	if err == nil {
+		if existingFingerprint != fingerprint || existingInvoiceID != invoiceID {
+			return SupplierInvoice{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different supplier credit note")
+		}
+		value, err := getSupplierInvoice(tx, invoiceID)
+		if err != nil {
+			return SupplierInvoice{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return SupplierInvoice{}, err
+		}
+		return value, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return SupplierInvoice{}, err
+	}
+
+	value, err := getSupplierInvoice(tx, invoiceID)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	if value.Status == "voided" || value.BalanceCents <= 0 {
+		return SupplierInvoice{}, appErr(http.StatusConflict, "SUPPLIER_INVOICE_NOT_CREDITABLE", "Only supplier invoices with an outstanding balance can receive a credit note")
+	}
+	var duplicateNumber int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM supplier_credit_notes WHERE supplier_id=? AND credit_note_number=? COLLATE NOCASE", value.SupplierID, in.CreditNoteNumber).Scan(&duplicateNumber); err != nil {
+		return SupplierInvoice{}, err
+	}
+	if duplicateNumber > 0 {
+		return SupplierInvoice{}, appErr(http.StatusConflict, "SUPPLIER_CREDIT_NOTE_NUMBER_EXISTS", "This supplier credit note number is already recorded")
+	}
+	total := in.SubtotalCents + in.TaxCents
+	if total > value.BalanceCents {
+		return SupplierInvoice{}, appErr(http.StatusUnprocessableEntity, "SUPPLIER_CREDIT_NOTE_EXCEEDS_BALANCE",
+			fmt.Sprintf("Credit note total of %d cents exceeds the outstanding invoice balance of %d cents", total, value.BalanceCents))
+	}
+	now := nowISO()
+	creditID := newID("scn")
+	if _, err := tx.Exec(`INSERT INTO supplier_credit_notes(
+		id,supplier_invoice_id,supplier_id,purchase_id,credit_note_number,credit_date,subtotal_cents,tax_cents,total_cents,reason,idempotency_key,request_fingerprint,created_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, creditID, invoiceID, value.SupplierID, value.PurchaseID, in.CreditNoteNumber, in.CreditDate, in.SubtotalCents, in.TaxCents, total, in.Reason, key, fingerprint, now); err != nil {
+		return SupplierInvoice{}, err
+	}
+	detail, _ := json.Marshal(map[string]any{"supplierInvoiceId": invoiceID, "creditNoteNumber": in.CreditNoteNumber, "subtotalCents": in.SubtotalCents, "taxCents": in.TaxCents, "totalCents": total, "reason": in.Reason})
+	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "supplier_credit_note_created", creditID, string(detail)); err != nil {
+		return SupplierInvoice{}, err
+	}
+	updated, err := getSupplierInvoice(tx, invoiceID)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SupplierInvoice{}, err
+	}
+	return updated, nil
+}
+
 func (s *Service) VoidSupplierInvoice(id, reason string) (SupplierInvoice, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 1000 {
@@ -487,8 +609,8 @@ func (s *Service) VoidSupplierInvoice(id, reason string) (SupplierInvoice, error
 		}
 		return SupplierInvoice{}, appErr(http.StatusConflict, "SUPPLIER_INVOICE_NOT_VOIDABLE", "Supplier invoice is already voided for a different reason")
 	}
-	if value.Status != "unpaid" || value.PaidCents != 0 {
-		return SupplierInvoice{}, appErr(http.StatusConflict, "SUPPLIER_INVOICE_NOT_VOIDABLE", "Only unpaid supplier invoices can be voided")
+	if value.Status != "unpaid" || value.PaidCents != 0 || value.CreditedCents != 0 {
+		return SupplierInvoice{}, appErr(http.StatusConflict, "SUPPLIER_INVOICE_NOT_VOIDABLE", "Only unpaid supplier invoices without payments or credit notes can be voided")
 	}
 	now := nowISO()
 	if _, err := tx.Exec("UPDATE supplier_invoices SET status='voided',void_reason=?,updated_at=? WHERE id=?", reason, now, id); err != nil {
@@ -515,6 +637,7 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 		si.total_cents,
 		COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=si.id),0)
 		  - COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=si.id),0),
+		COALESCE((SELECT SUM(sc.total_cents) FROM supplier_credit_notes sc WHERE sc.supplier_invoice_id=si.id),0),
 		si.status,si.notes,si.void_reason,si.created_at,si.updated_at
 		FROM supplier_invoices si
 		JOIN suppliers s ON s.id=si.supplier_id
@@ -522,14 +645,14 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 		WHERE si.id=?`, id).Scan(
 		&value.ID, &value.SupplierID, &value.SupplierName, &value.PurchaseID, &value.PurchaseReference,
 		&value.InvoiceNumber, &value.InvoiceDate, &value.DueDate, &value.Currency, &value.SubtotalCents, &value.TaxCents,
-		&value.TotalCents, &value.PaidCents, &value.Status, &value.Notes, &value.VoidReason, &value.CreatedAt, &value.UpdatedAt)
+		&value.TotalCents, &value.PaidCents, &value.CreditedCents, &value.Status, &value.Notes, &value.VoidReason, &value.CreatedAt, &value.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return SupplierInvoice{}, notFound("Supplier invoice", id)
 		}
 		return SupplierInvoice{}, err
 	}
-	value.BalanceCents = value.TotalCents - value.PaidCents
+	value.BalanceCents = value.TotalCents - value.PaidCents - value.CreditedCents
 	value.Payments = make([]SupplierPayment, 0)
 	paymentRows, err := q.Query(`SELECT sp.id,sp.supplier_invoice_id,sp.supplier_id,sp.date,sp.amount_cents,sp.method,sp.reference,sp.notes,sp.created_at,
 		COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_payment_id=sp.id),0)
@@ -575,6 +698,27 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 		if err := reversalRows.Close(); err != nil {
 			return SupplierInvoice{}, err
 		}
+	}
+	value.CreditNotes = make([]SupplierCreditNote, 0)
+	creditRows, err := q.Query(`SELECT id,supplier_invoice_id,supplier_id,purchase_id,credit_note_number,credit_date,subtotal_cents,tax_cents,total_cents,reason,created_at
+		FROM supplier_credit_notes WHERE supplier_invoice_id=? ORDER BY rowid`, id)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	for creditRows.Next() {
+		var credit SupplierCreditNote
+		if err := creditRows.Scan(&credit.ID, &credit.SupplierInvoiceID, &credit.SupplierID, &credit.PurchaseID, &credit.CreditNoteNumber, &credit.CreditDate, &credit.SubtotalCents, &credit.TaxCents, &credit.TotalCents, &credit.Reason, &credit.CreatedAt); err != nil {
+			creditRows.Close()
+			return SupplierInvoice{}, err
+		}
+		value.CreditNotes = append(value.CreditNotes, credit)
+	}
+	if err := creditRows.Err(); err != nil {
+		creditRows.Close()
+		return SupplierInvoice{}, err
+	}
+	if err := creditRows.Close(); err != nil {
+		return SupplierInvoice{}, err
 	}
 	value.Events = make([]SupplierInvoiceEvent, 0)
 	eventRows, err := q.Query(`SELECT id,supplier_invoice_id,from_status,to_status,note,occurred_at

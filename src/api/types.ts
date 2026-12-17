@@ -406,6 +406,28 @@ export interface SupplierPaymentInput {
   notes: string;
 }
 
+export interface SupplierCreditNoteInput {
+  creditNoteNumber: string;
+  creditDate: ISODate;
+  subtotalCents: Cents;
+  taxCents: Cents;
+  reason: string;
+}
+
+export interface SupplierCreditNote {
+  id: string;
+  supplierInvoiceId: string;
+  supplierId: string;
+  purchaseId: string;
+  creditNoteNumber: string;
+  creditDate: ISODate;
+  subtotalCents: Cents;
+  taxCents: Cents;
+  totalCents: Cents;
+  reason: string;
+  createdAt: string;
+}
+
 export interface SupplierPaymentReversalInput {
   date: ISODate;
   amountCents: Cents;
@@ -486,6 +508,7 @@ export interface SupplierInvoice {
   taxCents: Cents;
   totalCents: Cents;
   paidCents: Cents;
+  creditedCents: Cents;
   balanceCents: Cents;
   status: SupplierInvoiceStatus;
   notes: string;
@@ -494,6 +517,7 @@ export interface SupplierInvoice {
   updatedAt: string;
   payments: SupplierPayment[];
   events: SupplierInvoiceEvent[];
+  creditNotes: SupplierCreditNote[];
 }
 
 export interface PurchaseShipment {

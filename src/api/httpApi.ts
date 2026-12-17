@@ -53,6 +53,7 @@ import {
   SupplierInvoiceInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
+  SupplierCreditNoteInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -247,7 +248,7 @@ const SupplierInvoiceSchema = z.object({
   id: z.string(), supplierId: z.string(), supplierName: z.string(), purchaseId: z.string(),
   purchaseReference: z.string(), invoiceNumber: z.string(), invoiceDate: z.string(), dueDate: z.string(),
   currency: z.literal('ZAR'), subtotalCents: z.number(), taxCents: z.number(), totalCents: z.number(),
-  paidCents: z.number(), balanceCents: z.number(),
+  paidCents: z.number(), creditedCents: z.number(), balanceCents: z.number(),
   status: z.enum(['unpaid', 'partially_paid', 'paid', 'voided']), notes: z.string(), voidReason: z.string(),
   createdAt: z.string(), updatedAt: z.string(),
   payments: z.array(z.object({
@@ -258,6 +259,11 @@ const SupplierInvoiceSchema = z.object({
       id: z.string(), supplierPaymentId: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(),
       date: z.string(), amountCents: z.number(), reason: z.string(), createdAt: z.string(),
     })),
+  })),
+  creditNotes: z.array(z.object({
+    id: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), purchaseId: z.string(),
+    creditNoteNumber: z.string(), creditDate: z.string(), subtotalCents: z.number(), taxCents: z.number(),
+    totalCents: z.number(), reason: z.string(), createdAt: z.string(),
   })),
   events: z.array(z.object({
     id: z.string(), supplierInvoiceId: z.string(),
@@ -718,6 +724,13 @@ export class HttpApi implements ApiClient {
     }, SupplierInvoiceSchema);
   }
 
+
+
+  async createSupplierCreditNote(invoiceId: string, input: SupplierCreditNoteInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/credit-notes', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, SupplierInvoiceSchema);
+  }
 
   async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {
     return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/payments/' + encodeURIComponent(paymentId) + '/reversals', {

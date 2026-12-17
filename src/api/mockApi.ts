@@ -54,6 +54,8 @@ import {
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierPaymentReversal,
+  SupplierCreditNoteInput,
+  SupplierCreditNote,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -97,6 +99,7 @@ export class MockApi implements ApiClient {
   private readonly supplierInvoiceIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private readonly supplierPaymentIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private readonly supplierPaymentReversalIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
+  private readonly supplierCreditNoteIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
@@ -968,9 +971,9 @@ export class MockApi implements ApiClient {
     const invoice: SupplierInvoice = {
       id, supplierId: supplier.id, supplierName: supplier.name, purchaseId, purchaseReference: purchase.reference,
       invoiceNumber: number, invoiceDate: input.invoiceDate, dueDate: input.dueDate, currency: 'ZAR',
-      subtotalCents: input.subtotalCents, taxCents: input.taxCents, totalCents: total, paidCents: 0,
+      subtotalCents: input.subtotalCents, taxCents: input.taxCents, totalCents: total, paidCents: 0, creditedCents: 0,
       balanceCents: total, status: 'unpaid', notes: input.notes.trim(), voidReason: '', createdAt: now, updatedAt: now,
-      payments: [], events: [{ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: id, fromStatus: null, toStatus: 'unpaid', note: 'Invoice recorded', occurredAt: now }],
+      payments: [], creditNotes: [], events: [{ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: id, fromStatus: null, toStatus: 'unpaid', note: 'Invoice recorded', occurredAt: now }],
     };
     this.supplierInvoices.push(invoice);
     this.supplierInvoiceIdempotency.set(key, { fingerprint, invoiceId: id });
@@ -1016,6 +1019,50 @@ export class MockApi implements ApiClient {
   }
 
 
+
+  async createSupplierCreditNote(invoiceId: string, input: SupplierCreditNoteInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const normalized = { ...input, creditNoteNumber: input.creditNoteNumber.trim(), reason: input.reason.trim() };
+    const total = normalized.subtotalCents + normalized.taxCents;
+    if (!normalized.creditNoteNumber || normalized.creditNoteNumber.length > 100 || !/^\d{4}-\d{2}-\d{2}$/.test(normalized.creditDate) ||
+      !Number.isSafeInteger(normalized.subtotalCents) || !Number.isSafeInteger(normalized.taxCents) ||
+      normalized.subtotalCents < 0 || normalized.taxCents < 0 || !Number.isSafeInteger(total) || total <= 0 ||
+      !normalized.reason || normalized.reason.length > 1000) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'A valid credit note number, date, positive total and reason are required');
+    }
+    const fingerprint = JSON.stringify({ invoiceId, input: normalized });
+    const previous = this.supplierCreditNoteIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint || previous.invoiceId !== invoiceId) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This key was used for a different supplier credit note');
+      const existing = this.supplierInvoices.find((item) => item.id === invoiceId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'Original supplier invoice no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    if (invoice.status === 'voided' || invoice.balanceCents <= 0) throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_CREDITABLE', 'Only invoices with an outstanding balance can receive a credit note');
+    if (total > invoice.balanceCents) throw new ApiError(422, 'SUPPLIER_CREDIT_NOTE_EXCEEDS_BALANCE', 'Credit note exceeds the outstanding invoice balance');
+    if (this.supplierInvoices.some((item) => item.supplierId === invoice.supplierId && item.creditNotes.some((note) => note.creditNoteNumber.toLowerCase() === normalized.creditNoteNumber.toLowerCase()))) {
+      throw new ApiError(409, 'SUPPLIER_CREDIT_NOTE_NUMBER_EXISTS', 'This supplier credit note number is already recorded');
+    }
+    const now = new Date().toISOString();
+    const credit: SupplierCreditNote = {
+      id: 'mock-supplier-credit-note-' + this.nextMockId++, supplierInvoiceId: invoice.id, supplierId: invoice.supplierId,
+      purchaseId: invoice.purchaseId, creditNoteNumber: normalized.creditNoteNumber, creditDate: normalized.creditDate,
+      subtotalCents: normalized.subtotalCents, taxCents: normalized.taxCents, totalCents: total, reason: normalized.reason, createdAt: now,
+    };
+    const fromStatus = invoice.status;
+    invoice.creditNotes.push(credit);
+    invoice.creditedCents += total;
+    invoice.balanceCents = invoice.totalCents - invoice.paidCents - invoice.creditedCents;
+    invoice.status = invoice.balanceCents === 0 ? 'paid' : invoice.paidCents > 0 ? 'partially_paid' : 'unpaid';
+    invoice.updatedAt = now;
+    invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id, fromStatus, toStatus: invoice.status, note: 'Supplier credit note recorded: ' + normalized.creditNoteNumber, occurredAt: now });
+    this.supplierCreditNoteIdempotency.set(key, { fingerprint, invoiceId });
+    return JSON.parse(JSON.stringify(invoice));
+  }
+
   async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {
     const key = idempotencyKey.trim();
     if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
@@ -1048,8 +1095,8 @@ export class MockApi implements ApiClient {
     payment.reversedCents += reversal.amountCents;
     payment.reversals.push(reversal);
     invoice.paidCents -= reversal.amountCents;
-    invoice.balanceCents += reversal.amountCents;
-    invoice.status = invoice.paidCents === 0 ? 'unpaid' : invoice.paidCents === invoice.totalCents ? 'paid' : 'partially_paid';
+    invoice.balanceCents = invoice.totalCents - invoice.paidCents - invoice.creditedCents;
+    invoice.status = invoice.balanceCents === 0 ? 'paid' : invoice.paidCents > 0 ? 'partially_paid' : 'unpaid';
     invoice.updatedAt = now;
     invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id, fromStatus, toStatus: invoice.status, note: 'Payment reversed: ' + normalized.reason, occurredAt: now });
     this.supplierPaymentReversalIdempotency.set(key, { fingerprint, invoiceId });
@@ -1065,7 +1112,7 @@ export class MockApi implements ApiClient {
       if (invoice.voidReason === note) return JSON.parse(JSON.stringify(invoice));
       throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_VOIDABLE', 'Supplier invoice is already voided for a different reason');
     }
-    if (invoice.status !== 'unpaid' || invoice.paidCents !== 0) throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_VOIDABLE', 'Only unpaid supplier invoices can be voided');
+    if (invoice.status !== 'unpaid' || invoice.paidCents !== 0 || invoice.creditedCents !== 0) throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_VOIDABLE', 'Only unpaid supplier invoices can be voided');
     const now = new Date().toISOString();
     invoice.status = 'voided';
     invoice.voidReason = note;
