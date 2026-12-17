@@ -20,7 +20,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 13 || name != "base_record_validation_triggers" {
+	if version != 14 || name != "document_money_validation_triggers" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 	var creationTable, creationIndex int
@@ -77,11 +77,11 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 		t.Fatalf("stock allocation idempotency migration missing columns/index: columns=%d index=%d", allocationColumns, allocationIndex)
 	}
 	var integrityTriggerCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_intakes_validate_insert','stock_intakes_validate_update','stock_items_validate_insert','stock_items_validate_update','stock_allocations_validate_insert','stock_allocations_immutable_update','stock_allocations_immutable_delete','stock_invoice_links_validate_insert','stock_invoice_links_validate_update','documents_protect_stock_links_update','documents_protect_stock_links_delete','documents_validate_relationships_insert','documents_validate_relationships_update','documents_protect_relationships_update','documents_protect_relationships_delete','documents_prevent_duplicate_active_revision_insert','documents_prevent_duplicate_active_revision_update','documents_prevent_duplicate_quotation_conversion_insert','documents_prevent_duplicate_quotation_conversion_update','clients_validate_name_insert','clients_validate_name_update','documents_validate_type_insert','documents_validate_type_update')").Scan(&integrityTriggerCount); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_intakes_validate_insert','stock_intakes_validate_update','stock_items_validate_insert','stock_items_validate_update','stock_allocations_validate_insert','stock_allocations_immutable_update','stock_allocations_immutable_delete','stock_invoice_links_validate_insert','stock_invoice_links_validate_update','documents_protect_stock_links_update','documents_protect_stock_links_delete','documents_validate_relationships_insert','documents_validate_relationships_update','documents_protect_relationships_update','documents_protect_relationships_delete','documents_prevent_duplicate_active_revision_insert','documents_prevent_duplicate_active_revision_update','documents_prevent_duplicate_quotation_conversion_insert','documents_prevent_duplicate_quotation_conversion_update','clients_validate_name_insert','clients_validate_name_update','documents_validate_type_insert','documents_validate_type_update','documents_validate_money_insert','documents_validate_money_update')").Scan(&integrityTriggerCount); err != nil {
 		t.Fatal(err)
 	}
-	if integrityTriggerCount != 23 {
-		t.Fatalf("integrity trigger count = %d, want 23", integrityTriggerCount)
+	if integrityTriggerCount != 25 {
+		t.Fatalf("integrity trigger count = %d, want 25", integrityTriggerCount)
 	}
 
 	if _, err := db.Exec("INSERT INTO clients(id,name,created_at) VALUES('migration-client','Preserved Client','2026-12-16T00:00:00Z')"); err != nil {
@@ -98,8 +98,43 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 13 || clients != 1 {
+	if ledgerRows != 14 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
+	}
+}
+
+func TestDocumentMoneyValidationTriggersPreserveLegacyRowsAndRejectNegativeWrites(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := migrateBaselineSchema(db); err != nil {
+		t.Fatalf("create legacy baseline schema: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO clients(id,name,created_at) VALUES('money-client','Money Client','2026-12-16T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO documents(id,type,client_id,reference,status,tax_cents,subtotal_cents,total_cents,deposit_cents,created_at,updated_at) VALUES('legacy-negative-document','invoice','money-client','Legacy','draft',-1,-2,-3,-4,'2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')"); err != nil {
+		t.Fatalf("insert legacy negative monetary row: %v", err)
+	}
+	if err := migrateDocumentMoneyValidationTriggers(db); err != nil {
+		t.Fatalf("apply document money triggers: %v", err)
+	}
+	if err := migrateDocumentMoneyValidationTriggers(db); err != nil {
+		t.Fatalf("reapply document money triggers: %v", err)
+	}
+	var tax, subtotal, total, deposit int64
+	if err := db.QueryRow("SELECT tax_cents,subtotal_cents,total_cents,deposit_cents FROM documents WHERE id='legacy-negative-document'").Scan(&tax, &subtotal, &total, &deposit); err != nil {
+		t.Fatal(err)
+	}
+	if tax != -1 || subtotal != -2 || total != -3 || deposit != -4 {
+		t.Fatalf("migration rewrote legacy monetary values: %d/%d/%d/%d", tax, subtotal, total, deposit)
+	}
+	if _, err := db.Exec("INSERT INTO documents(id,type,client_id,reference,status,tax_cents,subtotal_cents,total_cents,created_at,updated_at) VALUES('new-negative-document','invoice','money-client','New','draft',0,-1,0,'2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')"); err == nil {
+		t.Fatal("negative subtotal insert was accepted")
+	}
+	if _, err := db.Exec("UPDATE documents SET deposit_cents=-1 WHERE id='legacy-negative-document'"); err == nil {
+		t.Fatal("negative deposit update was accepted")
+	}
+	if _, err := db.Exec("UPDATE documents SET tax_cents=0,subtotal_cents=0,total_cents=0,deposit_cents=0 WHERE id='legacy-negative-document'"); err != nil {
+		t.Fatalf("valid repair of legacy monetary row was blocked: %v", err)
 	}
 }
 
@@ -203,7 +238,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -425,7 +460,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 13 {
+	if migrationCount != 14 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }

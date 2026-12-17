@@ -19,7 +19,7 @@ The scan currently checks:
 - Stock invoice links and stock allocations pointing to invoices for the correct client.
 - Allocated stock quantity and courier cost not exceeding the stock intake allocation.
 
-The report deliberately omits client names, contact details, payment references, and private notes. Record identifiers are included so an operator can locate affected records. `CLIENT_NAME_INVALID` identifies blank names, and `DOCUMENT_TYPE_INVALID` identifies unsupported legacy document types.
+The report deliberately omits client names, contact details, payment references, and private notes. Record identifiers are included so an operator can locate affected records. `CLIENT_NAME_INVALID` identifies blank names, `DOCUMENT_TYPE_INVALID` identifies unsupported legacy document types, and `DOCUMENT_MONEY_INVALID` identifies negative tax, subtotal, total, or deposit amounts.
 
 ## Important
 

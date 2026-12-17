@@ -79,6 +79,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "base_record_validation_triggers",
 		Apply:   migrateBaseRecordValidationTriggers,
 	},
+	{
+		Version: 14,
+		Name:    "document_money_validation_triggers",
+		Apply:   migrateDocumentMoneyValidationTriggers,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -677,6 +682,30 @@ CREATE INDEX IF NOT EXISTS idx_quotation_revision_idempotency_document_id
 `)
 	if err != nil {
 		return fmt.Errorf("create quotation revision idempotency storage: %w", err)
+	}
+	return nil
+}
+
+func migrateDocumentMoneyValidationTriggers(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS documents_validate_money_insert
+BEFORE INSERT ON documents
+WHEN NEW.tax_cents < 0 OR NEW.subtotal_cents < 0 OR NEW.total_cents < 0
+ OR (NEW.deposit_cents IS NOT NULL AND NEW.deposit_cents < 0)
+BEGIN
+  SELECT RAISE(ABORT, 'document monetary amounts must not be negative');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_validate_money_update
+BEFORE UPDATE OF tax_cents,subtotal_cents,total_cents,deposit_cents ON documents
+WHEN NEW.tax_cents < 0 OR NEW.subtotal_cents < 0 OR NEW.total_cents < 0
+ OR (NEW.deposit_cents IS NOT NULL AND NEW.deposit_cents < 0)
+BEGIN
+  SELECT RAISE(ABORT, 'document monetary amounts must not be negative');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create document monetary validation triggers: %w", err)
 	}
 	return nil
 }

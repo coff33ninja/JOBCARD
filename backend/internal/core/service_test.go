@@ -945,6 +945,7 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 	duplicateInvoice := draft(t, s, "invoice", clientA.ID, 5000)
 	sameClientInvoice := draft(t, s, "invoice", clientA.ID, 6000)
 	legacyInvalidType := draft(t, s, "jobcard", clientB.ID, 0)
+	legacyNegativeMoney := draft(t, s, "invoice", clientA.ID, 0)
 
 	// Bypass the new document-link guard to simulate corruption from an older
 	// application; the integrity scanner must still report the invalid links.
@@ -973,6 +974,12 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 		t.Fatal(err)
 	}
 	if _, err := s.DB.Exec("UPDATE documents SET type='legacy-type' WHERE id=?", legacyInvalidType.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("DROP TRIGGER documents_validate_money_update"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE documents SET total_cents=-100 WHERE id=?", legacyNegativeMoney.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a record written by an older application before payment
@@ -1005,6 +1012,7 @@ func TestInspectIntegrityReportsLegacyBusinessRelationshipViolations(t *testing.
 		"SQLITE_FOREIGN_KEY_VIOLATION",
 		"CLIENT_NAME_INVALID",
 		"DOCUMENT_TYPE_INVALID",
+		"DOCUMENT_MONEY_INVALID",
 		"JOB_CARD_LINK_INVALID",
 		"QUOTATION_LINK_INVALID",
 		"QUOTATION_CONVERSION_DUPLICATE",
