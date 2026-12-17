@@ -1,4 +1,4 @@
-﻿# HTTP API network access
+# HTTP API network access
 
 The default JobCard server binds to 127.0.0.1. Keep that default for normal desktop use.
 
@@ -18,3 +18,7 @@ Example:
 Every API request must send Authorization: Bearer YOUR-STRONG-TOKEN. The client must validate the TLS certificate. Do not disable certificate validation.
 
 A safer alternative for browser access is to keep JobCard bound to localhost and place a properly configured TLS reverse proxy with its own authentication in front of it. Do not forward the unauthenticated loopback server directly to an untrusted network.
+
+## Deployed browser gateway example
+
+KUSANAGI currently uses the loopback-plus-authenticated-gateway pattern: Cloudflare Tunnel forwards to the loopback listener and Cloudflare Access enforces an email one-time-PIN allowlist before requests reach JobCard. See [the deployment record](../deployment/cloudflare-access-kusanagi.md). The backend does not independently authenticate Cloudflare identities; keep the Access policy and tunnel hostname aligned and do not create an unprotected alternate route.

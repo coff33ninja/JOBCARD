@@ -1,4 +1,4 @@
-﻿# Remote API TLS acceptance test
+# Remote API TLS acceptance test
 
 ## Scope
 
@@ -32,4 +32,8 @@ The self-signed certificate was accepted with curl.exe -k solely to exercise the
 - Test from a second physical machine over the intended network path.
 - Confirm firewall, DNS, certificate hostname and renewal configuration.
 - Review secure token provisioning and storage; avoid putting long-lived secrets in shell history or process command lines.
-- Keep remote browser UI disabled until a proper login/session design is implemented and independently reviewed.
+- Keep direct, unauthenticated remote browser UI disabled. A browser UI may be reached through a separately authenticated gateway only while the Go listener remains loopback-bound; see the Cloudflare Access deployment record.
+
+## Separate Cloudflare Access browser deployment
+
+The direct non-loopback API-only test above is not the same deployment as the KUSANAGI browser instance. The latter keeps JobCard on 127.0.0.1:8080 and uses Cloudflare Tunnel plus Cloudflare Access as an external identity gate. Its configuration and evidence are documented in [Cloudflare Access KUSANAGI deployment](../deployment/cloudflare-access-kusanagi.md). This does not add an application login/session system or validate the direct API bearer-token mode.

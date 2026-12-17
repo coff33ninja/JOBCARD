@@ -1,4 +1,4 @@
-﻿# JobCard
+# JobCard
 
 JobCard is a single-user job card, quotation, and invoice manager for a sole-proprietor IT repair business in South Africa. It is designed to run locally on one machine and can use either:
 
@@ -195,7 +195,7 @@ Open a template in Word, update the layout, fonts, colours, logo, wording, and k
 
 ### Document branding and technician sign-off
 
-Upload a company logo and technician-signature image in **Application Settings â†’ Client Document Branding**. PNG and JPEG files up to 256 KiB each are supported, with dimensions up to 4096 Ã— 4096 pixels and 16 megapixels. The images are saved with local settings and included in job cards, quotations, invoices, previews, and DOCX exports. Remove an image in Settings and save to clear it. For custom Word templates, add `{{business.logo}}` and `{{authorization.technician_signature_image}}` where the images should appear.
+Upload a company logo and technician-signature image in **Application Settings → Client Document Branding**. PNG and JPEG files up to 256 KiB each are supported, with dimensions up to 4096 × 4096 pixels and 16 megapixels. The images are saved with local settings and included in job cards, quotations, invoices, previews, and DOCX exports. Remove an image in Settings and save to clear it. For custom Word templates, add `{{business.logo}}` and `{{authorization.technician_signature_image}}` where the images should appear.
 
 When a document is issued, an empty technician name is filled from the Settings person field and an empty technician date is filled from the issue date. Existing technician sign-off text and date are preserved.
 
@@ -212,7 +212,7 @@ The API is intentionally local-first and secure by default:
 - it requires JSON request bodies for write operations,
 - and, when the server is exposed beyond localhost, it requires API-only mode, a bearer token, and TLS.
 
-To listen beyond localhost, use API-only mode with a bearer token and TLS certificate/key. Every API request must include the bearer token. Do not embed a remote API token using VITE_API_TOKEN: frontend build variables are public to anyone who can load the UI. Remote browser access remains disabled until a proper login/session flow is implemented.
+To listen beyond localhost, use API-only mode with a bearer token and TLS certificate/key. Every API request must include the bearer token. Do not embed a remote API token using VITE_API_TOKEN: frontend build variables are public to anyone who can load the UI. The Go application itself has no login/session flow. Remote browser access is only acceptable when an independently authenticated gateway protects the hostname while JobCard remains bound to loopback; the current KUSANAGI Cloudflare Access deployment is documented in docs/deployment/cloudflare-access-kusanagi.md. Without such a gateway, remote browser access remains disabled.
 
 ---
 
@@ -228,11 +228,11 @@ To listen beyond localhost, use API-only mode with a bearer token and TLS certif
 
 ## Project layout
 
-- [`src/`](src/) â€” React + TypeScript frontend and business logic
-- [`seed/`](seed/) â€” seed data for mock/development runs
-- [`docs/`](docs/) â€” documentation and API reference files
-- [`backend/`](backend/) â€” Go backend and SQLite persistence layer
-- [`public/`](public/) â€” public assets and onboarding briefs
+- [`src/`](src/) — React + TypeScript frontend and business logic
+- [`seed/`](seed/) — seed data for mock/development runs
+- [`docs/`](docs/) — documentation and API reference files
+- [`backend/`](backend/) — Go backend and SQLite persistence layer
+- [`public/`](public/) — public assets and onboarding briefs
 
 ---
 
@@ -259,3 +259,13 @@ npm run dev
 
 This gives you the UI, the real backend, SQLite storage, export templates, and the same API contract the frontend is built against.
 
+
+### Remote browser deployment (KUSANAGI)
+
+The currently deployed remote browser instance is protected by Cloudflare Access in front of a loopback-only JobCard process. Public HTTPS terminates at Cloudflare; the Cloudflare Tunnel forwards to `http://localhost:8080` on KUSANAGI. Access requires an email one-time PIN and an allowlist match. The JobCard backend itself does not implement this login/session mechanism.
+
+- Public URL: https://ideagazm.dpdns.org/
+- Expected first page: **Log in to JobCard** from Cloudflare Access. Sign in with the allowlisted email and complete the emailed PIN challenge; only then should the JobCard UI appear.
+- Deployment configuration, Access application/policy identifiers, tunnel ingress, startup behaviour, security boundaries, and verification evidence: [KUSANAGI Cloudflare Access deployment](docs/deployment/cloudflare-access-kusanagi.md).
+
+This is a separately documented reverse-proxy/identity-provider deployment. It does not change the direct non-loopback Go API rules above: direct network listeners still require API-only mode, a bearer token, and TLS. Do not expose the loopback JobCard port or create an unprotected alternate hostname.
