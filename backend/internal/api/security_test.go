@@ -105,3 +105,29 @@ func TestLoopbackAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustedReverseProxyHost(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := core.NewService(dir, filepath.Join(dir, "Clients"), func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ts := httptest.NewServer((&Server{Svc: svc, Loopback: true, TrustedHosts: []string{"ideagazm.dpdns.org"}}).Handler())
+	defer ts.Close()
+
+	headers := map[string]string{"Host": "ideagazm.dpdns.org"}
+	if r := do(t, "GET", ts.URL+"/api/v1/clients", "", headers); r.StatusCode != http.StatusOK {
+		t.Fatalf("trusted reverse-proxy host rejected: %d", r.StatusCode)
+	}
+	headers = map[string]string{"Host": "ideagazm.dpdns.org", "Origin": "https://ideagazm.dpdns.org", "Content-Type": "application/json"}
+	if r := do(t, "POST", ts.URL+"/api/v1/clients", `{"name":"Proxy client"}`, headers); r.StatusCode != http.StatusCreated {
+		t.Fatalf("trusted reverse-proxy origin rejected: %d", r.StatusCode)
+	}
+	if r := do(t, "GET", ts.URL+"/api/v1/clients", "", map[string]string{"Host": "evil.example"}); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("untrusted host accepted: %d", r.StatusCode)
+	}
+	if r := do(t, "GET", ts.URL+"/api/v1/clients", "", map[string]string{"Host": "ideagazm.dpdns.org", "Origin": "https://evil.example"}); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("untrusted origin accepted: %d", r.StatusCode)
+	}
+}

@@ -151,6 +151,7 @@ The Windows build script embeds the frontend and marks the EXE as a GUI applicat
 | --token | none | Requires a valid bearer token on every API request when set; mandatory for non-loopback access. |
 | --tls-cert / --tls-key | none | TLS certificate and private key PEM files. Both are required for non-loopback access. |
 | --api-only | off | Disables browser UI, browser launch and tray. Required for non-loopback API access until browser login/session support exists. |
+| --trusted-hosts | none | Exact comma-separated hostnames accepted on a loopback listener behind a trusted reverse proxy. Use only when the proxy is independently authenticated; other hosts and origins remain blocked. |
 | `--mcp` | off | Runs the MCP server over stdio instead of the HTTP API; uses the remembered folders unless overridden. |
 | `--tray` | on for Windows builds | Advanced override for tray mode. |
 | `--open` | on | Opens the web UI at startup; the tray menu can open it again later. |
@@ -207,7 +208,7 @@ When a document is issued, an empty technician name is filled from the Settings 
 
 The API is intentionally local-first and secure by default:
 
-- it only accepts localhost/127.0.0.1/::1 hosts when bound to loopback addresses,
+- it only accepts localhost/127.0.0.1/::1 hosts by default when bound to loopback addresses; an explicit `--trusted-hosts` exact-host allowlist is available for authenticated reverse proxies,
 - it rejects cross-site browser requests that do not originate from a trusted local origin,
 - it requires JSON request bodies for write operations,
 - and, when the server is exposed beyond localhost, it requires API-only mode, a bearer token, and TLS.
@@ -262,7 +263,7 @@ This gives you the UI, the real backend, SQLite storage, export templates, and t
 
 ### Remote browser deployment (KUSANAGI)
 
-The currently deployed remote browser instance is protected by Cloudflare Access in front of a loopback-only JobCard process. Public HTTPS terminates at Cloudflare; the Cloudflare Tunnel forwards to `http://localhost:8080` on KUSANAGI. Access requires an email one-time PIN and an allowlist match. The JobCard backend itself does not implement this login/session mechanism.
+The currently deployed remote browser instance is protected by Cloudflare Access in front of a loopback-only JobCard process. Public HTTPS terminates at Cloudflare; the Cloudflare Tunnel forwards to `http://127.0.0.1:8080` on KUSANAGI. JobCard uses `--trusted-hosts ideagazm.dpdns.org` to permit only this authenticated proxy hostname while retaining its loopback and cross-site request guards. Access requires an email one-time PIN and an allowlist match. The JobCard backend itself does not implement this login/session mechanism.
 
 - Public URL: https://ideagazm.dpdns.org/
 - Expected first page: **Log in to JobCard** from Cloudflare Access. Sign in with the allowlisted email and complete the emailed PIN challenge; only then should the JobCard UI appear.

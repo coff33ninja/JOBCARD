@@ -56,6 +56,7 @@ func main() {
 		tlsCert          = flag.String("tls-cert", "", "TLS certificate PEM file (required for non-loopback listeners)")
 		tlsKey           = flag.String("tls-key", "", "TLS private key PEM file (required for non-loopback listeners)")
 		apiOnly          = flag.Bool("api-only", false, "disable the browser UI; required for non-loopback API access")
+		trustedHostsFlag = flag.String("trusted-hosts", "", "comma-separated exact hostnames accepted behind a trusted reverse proxy on a loopback listener")
 	)
 	flag.Parse()
 	if *restorePath != "" && *restoreTo == "" {
@@ -214,6 +215,15 @@ func main() {
 		*token = os.Getenv("JOBCARD_TOKEN")
 	}
 	loopback := api.IsLoopbackAddr(*addr)
+	var trustedHosts []string
+	for _, host := range strings.Split(*trustedHostsFlag, ",") {
+		if host = strings.TrimSpace(host); host != "" {
+			trustedHosts = append(trustedHosts, host)
+		}
+	}
+	if len(trustedHosts) > 0 && !loopback {
+		fatalStartup("--trusted-hosts can only be used with a loopback listener")
+	}
 	tlsEnabled := *tlsCert != "" || *tlsKey != ""
 	if err := validateNetworkConfig(*addr, *token, *tlsCert, *tlsKey, *apiOnly); err != nil {
 		fatalStartup(err.Error())
@@ -259,7 +269,7 @@ func main() {
 		backupManager.Wait()
 	}()
 
-	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, TrustedHosts: trustedHosts, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("JobCard API on %s | data: %s | clients: %s | templates: %s", apiURL(*addr, tlsEnabled), *dataDir, *clientsDir, *templatesDir)
 	if *static != "" {
 		log.Printf("JobCard UI served from %s at %s", *static, uiURL)

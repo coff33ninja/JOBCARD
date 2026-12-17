@@ -27,7 +27,8 @@ type Server struct {
 	Static    string           // optional: directory with the built UI (dist)
 
 	// Loopback is true when the listener is bound to localhost only (enables the Host check).
-	Loopback bool
+	Loopback     bool
+	TrustedHosts []string // exact hostnames accepted behind a trusted reverse proxy
 	// Token, when set, is required as "Authorization: Bearer <token>" on every /api/ request.
 	Token string
 }

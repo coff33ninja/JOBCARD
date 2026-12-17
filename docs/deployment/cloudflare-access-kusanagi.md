@@ -5,31 +5,28 @@ Last verified: 2026-12-17. This document describes the deployed JobCard instance
 ## Public address and sign-in
 
 - Application URL: https://ideagazm.dpdns.org/
-- Expected first screen: Cloudflare Access, showing **Log in to JobCard**. This is intentional. The JobCard interface appears only after Access authentication succeeds.
-- Authentication method: Cloudflare Access one-time PIN sent by email.
-- Allowed identity: coff33ninja69@gmail.com
-- Enter that exact email on the Access page, request the PIN, retrieve the message from that mailbox, enter the PIN, and continue. The browser should then return to the JobCard home page.
-- JobCard does not currently have its own username/password or in-app login screen. Cloudflare Access is the authentication boundary for this public hostname.
-
-If the first screen is the Cloudflare Access login form, the public hostname is resolving and the Access application is intercepting the request as intended. It is not evidence that the authenticated JobCard page has loaded. If the app does not appear after completing the PIN flow, record the browser URL and visible error and investigate the Access session/policy before changing the tunnel.
+- Expected first screen: Cloudflare Access, showing **Log in to JobCard**. The JobCard interface appears after Access authentication succeeds.
+- Authentication: Cloudflare Access email one-time PIN.
+- Allowed identity: `coff33ninja69@gmail.com`
+- JobCard has no separate in-app username/password or browser session. Cloudflare Access is the external authentication boundary for this hostname.
 
 ## Cloudflare configuration
 
 - Cloudflare account ID: `84797fb3e58067a6d497056415c2a49a`
-- Access application: `JobCard`
+- Access application: `JobCard` (`self_hosted`)
 - Access application ID: `777891e3-0afc-49e8-b400-13571b2f3ebd`
-- Application type: `self_hosted`
 - Protected hostname: `ideagazm.dpdns.org`
 - Access policy: `Allow coff33ninja69@gmail.com`
 - Policy ID: `e2413309-02b0-4f8c-a86b-eaa7e683d43c`
-- Policy decision: `allow`
-- Policy include rule: exact email `coff33ninja69@gmail.com`
-- Identity provider: Cloudflare Access One-time PIN (`onetimepin`), enabled
-- Access application setting: automatic redirect to the configured identity provider enabled
+- Policy decision: `allow`, exact email include rule
+- Identity provider: Cloudflare Access One-time PIN (`onetimepin`)
+- Automatic redirect to identity provider: enabled
 - Tunnel ID: `22b45725-35d2-4836-b38d-7b1b8d290779`
-- Tunnel ingress: `ideagazm.dpdns.org` -> `http://localhost:8080`; fallback -> HTTP 404
+- Remote-managed tunnel ingress: `ideagazm.dpdns.org` -> `http://127.0.0.1:8080`; fallback -> `http_status:404`
+- Tunnel configuration version after correction: 21
+- Tunnel status at verification: healthy, four active connections
 
-Cloudflare terminates public HTTPS and enforces the email allowlist at its edge. cloudflared maintains the outbound tunnel from KUSANAGI. There is no public inbound port-forward for JobCard and no TLS certificate/private key installed on the JobCard process for this deployment.
+Cloudflare terminates public HTTPS and enforces the email allowlist at its edge. cloudflared maintains the outbound tunnel from KUSANAGI. No public inbound port-forward or origin TLS certificate is used. The tunnel targets IPv4 loopback explicitly because JobCard listens on `127.0.0.1`, while Windows resolves `localhost` to IPv6 `::1` first.
 
 ## KUSANAGI application process
 
@@ -37,34 +34,54 @@ Cloudflare terminates public HTTPS and enforces the email allowlist at its edge.
 - Repository: `E:\SCRIPTS\Operations\JOBCARD\JOBCARD`
 - Executable: `E:\SCRIPTS\Operations\JOBCARD\JOBCARD\backend\jobcard.exe`
 - Listener: `127.0.0.1:8080` only
-- Startup arguments: `--addr 127.0.0.1:8080 --open=false --tray=false`
+- Startup arguments: `--addr 127.0.0.1:8080 --open=false --tray=false --trusted-hosts ideagazm.dpdns.org`
 - Data/config profile: current Windows user's `%APPDATA%\JobCard`
-- Process observed during verification: PID 17696 (PIDs change after restart)
 - Startup mechanism: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JobCard Server.lnk`
+- Previous executable backup: `%LOCALAPPDATA%\JobCard\DeploymentBackups\jobcard-before-proxyfix-20261217.exe`
 
-The Startup-folder shortcut launches the process when the interactive Windows user signs in. This is not a Windows service. JobCard will not be available after that user logs out or before the next interactive sign-in unless the process is started another way.
+The Startup-folder shortcut launches JobCard when the interactive Windows user signs in. It is not a Windows service. JobCard is unavailable after that user logs out unless started another way.
+
+## Reverse-proxy host protection and the incident fix
+
+The first public deployment was blocked by JobCard's DNS-rebinding guard: with a loopback listener, it accepted only `localhost`, `127.0.0.1`, and `::1` as HTTP Host values. Cloudflare Access successfully presented the login page, but after authentication the tunnel forwarded the public Host header and JobCard returned `403 FORBIDDEN_HOST`. Browser writes would also have failed the same-origin Origin check.
+
+The fix is an explicit exact-host allowlist, not a disabled guard and not trust in arbitrary forwarded headers:
+
+- The Go backend supports `--trusted-hosts`, a comma-separated list of exact hostnames accepted on a loopback listener.
+- KUSANAGI allows only `ideagazm.dpdns.org`.
+- Requests for other Host values remain rejected.
+- Browser Origin is accepted only when its hostname matches the allowed Host; unrelated cross-site Origins remain rejected.
+- The option is refused for non-loopback listeners.
+- The app remains bound to `127.0.0.1`; Cloudflare Access remains in front of the public hostname.
+
+Do not use a wildcard here. Do not remove the allowlist or bind JobCard to a LAN/public interface to work around proxy routing.
 
 ## Security boundary and operational rules
 
 1. Keep JobCard bound to loopback. Do not change it to `0.0.0.0`, a LAN address, or a public interface for this tunnel deployment.
-2. Keep the Cloudflare Access application and its allow policy attached to the public hostname. Do not add a DNS record, tunnel hostname, alternate hostname, or public route that reaches port 8080 without equivalent Access protection.
-3. Do not treat the Access email allowlist as application-level authorization. The Go backend itself does not validate Cloudflare Access identity headers or maintain a JobCard user session. Access is the external gate in front of this specific tunnel hostname.
-4. Do not expose port 8080 through the Windows firewall or router. The tunnel connects locally.
-5. Review the allowlist whenever access is granted or revoked. Protect the allowed mailbox because it receives the one-time PIN.
-6. Cloudflare edge TLS is distinct from the direct non-loopback Go API TLS mode described in [HTTP API network access](../security/http-api-network-access.md). Do not infer that this deployment has tested the direct bearer-token/API-only mode from this setup.
+2. Keep Cloudflare Access and its allow policy attached to the public hostname. Do not create an alternate unprotected hostname or route.
+3. Do not treat the Access email allowlist as application-level authorization. The Go backend does not validate Access identity headers or create a JobCard user session; Access is the external gate in front of this tunnel hostname.
+4. Do not expose port 8080 through the Windows firewall or router.
+5. Protect the allowed mailbox because it receives the one-time PIN.
+6. Cloudflare edge TLS is distinct from direct non-loopback Go API TLS mode in [HTTP API network access](../security/http-api-network-access.md).
 
 ## Verification evidence (2026-12-17)
 
 | Check | Observed result |
 |---|---|
-| JobCard local UI, `GET http://127.0.0.1:8080/` from KUSANAGI | HTTP 200, HTML |
-| Public HTTPS request to `https://ideagazm.dpdns.org/` | HTTP 302 to Cloudflare Access login |
-| Access login portal | HTTP 200 after redirect; page title `Sign in · Cloudflare Access`; page heading `Log in to JobCard` |
-| DNS | Hostname resolves to Cloudflare edge addresses |
-| JobCard process | Running and listening on loopback port 8080 |
-| Startup shortcut | Present in current user's Startup folder |
+| JobCard local UI | HTTP 200 |
+| Local API settings endpoint | HTTP 200 |
+| Local listener | `127.0.0.1:8080`, owned by JobCard |
+| Public Host header on local origin, UI request | HTTP 200 after allowlist fix |
+| Public Host + matching HTTPS Origin on local API | Passed host/origin guard; request reached handler validation (HTTP 400 for intentionally incomplete test payload) |
+| Untrusted Host | HTTP 403 |
+| Public HTTPS without Access session | HTTP 302 to Cloudflare Access |
+| Access login page after redirect | HTTP 200, heading `Log in to JobCard` |
+| Tunnel | healthy, four active connections |
+| Tunnel ingress | IPv4 loopback `http://127.0.0.1:8080` |
+| Startup shortcut | Updated with exact trusted-host flag |
 
-These checks prove local application availability and public Access interception. They do **not** prove that a human has completed the email PIN flow, that the authenticated browser receives the JobCard UI, or that a second physical client has completed an end-to-end workflow. Those acceptance checks remain open.
+The authenticated dashboard has not yet been independently validated in the user's browser after completing the email PIN flow. The second-physical-client end-to-end business workflow also remains an acceptance test. Do not describe those as complete.
 
 ## Backup before first live launch
 
@@ -72,7 +89,7 @@ Before the first launch against the configured business database, a backup was c
 
 `%LOCALAPPDATA%\JobCard\DeploymentBackups\jobcard-pre-deploy-20261217-161243.zip`
 
-The archive verification reported 12 entries and a valid SQLite database. The archive was not restored or modified during deployment.
+The archive verification reported 12 entries and a valid SQLite database. The current proxy fix did not alter the live database. The previous executable was retained separately before replacement.
 
 ## Related security documentation
 

@@ -11,21 +11,16 @@ import (
 	"jobcard/internal/core"
 )
 
-// secure is the request guard. Defaults protect a localhost-only server from the browser
-// (cross-site requests, DNS rebinding); a bearer token adds real authentication for LAN use.
-//
-//   - Host must be localhost / 127.0.0.1 / ::1 when the server is bound to loopback (blocks DNS rebinding).
-//   - A browser Origin must be local or the server's own origin (blocks cross-site POSTs, which
-//     browsers send without a preflight for simple requests).
-//   - Requests with a body must be application/json.
-//   - When Token is set, every /api/ request needs "Authorization: Bearer <token>".
+// secure protects a loopback listener against DNS rebinding and cross-site requests.
+// TrustedHosts is an exact hostname allowlist for a reverse proxy that forwards the
+// original Host and Origin. It does not trust forwarded headers or arbitrary hosts.
 func (s *Server) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.Loopback && !isLoopbackHost(r.Host) {
+		if s.Loopback && !isLoopbackHost(r.Host) && !isTrustedHost(r.Host, s.TrustedHosts) {
 			writeErr(w, &core.AppError{Status: 403, Code: "FORBIDDEN_HOST", Message: "Host not allowed"})
 			return
 		}
-		if o := r.Header.Get("Origin"); o != "" && !originAllowed(o, r.Host) {
+		if o := r.Header.Get("Origin"); o != "" && !originAllowedForHost(o, r.Host, s.TrustedHosts) {
 			writeErr(w, &core.AppError{Status: 403, Code: "FORBIDDEN_ORIGIN", Message: "Cross-site requests are not allowed"})
 			return
 		}
@@ -53,25 +48,41 @@ func hostname(hostport string) string {
 	if err != nil {
 		h = hostport
 	}
-	return strings.Trim(h, "[]")
+	return strings.Trim(strings.ToLower(h), "[]")
 }
 
 func isLoopbackName(h string) bool {
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	return strings.EqualFold(h, "localhost") || h == "127.0.0.1" || h == "::1"
 }
 
 func isLoopbackHost(hostport string) bool { return isLoopbackName(hostname(hostport)) }
 
+func isTrustedHost(hostport string, trusted []string) bool {
+	h := hostname(hostport)
+	for _, allowed := range trusted {
+		if h == strings.TrimSuffix(strings.ToLower(strings.TrimSpace(allowed)), ".") {
+			return true
+		}
+	}
+	return false
+}
+
 func originAllowed(origin, host string) bool {
+	return originAllowedForHost(origin, host, nil)
+}
+
+func originAllowedForHost(origin, host string, trusted []string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return isLoopbackName(u.Hostname()) || u.Host == host
+	if isLoopbackName(u.Hostname()) || u.Host == host {
+		return true
+	}
+	return isTrustedHost(u.Host, trusted) && isTrustedHost(host, trusted) && hostname(u.Host) == hostname(host)
 }
 
 // IsLoopbackAddr reports whether a listen address (host:port) is bound to loopback only.
 func IsLoopbackAddr(addr string) bool {
-	h := hostname(addr)
-	return isLoopbackName(h)
+	return isLoopbackName(hostname(addr))
 }
