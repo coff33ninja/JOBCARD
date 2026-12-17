@@ -34,8 +34,9 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		}
 		if (r.Method == http.MethodPost || r.Method == http.MethodPut) && r.ContentLength != 0 {
 			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || mt != "application/json" {
-				writeErr(w, &core.AppError{Status: 415, Code: "UNSUPPORTED_MEDIA_TYPE", Message: "Request bodies must be application/json"})
+			multipartUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/contracts/") && strings.HasSuffix(r.URL.Path, "/documents") && mt == "multipart/form-data"
+			if err != nil || (mt != "application/json" && !multipartUpload) {
+				writeErr(w, &core.AppError{Status: 415, Code: "UNSUPPORTED_MEDIA_TYPE", Message: "Request bodies must be application/json or a supported multipart upload"})
 				return
 			}
 		}

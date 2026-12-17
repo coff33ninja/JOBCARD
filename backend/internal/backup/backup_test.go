@@ -145,10 +145,14 @@ func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
 		}
 	}
 	for path, value := range map[string]string{
-		filepath.Join(data, "export.csv"):        "export-data",
-		filepath.Join(clients, "customer.docx"):  "client-document",
-		filepath.Join(templates, "invoice.docx"): "template-data",
+		filepath.Join(data, "export.csv"):                                          "export-data",
+		filepath.Join(data, "attachments", "contracts", "contract-1", "doc-1.pdf"): "private-contract-pdf",
+		filepath.Join(clients, "customer.docx"):                                    "client-document",
+		filepath.Join(templates, "invoice.docx"):                                   "template-data",
 	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -175,9 +179,10 @@ func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		filepath.Join(result.DataDir, "export.csv"):        "export-data",
-		filepath.Join(result.ClientsDir, "customer.docx"):  "client-document",
-		filepath.Join(result.TemplatesDir, "invoice.docx"): "template-data",
+		filepath.Join(result.DataDir, "export.csv"):                                          "export-data",
+		filepath.Join(result.DataDir, "attachments", "contracts", "contract-1", "doc-1.pdf"): "private-contract-pdf",
+		filepath.Join(result.ClientsDir, "customer.docx"):                                    "client-document",
+		filepath.Join(result.TemplatesDir, "invoice.docx"):                                   "template-data",
 	} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
