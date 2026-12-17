@@ -145,11 +145,13 @@ func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
 		}
 	}
 	for path, value := range map[string]string{
-		filepath.Join(data, "export.csv"):                                                             "export-data",
-		filepath.Join(data, "attachments", "contracts", "contract-1", "doc-1.pdf"):                    "private-contract-pdf",
-		filepath.Join(data, "attachments", "clients", "client-1", "payments", "pay-1", "proof-1.pdf"): "private-payment-proof-pdf",
-		filepath.Join(clients, "customer.docx"):                                                       "client-document",
-		filepath.Join(templates, "invoice.docx"):                                                      "template-data",
+		filepath.Join(data, "export.csv"):                                                                                                "export-data",
+		filepath.Join(data, "attachments", "contracts", "contract-1", "doc-1.pdf"):                                                       "private-contract-pdf",
+		filepath.Join(data, "attachments", "clients", "client-1", "payments", "pay-1", "proof-1.pdf"):                                    "private-payment-proof-pdf",
+		filepath.Join(data, "attachments", "suppliers", "supplier-1", "purchases", "purchase-1", "invoices", "invoice-1", "invoice.pdf"): "private-supplier-invoice-pdf",
+		filepath.Join(data, "attachments", "suppliers", "supplier-1", "purchases", "purchase-1", "payments", "payment-1", "proof.pdf"):   "private-supplier-payment-proof",
+		filepath.Join(clients, "customer.docx"):                                                                                          "client-document",
+		filepath.Join(templates, "invoice.docx"):                                                                                         "template-data",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -180,11 +182,13 @@ func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		filepath.Join(result.DataDir, "export.csv"):                                                             "export-data",
-		filepath.Join(result.DataDir, "attachments", "contracts", "contract-1", "doc-1.pdf"):                    "private-contract-pdf",
-		filepath.Join(result.DataDir, "attachments", "clients", "client-1", "payments", "pay-1", "proof-1.pdf"): "private-payment-proof-pdf",
-		filepath.Join(result.ClientsDir, "customer.docx"):                                                       "client-document",
-		filepath.Join(result.TemplatesDir, "invoice.docx"):                                                      "template-data",
+		filepath.Join(result.DataDir, "export.csv"):                                                                                                "export-data",
+		filepath.Join(result.DataDir, "attachments", "contracts", "contract-1", "doc-1.pdf"):                                                       "private-contract-pdf",
+		filepath.Join(result.DataDir, "attachments", "clients", "client-1", "payments", "pay-1", "proof-1.pdf"):                                    "private-payment-proof-pdf",
+		filepath.Join(result.DataDir, "attachments", "suppliers", "supplier-1", "purchases", "purchase-1", "invoices", "invoice-1", "invoice.pdf"): "private-supplier-invoice-pdf",
+		filepath.Join(result.DataDir, "attachments", "suppliers", "supplier-1", "purchases", "purchase-1", "payments", "payment-1", "proof.pdf"):   "private-supplier-payment-proof",
+		filepath.Join(result.ClientsDir, "customer.docx"):                                                                                          "client-document",
+		filepath.Join(result.TemplatesDir, "invoice.docx"):                                                                                         "template-data",
 	} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {

@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migrations v21-v25 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, value-weighted landed costs, supplier invoices and append-only supplier payments. Supplier, courier, courier-service, purchase, shipment, invoice and payment APIs are implemented with audit/idempotency coverage. The Procurement Purchases tab includes order editing, receiving, courier tracking, invoice creation, partial/final payments, balances and void history. Still missing: invoice/payment file attachments, payment reversals/refunds, credit notes, line-level invoice reconciliation, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migrations v21-v27 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, value-weighted landed costs, supplier invoices, append-only supplier payments and payment reversals, private invoice documents and private payment proofs. Supplier, courier, courier-service, purchase, shipment, invoice, payment and reversal APIs are implemented with audit/idempotency coverage. The Procurement Purchases tab includes order editing, receiving, courier tracking, invoice creation, partial/final payments, reversals, balances and void history. Still missing: credit notes, line-level invoice reconciliation, payments allocated across multiple invoices, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -12,7 +12,7 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 
 | Table | Columns that matter here | Limitation |
 |---|---|---|
-| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | Master-data UI/API and migration v25 invoice/payment ledger exist; file attachments and reversal/credit workflows remain open |
+| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | Master-data UI/API, migration v25 invoice/payment ledger, v26 private attachments and v27 payment reversals exist; credit-note workflows remain open |
 | `couriers` | Name, phone, email, account reference, tracking URL, notes, archive timestamps | Master-data UI/API and purchase shipment records exist; automatic carrier event polling/webhooks are not integrated |
 | `courier_services` | Pricing model, base/per-kg/per-km/minimum/free-over/fuel surcharge/zone | Actual freight is entered per shipment and allocated by value; rate-card estimates do not yet calculate the booked charge |
 | `purchases` / `purchase_lines` | Supplier, PO reference, dates, lifecycle, ordered/received quantities, unit cost and markup | Draft/order/cancel, receiving, shipment and supplier invoice/payment workflows are implemented |
@@ -29,12 +29,12 @@ Relevant code:
 
 Consequences of the current model:
 
-1. Purchases link to a shared supplier master record and retain the original supplier-name snapshot. Migration v25 adds supplier invoice and append-only payment records with unpaid/partial/paid status, paid totals and outstanding balances. Payment terms provide the default due date; supplier invoice file attachments and payment-proof uploads remain open.
+1. Purchases link to a shared supplier master record and retain the original supplier-name snapshot. Migration v25 adds supplier invoice and append-only payment records. Migration v26 adds private supplier invoice documents and payment proofs with MIME sniffing, SHA-256 integrity, deduplication, backup coverage and diagnostics. Migration v27 adds append-only full/partial payment reversals with idempotency, net-balance status recalculation and atomic audit events. Payment terms provide the default due date; credit notes and line-level invoice reconciliation remain open.
 2. One courier charge covers the whole intake. If half the order is collected and half is delivered, or two couriers are used, the cost cannot be represented.
 3. Courier is always split **pro-rata by item value**. A R899 SSD absorbs 72% of the freight even when the R345 HDD is the heavy item. That distorts margin per part.
 4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
 5. Markup is restricted to 8, 9, or 10 percent by a `CHECK` constraint. A pass-through part at cost, or an accessory at 25%, cannot be recorded.
-6. Purchase orders and supplier invoice/payment status are now recorded. Remaining gaps are supplier invoice/payment attachments, payment reversals/refunds, credit notes and invoice-line reconciliation.
+6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs and payment reversals are now recorded. Remaining gaps are credit notes, invoice-line reconciliation and multi-invoice payment allocation.
 7. No returns, credits, damaged stock, or stock counts. A part used for testing stays "available" forever.
 8. No serial numbers, so warranty on a specific SSD or battery cannot be traced.
 
@@ -579,7 +579,7 @@ Steps 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å
 | Serial tracking for every item? | Only when a serial exists; never require it |
 | Stock valuation method | Weighted average of landed cost; FIFO only if you start holding real volume |
 | Multi-currency | Store `exchange_rate` now, expose the UI later |
-| Where do supplier invoices live? | Invoice/payment metadata is in `supplier_invoices` and `supplier_payments`; planned private files use `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/` with payment-proof storage rules. Uploads are not implemented yet. |
+| Where do supplier invoices live? | Invoice/payment metadata is in `supplier_invoices` and `supplier_payments`; private files use `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/invoices/<invoice-id>/` and `.../payments/<payment-id>/`. |
 
 
 ## Stock intake supplier selection: 17 December 2026
@@ -588,7 +588,7 @@ The InventoryView stock-purchase form now loads active supplier master records a
 
 The selected supplier ID is sent with the stock-intake request and persists on the resulting stock item. Browser acceptance against an isolated database selected an existing supplier, recorded a purchase, and verified the stock item retained that exact supplier ID and name. MockApi and real HttpApi contract tests cover explicit supplier-ID linking; mismatch rejection remains covered by the procurement API tests.
 
-Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. The Procurement Purchases tab now integrates order editing, receiving, shipments, supplier invoices, partial/final payments, outstanding balances and void history. Invoice/payment attachments, reversals/refunds, credit notes, invoice-line reconciliation, returns, stock adjustments/reservations and serial/warranty tracking remain separate increments.
+Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. The Procurement Purchases tab now integrates order editing, receiving, shipments, supplier invoices, partial/final payments, outstanding balances and void history. Payment reversals/refunds, credit notes, invoice-line reconciliation, returns, stock adjustments/reservations and serial/warranty tracking remain separate increments.
 
 ## Shipment tracking and landed-cost posting: 17 December 2026
 
@@ -622,4 +622,32 @@ API routes:
 - POST /api/v1/stock/supplier-invoices/{id}/payments
 - POST /api/v1/stock/supplier-invoices/{id}/void
 
-Not included in this increment: supplier invoice PDF/file attachments, payment-proof uploads, payment reversals/refunds, credit notes, line-level invoice reconciliation, and payments allocated across multiple invoices. These remain separate financial/document workflows; payments and invoices cannot be edited or deleted to conceal history.
+Not included in the original invoice/payment increment: credit notes, line-level invoice reconciliation, and payments allocated across multiple invoices. Payment reversals are now handled by a separate append-only ledger; original payments and invoices cannot be edited or deleted to conceal history.
+
+## Supplier invoice documents and payment proofs (migration v26)
+
+Supplier invoice PDFs/images and individual payment proofs are stored privately beneath the data directory:
+- `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/invoices/<invoice-id>/`
+- `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/payments/<payment-id>/`
+
+Uploads accept PDF, PNG, JPEG and WebP files up to 10 MB. The server checks the filename, extension and detected file signature, calculates SHA-256, writes to a restricted temporary file and atomically publishes the file. Duplicate uploads are deduplicated only when the existing file still passes its size/hash/MIME integrity check. Metadata is append-only and storage paths are never returned to the client.
+
+Downloads resolve paths beneath the private attachment root, reject symlink escapes, and revalidate file size, SHA-256 and MIME before serving with private/no-store and nosniff headers. The attachment diagnostics endpoint checks supplier invoice documents and payment proofs for missing files, unsafe paths, size/hash/MIME mismatches and orphan files. Diagnostics remain read-only. Backup/restore tests cover both supplier invoice and payment-proof directory structures.
+
+
+## Supplier payment reversals (migration v27)
+
+A supplier payment can be reversed in full or in part without editing or deleting the original payment. Each reversal records its own date, amount, reason, idempotency key and audit event. Multiple partial reversals are allowed, but their cumulative amount cannot exceed the original payment.
+
+The invoice's paid amount is calculated as recorded payments less reversals. The outstanding balance and invoice status are recalculated transactionally, including transitions from paid back to partially paid or unpaid. A later payment can settle the restored balance. Reversal rows and original payment rows are append-only; payment proofs remain associated with the original payment. Audit failure rolls back the reversal and invoice status change.
+
+API route:
+- POST /api/v1/stock/supplier-invoices/{invoiceId}/payments/{paymentId}/reversals
+
+The Purchases tab exposes a reasoned Reverse payment action and shows reversal history under the original payment. See `docs/api/stock/supplier-payment-reversal-create.md`.
+
+API routes:
+- GET/POST /api/v1/stock/supplier-invoices/{id}/documents
+- GET /api/v1/stock/supplier-invoice-documents/{id}/file
+- GET/POST /api/v1/stock/supplier-invoices/{invoiceId}/payments/{paymentId}/proofs
+- GET /api/v1/stock/supplier-payment-proofs/{id}/file

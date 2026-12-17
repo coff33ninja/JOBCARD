@@ -139,6 +139,16 @@ var schemaMigrations = []schemaMigration{
 		Name:    "supplier_invoice_and_payment_ledger",
 		Apply:   migrateSupplierInvoiceAndPaymentLedger,
 	},
+	{
+		Version: 26,
+		Name:    "supplier_invoice_documents_and_payment_proofs",
+		Apply:   migrateSupplierInvoiceDocumentsAndPaymentProofs,
+	},
+	{
+		Version: 27,
+		Name:    "supplier_payment_reversals_and_net_balances",
+		Apply:   migrateSupplierPaymentReversals,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1957,6 +1967,248 @@ BEGIN SELECT RAISE(ABORT,'supplier invoice history is append-only'); END;
 `)
 	if err != nil {
 		return fmt.Errorf("create supplier invoice and payment ledger: %w", err)
+	}
+	return nil
+}
+
+func migrateSupplierPaymentReversals(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS supplier_payment_reversals(
+  id TEXT PRIMARY KEY,
+  supplier_payment_id TEXT NOT NULL REFERENCES supplier_payments(id) ON DELETE RESTRICT,
+  supplier_invoice_id TEXT NOT NULL REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  date TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+  reason TEXT NOT NULL CHECK(LENGTH(TRIM(reason)) BETWEEN 1 AND 1000),
+  idempotency_key TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL CHECK(LENGTH(request_fingerprint)=64),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_payment_reversals_payment
+  ON supplier_payment_reversals(supplier_payment_id,date,created_at);
+CREATE INDEX IF NOT EXISTS idx_supplier_payment_reversals_invoice
+  ON supplier_payment_reversals(supplier_invoice_id,date,created_at);
+
+DROP TRIGGER IF EXISTS supplier_invoices_validate_update;
+CREATE TRIGGER supplier_invoices_validate_update
+BEFORE UPDATE ON supplier_invoices
+WHEN NEW.id<>OLD.id
+ OR NEW.supplier_id<>OLD.supplier_id
+ OR NEW.purchase_id<>OLD.purchase_id
+ OR NEW.invoice_number<>OLD.invoice_number
+ OR NEW.invoice_date<>OLD.invoice_date
+ OR NEW.due_date<>OLD.due_date
+ OR NEW.currency<>OLD.currency
+ OR NEW.subtotal_cents<>OLD.subtotal_cents
+ OR NEW.tax_cents<>OLD.tax_cents
+ OR NEW.total_cents<>OLD.total_cents
+ OR NEW.notes<>OLD.notes
+ OR (NEW.void_reason<>OLD.void_reason AND NOT (OLD.status='unpaid' AND NEW.status='voided' AND OLD.void_reason='' AND LENGTH(TRIM(NEW.void_reason))>0))
+ OR NEW.idempotency_key<>OLD.idempotency_key
+ OR NEW.request_fingerprint<>OLD.request_fingerprint
+ OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status IN ('unpaid','partially_paid','paid') AND NEW.status IN ('unpaid','partially_paid','paid'))
+   OR (OLD.status='unpaid' AND NEW.status='voided')
+ )
+ OR (NEW.status='voided' AND (LENGTH(TRIM(NEW.void_reason))=0 OR EXISTS(SELECT 1 FROM supplier_payments sp WHERE sp.supplier_invoice_id=OLD.id)))
+ OR (NEW.status='paid' AND (
+   COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=NEW.id),0)
+   - COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=NEW.id),0)
+   <> NEW.total_cents
+ ))
+ OR (NEW.status='partially_paid' AND NOT (
+   COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=NEW.id),0)
+   - COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=NEW.id),0)>0
+   AND COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=NEW.id),0)
+   - COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=NEW.id),0)<NEW.total_cents
+ ))
+ OR (NEW.status='unpaid' AND COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=NEW.id),0)
+   - COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=NEW.id),0)<>0)
+BEGIN SELECT RAISE(ABORT,'supplier invoice is immutable or net balance transition is invalid'); END;
+
+DROP TRIGGER IF EXISTS supplier_payments_validate_insert;
+CREATE TRIGGER supplier_payments_validate_insert
+BEFORE INSERT ON supplier_payments
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR LENGTH(NEW.date)<>10
+ OR NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NEW.created_at IS NULL
+ OR NOT EXISTS(
+   SELECT 1 FROM supplier_invoices si
+   WHERE si.id=NEW.supplier_invoice_id AND si.supplier_id=NEW.supplier_id
+     AND si.status IN ('unpaid','partially_paid')
+     AND NEW.amount_cents <= si.total_cents
+       - COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=si.id),0)
+       + COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=si.id),0)
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier payment or net invoice balance exceeded'); END;
+
+DROP TRIGGER IF EXISTS supplier_invoices_status_event;
+CREATE TRIGGER supplier_invoices_status_event
+AFTER UPDATE OF status ON supplier_invoices
+WHEN NEW.status<>OLD.status
+BEGIN
+  INSERT INTO supplier_invoice_events(id,supplier_invoice_id,from_status,to_status,note,occurred_at)
+  VALUES('siev-'||lower(hex(randomblob(16))),NEW.id,OLD.status,NEW.status,
+    CASE
+      WHEN EXISTS(SELECT 1 FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=NEW.id AND sr.created_at=NEW.updated_at) THEN 'Payment reversed'
+      WHEN NEW.status='voided' THEN NEW.void_reason
+      WHEN NEW.status='paid' THEN 'Invoice fully paid'
+      ELSE 'Payment recorded'
+    END,
+    NEW.updated_at);
+END;
+
+DROP TRIGGER IF EXISTS supplier_payments_after_insert;
+CREATE TRIGGER supplier_payments_after_insert
+AFTER INSERT ON supplier_payments
+BEGIN
+  UPDATE supplier_invoices
+  SET status=CASE
+    WHEN (
+      (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payments WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+      - (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payment_reversals WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+    )=total_cents THEN 'paid'
+    WHEN (
+      (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payments WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+      - (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payment_reversals WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+    )>0 THEN 'partially_paid'
+    ELSE 'unpaid'
+  END,
+  updated_at=NEW.created_at
+  WHERE id=NEW.supplier_invoice_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payment_reversals_validate_insert
+BEFORE INSERT ON supplier_payment_reversals
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR LENGTH(NEW.date)<>10 OR NEW.reason IS NULL OR LENGTH(TRIM(NEW.reason))=0 OR LENGTH(NEW.reason)>1000
+ OR NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NEW.created_at IS NULL
+ OR NOT EXISTS(
+   SELECT 1 FROM supplier_payments sp
+   JOIN supplier_invoices si ON si.id=sp.supplier_invoice_id
+   WHERE sp.id=NEW.supplier_payment_id AND si.id=NEW.supplier_invoice_id
+     AND si.supplier_id=NEW.supplier_id
+     AND NEW.amount_cents <= sp.amount_cents-COALESCE(
+       (SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_payment_id=sp.id),0
+     )
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier payment reversal or amount exceeds unreversed payment'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payment_reversals_after_insert
+AFTER INSERT ON supplier_payment_reversals
+BEGIN
+  UPDATE supplier_invoices
+  SET status=CASE
+    WHEN (
+      (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payments WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+      - (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payment_reversals WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+    )=total_cents THEN 'paid'
+    WHEN (
+      (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payments WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+      - (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payment_reversals WHERE supplier_invoice_id=NEW.supplier_invoice_id)
+    )>0 THEN 'partially_paid'
+    ELSE 'unpaid'
+  END,
+  updated_at=NEW.created_at
+  WHERE id=NEW.supplier_invoice_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payment_reversals_prevent_update
+BEFORE UPDATE ON supplier_payment_reversals
+BEGIN SELECT RAISE(ABORT,'supplier payment reversals are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_reversals_prevent_delete
+BEFORE DELETE ON supplier_payment_reversals
+BEGIN SELECT RAISE(ABORT,'supplier payment reversals are retained'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create supplier payment reversal ledger: %w", err)
+	}
+	return nil
+}
+
+func migrateSupplierInvoiceDocumentsAndPaymentProofs(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS supplier_invoice_documents(
+  id TEXT PRIMARY KEY,
+  supplier_invoice_id TEXT NOT NULL REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  original_filename TEXT NOT NULL,
+  storage_path TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL CHECK(mime_type IN ('application/pdf','image/png','image/jpeg','image/webp')),
+  size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 10485760),
+  sha256 TEXT NOT NULL CHECK(LENGTH(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  uploaded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_invoice_documents_invoice
+  ON supplier_invoice_documents(supplier_invoice_id,uploaded_at);
+
+CREATE TABLE IF NOT EXISTS supplier_payment_proofs(
+  id TEXT PRIMARY KEY,
+  supplier_payment_id TEXT NOT NULL REFERENCES supplier_payments(id) ON DELETE RESTRICT,
+  supplier_invoice_id TEXT NOT NULL REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  original_filename TEXT NOT NULL,
+  storage_path TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL CHECK(mime_type IN ('application/pdf','image/png','image/jpeg','image/webp')),
+  size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 10485760),
+  sha256 TEXT NOT NULL CHECK(LENGTH(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  uploaded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_payment_proofs_payment
+  ON supplier_payment_proofs(supplier_payment_id,uploaded_at);
+CREATE INDEX IF NOT EXISTS idx_supplier_payment_proofs_invoice
+  ON supplier_payment_proofs(supplier_invoice_id,uploaded_at);
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_documents_validate_insert
+BEFORE INSERT ON supplier_invoice_documents
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR LENGTH(TRIM(NEW.original_filename))=0 OR LENGTH(NEW.original_filename)>180
+ OR INSTR(NEW.original_filename,'/')>0 OR INSTR(NEW.original_filename,char(92))>0
+ OR NEW.storage_path NOT LIKE 'attachments/suppliers/'||NEW.supplier_id||'/purchases/'||NEW.purchase_id||'/invoices/'||NEW.supplier_invoice_id||'/%'
+ OR INSTR(NEW.storage_path,'..')>0 OR INSTR(NEW.storage_path,char(92))>0
+ OR NEW.uploaded_at IS NULL
+ OR NOT EXISTS(SELECT 1 FROM supplier_invoices si WHERE si.id=NEW.supplier_invoice_id AND si.supplier_id=NEW.supplier_id AND si.purchase_id=NEW.purchase_id)
+BEGIN SELECT RAISE(ABORT,'invalid supplier invoice document metadata'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payment_proofs_validate_insert
+BEFORE INSERT ON supplier_payment_proofs
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR LENGTH(TRIM(NEW.original_filename))=0 OR LENGTH(NEW.original_filename)>180
+ OR INSTR(NEW.original_filename,'/')>0 OR INSTR(NEW.original_filename,char(92))>0
+ OR NEW.storage_path NOT LIKE 'attachments/suppliers/'||NEW.supplier_id||'/purchases/'||NEW.purchase_id||'/payments/'||NEW.supplier_payment_id||'/%'
+ OR INSTR(NEW.storage_path,'..')>0 OR INSTR(NEW.storage_path,char(92))>0
+ OR NEW.uploaded_at IS NULL
+ OR NOT EXISTS(
+   SELECT 1 FROM supplier_payments sp
+   JOIN supplier_invoices si ON si.id=sp.supplier_invoice_id
+   WHERE sp.id=NEW.supplier_payment_id AND si.id=NEW.supplier_invoice_id
+     AND si.supplier_id=NEW.supplier_id AND si.purchase_id=NEW.purchase_id
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier payment proof metadata'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_documents_prevent_update
+BEFORE UPDATE ON supplier_invoice_documents
+BEGIN SELECT RAISE(ABORT,'supplier invoice document metadata is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_documents_prevent_delete
+BEFORE DELETE ON supplier_invoice_documents
+BEGIN SELECT RAISE(ABORT,'supplier invoice document metadata is retained'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_proofs_prevent_update
+BEFORE UPDATE ON supplier_payment_proofs
+BEGIN SELECT RAISE(ABORT,'supplier payment proof metadata is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_proofs_prevent_delete
+BEFORE DELETE ON supplier_payment_proofs
+BEGIN SELECT RAISE(ABORT,'supplier payment proof metadata is retained'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create supplier invoice attachment metadata: %w", err)
 	}
 	return nil
 }

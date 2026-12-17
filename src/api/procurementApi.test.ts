@@ -180,6 +180,20 @@ test('MockApi supplier invoice ledger records partial payments and prevents over
   assert.equal(paid.status, 'paid');
   assert.equal(paid.balanceCents, 0);
   assert.equal(paid.payments.length, 2);
+  const reversalInput = { date: '2026-12-20', amountCents: 5000, reason: 'Supplier refunded an overcharge' };
+  const reversed = await api.reverseSupplierPayment(invoice.id, paid.payments[1].id, reversalInput, 'mock-supplier-reversal-001');
+  assert.equal(reversed.status, 'partially_paid');
+  assert.equal(reversed.paidCents, 18000);
+  assert.equal(reversed.balanceCents, 5000);
+  assert.equal(reversed.payments[1].reversedCents, 5000);
+  const reversalRetry = await api.reverseSupplierPayment(invoice.id, paid.payments[1].id, reversalInput, 'mock-supplier-reversal-001');
+  assert.equal(reversalRetry.payments[1].reversals.length, 1);
+  await assert.rejects(api.reverseSupplierPayment(invoice.id, paid.payments[1].id, { ...reversalInput, amountCents: 10001 }, 'mock-supplier-reversal-over-001'), (error: unknown) =>
+    error instanceof Error && 'code' in error && error.code === 'SUPPLIER_PAYMENT_REVERSAL_EXCEEDS_REMAINDER');
+  const settledAgain = await api.addSupplierPayment(invoice.id, {
+    date: '2026-12-21', amountCents: 5000, method: 'EFT', reference: 'REPAY-001', notes: '',
+  }, 'mock-supplier-payment-after-reversal-001');
+  assert.equal(settledAgain.status, 'paid');
   assert.equal((await api.listPurchaseSupplierInvoices(purchase.id)).length, 1);
   assert.equal((await api.listSupplierInvoices(supplier.id))[0].paidCents, 23000);
   await assert.rejects(api.voidSupplierInvoice(invoice.id, 'Mistake'), /Only unpaid supplier invoices can be voided/i);
@@ -202,4 +216,35 @@ test('MockApi permits voiding an unpaid supplier invoice and records the event',
   assert.equal(voided.status, 'voided');
   assert.equal(voided.voidReason, 'Duplicate entry');
   assert.equal(voided.events.length, 2);
+});
+
+test('MockApi supplier invoice files and payment proofs upload, deduplicate and download', async () => {
+  const api = new MockApi();
+  const supplier = await api.createSupplier(supplierInput);
+  const purchase = await api.createPurchase({
+    supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-17',
+    expectedDate: null, notes: '',
+    lines: [{ description: 'SSD', quantity: 1, unitCostCents: 10000, markupPercent: 10, notes: '' }],
+  }, 'mock-supplier-file-purchase-001');
+  await api.setPurchaseStatus(purchase.id, 'ordered');
+  const invoice = await api.createSupplierInvoice(purchase.id, {
+    invoiceNumber: 'FILE-INV-1', invoiceDate: '2026-12-17', dueDate: '2027-01-16',
+    subtotalCents: 10000, taxCents: 1500, notes: '',
+  }, 'mock-supplier-file-invoice-001');
+  const paid = await api.addSupplierPayment(invoice.id, {
+    date: '2026-12-18', amountCents: 5000, method: 'EFT', reference: 'EFT-1', notes: '',
+  }, 'mock-supplier-file-payment-001');
+  const payment = paid.payments[0];
+  const file = new File(['%PDF-1.7\nmock supplier attachment'], 'invoice.pdf', { type: 'application/pdf' });
+  const document = await api.uploadSupplierInvoiceDocument(invoice.id, file);
+  const repeatedDocument = await api.uploadSupplierInvoiceDocument(invoice.id, file);
+  assert.equal(repeatedDocument.id, document.id);
+  assert.equal((await api.listSupplierInvoiceDocuments(invoice.id)).length, 1);
+  assert.match(await (await api.downloadSupplierInvoiceDocument(document.id)).text(), /mock supplier attachment/);
+  const proof = await api.uploadSupplierPaymentProof(invoice.id, payment.id, file);
+  const repeatedProof = await api.uploadSupplierPaymentProof(invoice.id, payment.id, file);
+  assert.equal(repeatedProof.id, proof.id);
+  assert.equal((await api.listSupplierPaymentProofs(invoice.id, payment.id)).length, 1);
+  assert.match(await (await api.downloadSupplierPaymentProof(proof.id)).text(), /mock supplier attachment/);
+  await assert.rejects(api.uploadSupplierInvoiceDocument(invoice.id, new File(['text'], 'invoice.txt', { type: 'text/plain' })), /Only matching PDF/i);
 });

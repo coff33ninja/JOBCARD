@@ -31,7 +31,9 @@ type attachmentRecord struct {
 func (s *Service) DiagnoseAttachments() (AttachmentDiagnostics, error) {
 	result := AttachmentDiagnostics{Findings: []AttachmentFinding{}}
 	rows, err := s.DB.Query(`SELECT 'contract',id,storage_path,size_bytes,sha256 FROM contract_documents
-        UNION ALL SELECT 'payment_proof',id,storage_path,size_bytes,sha256 FROM payment_proofs`)
+        UNION ALL SELECT 'payment_proof',id,storage_path,size_bytes,sha256 FROM payment_proofs
+        UNION ALL SELECT 'supplier_invoice_document',id,storage_path,size_bytes,sha256 FROM supplier_invoice_documents
+        UNION ALL SELECT 'supplier_payment_proof',id,storage_path,size_bytes,sha256 FROM supplier_payment_proofs`)
 	if err != nil {
 		return result, err
 	}

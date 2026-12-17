@@ -34,7 +34,14 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		}
 		if (r.Method == http.MethodPost || r.Method == http.MethodPut) && r.ContentLength != 0 {
 			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			multipartUpload := r.Method == http.MethodPost && mt == "multipart/form-data" && ((strings.HasPrefix(r.URL.Path, "/api/v1/contracts/") && strings.HasSuffix(r.URL.Path, "/documents")) || (strings.HasPrefix(r.URL.Path, "/api/v1/payments/") && strings.HasSuffix(r.URL.Path, "/proofs")))
+			multipartUpload := false
+			if r.Method == http.MethodPost && mt == "multipart/form-data" {
+				path := r.URL.Path
+				multipartUpload = strings.HasPrefix(path, "/api/v1/contracts/") && strings.HasSuffix(path, "/documents") ||
+					strings.HasPrefix(path, "/api/v1/payments/") && strings.HasSuffix(path, "/proofs") ||
+					strings.HasPrefix(path, "/api/v1/stock/supplier-invoices/") && strings.HasSuffix(path, "/documents") ||
+					strings.HasPrefix(path, "/api/v1/stock/supplier-invoices/") && strings.HasSuffix(path, "/proofs")
+			}
 			if err != nil || (mt != "application/json" && !multipartUpload) {
 				writeErr(w, &core.AppError{Status: 415, Code: "UNSUPPORTED_MEDIA_TYPE", Message: "Request bodies must be application/json or a supported multipart upload"})
 				return

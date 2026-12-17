@@ -406,6 +406,23 @@ export interface SupplierPaymentInput {
   notes: string;
 }
 
+export interface SupplierPaymentReversalInput {
+  date: ISODate;
+  amountCents: Cents;
+  reason: string;
+}
+
+export interface SupplierPaymentReversal {
+  id: string;
+  supplierPaymentId: string;
+  supplierInvoiceId: string;
+  supplierId: string;
+  date: ISODate;
+  amountCents: Cents;
+  reason: string;
+  createdAt: string;
+}
+
 export interface SupplierPayment {
   id: string;
   supplierInvoiceId: string;
@@ -416,6 +433,8 @@ export interface SupplierPayment {
   reference: string;
   notes: string;
   createdAt: string;
+  reversedCents: Cents;
+  reversals: SupplierPaymentReversal[];
 }
 
 export interface SupplierInvoiceEvent {
@@ -425,6 +444,32 @@ export interface SupplierInvoiceEvent {
   toStatus: SupplierInvoiceStatus;
   note: string;
   occurredAt: string;
+}
+
+
+export interface SupplierInvoiceDocument {
+  id: string;
+  supplierInvoiceId: string;
+  supplierId: string;
+  purchaseId: string;
+  originalFilename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  uploadedAt: string;
+}
+
+export interface SupplierPaymentProof {
+  id: string;
+  supplierPaymentId: string;
+  supplierInvoiceId: string;
+  supplierId: string;
+  purchaseId: string;
+  originalFilename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  uploadedAt: string;
 }
 
 export interface SupplierInvoice {

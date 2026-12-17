@@ -39,15 +39,35 @@ type SupplierInvoice struct {
 }
 
 type SupplierPayment struct {
+	ID                string                    `json:"id"`
+	SupplierInvoiceID string                    `json:"supplierInvoiceId"`
+	SupplierID        string                    `json:"supplierId"`
+	Date              string                    `json:"date"`
+	AmountCents       int64                     `json:"amountCents"`
+	Method            string                    `json:"method"`
+	Reference         string                    `json:"reference"`
+	Notes             string                    `json:"notes"`
+	CreatedAt         string                    `json:"createdAt"`
+	ReversedCents     int64                     `json:"reversedCents"`
+	Reversals         []SupplierPaymentReversal `json:"reversals"`
+}
+
+type SupplierPaymentReversal struct {
 	ID                string `json:"id"`
+	SupplierPaymentID string `json:"supplierPaymentId"`
 	SupplierInvoiceID string `json:"supplierInvoiceId"`
 	SupplierID        string `json:"supplierId"`
 	Date              string `json:"date"`
 	AmountCents       int64  `json:"amountCents"`
-	Method            string `json:"method"`
-	Reference         string `json:"reference"`
-	Notes             string `json:"notes"`
+	Reason            string `json:"reason"`
 	CreatedAt         string `json:"createdAt"`
+}
+
+type SupplierPaymentReversalInput struct {
+	Date           string `json:"date"`
+	AmountCents    int64  `json:"amountCents"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"-"`
 }
 
 type SupplierInvoiceEvent struct {
@@ -347,6 +367,103 @@ func (s *Service) AddSupplierPayment(invoiceID string, in SupplierPaymentInput) 
 	return updated, nil
 }
 
+func supplierPaymentReversalFingerprint(paymentID string, in SupplierPaymentReversalInput) (string, error) {
+	payload, err := json.Marshal(struct {
+		PaymentID string
+		Input     SupplierPaymentReversalInput
+	}{paymentID, in})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Service) ReverseSupplierPayment(invoiceID, paymentID string, in SupplierPaymentReversalInput) (SupplierInvoice, error) {
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if in.IdempotencyKey != key || !validIdempotencyKey(key) {
+		return SupplierInvoice{}, invalid("A valid Idempotency-Key is required", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if !domain.ValidDate(in.Date) || in.AmountCents <= 0 || in.Reason == "" || len(in.Reason) > 1000 {
+		return SupplierInvoice{}, invalid("A valid reversal date, positive amount and reason are required", map[string]string{
+			"date": "Must be YYYY-MM-DD", "amountCents": "Must be greater than 0", "reason": "Required, up to 1000 characters",
+		})
+	}
+	fingerprint, err := supplierPaymentReversalFingerprint(paymentID, in)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	defer tx.Rollback()
+
+	var existingID, existingFingerprint, existingInvoiceID string
+	err = tx.QueryRow("SELECT id,request_fingerprint,supplier_invoice_id FROM supplier_payment_reversals WHERE idempotency_key=?", key).Scan(&existingID, &existingFingerprint, &existingInvoiceID)
+	if err == nil {
+		if existingFingerprint != fingerprint || existingInvoiceID != invoiceID {
+			return SupplierInvoice{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different supplier payment reversal")
+		}
+		value, err := getSupplierInvoice(tx, invoiceID)
+		if err != nil {
+			return SupplierInvoice{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return SupplierInvoice{}, err
+		}
+		return value, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return SupplierInvoice{}, err
+	}
+
+	value, err := getSupplierInvoice(tx, invoiceID)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	if value.Status == "voided" {
+		return SupplierInvoice{}, appErr(http.StatusConflict, "SUPPLIER_INVOICE_VOIDED", "A voided supplier invoice cannot have payment reversals")
+	}
+	var payment SupplierPayment
+	err = tx.QueryRow("SELECT id,supplier_invoice_id,supplier_id,amount_cents FROM supplier_payments WHERE id=? AND supplier_invoice_id=?", paymentID, invoiceID).
+		Scan(&payment.ID, &payment.SupplierInvoiceID, &payment.SupplierID, &payment.AmountCents)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SupplierInvoice{}, notFound("Supplier payment", paymentID)
+	}
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	var reversed int64
+	if err := tx.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payment_reversals WHERE supplier_payment_id=?", paymentID).Scan(&reversed); err != nil {
+		return SupplierInvoice{}, err
+	}
+	if in.AmountCents > payment.AmountCents-reversed {
+		return SupplierInvoice{}, appErr(http.StatusUnprocessableEntity, "SUPPLIER_PAYMENT_REVERSAL_EXCEEDS_REMAINDER",
+			fmt.Sprintf("Reversal of %d cents exceeds the unreversed payment amount of %d cents", in.AmountCents, payment.AmountCents-reversed))
+	}
+	now := nowISO()
+	reversalID := newID("sprev")
+	if _, err := tx.Exec(`INSERT INTO supplier_payment_reversals(
+		id,supplier_payment_id,supplier_invoice_id,supplier_id,date,amount_cents,reason,idempotency_key,request_fingerprint,created_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?)`, reversalID, paymentID, invoiceID, payment.SupplierID, in.Date, in.AmountCents, in.Reason, key, fingerprint, now); err != nil {
+		return SupplierInvoice{}, err
+	}
+	detail, _ := json.Marshal(map[string]any{"supplierInvoiceId": invoiceID, "supplierPaymentId": paymentID, "amountCents": in.AmountCents, "reason": in.Reason})
+	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "supplier_payment_reversed", reversalID, string(detail)); err != nil {
+		return SupplierInvoice{}, err
+	}
+	updated, err := getSupplierInvoice(tx, invoiceID)
+	if err != nil {
+		return SupplierInvoice{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SupplierInvoice{}, err
+	}
+	return updated, nil
+}
+
 func (s *Service) VoidSupplierInvoice(id, reason string) (SupplierInvoice, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 1000 {
@@ -395,12 +512,14 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 	var value SupplierInvoice
 	err := q.QueryRow(`SELECT si.id,si.supplier_id,s.name,si.purchase_id,p.reference,
 		si.invoice_number,si.invoice_date,si.due_date,si.currency,si.subtotal_cents,si.tax_cents,
-		si.total_cents,COALESCE(SUM(sp.amount_cents),0),si.status,si.notes,si.void_reason,si.created_at,si.updated_at
+		si.total_cents,
+		COALESCE((SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=si.id),0)
+		  - COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_invoice_id=si.id),0),
+		si.status,si.notes,si.void_reason,si.created_at,si.updated_at
 		FROM supplier_invoices si
 		JOIN suppliers s ON s.id=si.supplier_id
 		JOIN purchases p ON p.id=si.purchase_id
-		LEFT JOIN supplier_payments sp ON sp.supplier_invoice_id=si.id
-		WHERE si.id=? GROUP BY si.id,s.name,p.reference`, id).Scan(
+		WHERE si.id=?`, id).Scan(
 		&value.ID, &value.SupplierID, &value.SupplierName, &value.PurchaseID, &value.PurchaseReference,
 		&value.InvoiceNumber, &value.InvoiceDate, &value.DueDate, &value.Currency, &value.SubtotalCents, &value.TaxCents,
 		&value.TotalCents, &value.PaidCents, &value.Status, &value.Notes, &value.VoidReason, &value.CreatedAt, &value.UpdatedAt)
@@ -412,18 +531,20 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 	}
 	value.BalanceCents = value.TotalCents - value.PaidCents
 	value.Payments = make([]SupplierPayment, 0)
-	paymentRows, err := q.Query(`SELECT id,supplier_invoice_id,supplier_id,date,amount_cents,method,reference,notes,created_at
-		FROM supplier_payments WHERE supplier_invoice_id=? ORDER BY rowid`, id)
+	paymentRows, err := q.Query(`SELECT sp.id,sp.supplier_invoice_id,sp.supplier_id,sp.date,sp.amount_cents,sp.method,sp.reference,sp.notes,sp.created_at,
+		COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_payment_id=sp.id),0)
+		FROM supplier_payments sp WHERE sp.supplier_invoice_id=? ORDER BY sp.rowid`, id)
 	if err != nil {
 		return SupplierInvoice{}, err
 	}
 	for paymentRows.Next() {
 		var payment SupplierPayment
 		if err := paymentRows.Scan(&payment.ID, &payment.SupplierInvoiceID, &payment.SupplierID, &payment.Date,
-			&payment.AmountCents, &payment.Method, &payment.Reference, &payment.Notes, &payment.CreatedAt); err != nil {
+			&payment.AmountCents, &payment.Method, &payment.Reference, &payment.Notes, &payment.CreatedAt, &payment.ReversedCents); err != nil {
 			paymentRows.Close()
 			return SupplierInvoice{}, err
 		}
+		payment.Reversals = make([]SupplierPaymentReversal, 0)
 		value.Payments = append(value.Payments, payment)
 	}
 	if err := paymentRows.Err(); err != nil {
@@ -432,6 +553,28 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 	}
 	if err := paymentRows.Close(); err != nil {
 		return SupplierInvoice{}, err
+	}
+	for i := range value.Payments {
+		reversalRows, err := q.Query(`SELECT id,supplier_payment_id,supplier_invoice_id,supplier_id,date,amount_cents,reason,created_at
+			FROM supplier_payment_reversals WHERE supplier_payment_id=? ORDER BY rowid`, value.Payments[i].ID)
+		if err != nil {
+			return SupplierInvoice{}, err
+		}
+		for reversalRows.Next() {
+			var reversal SupplierPaymentReversal
+			if err := reversalRows.Scan(&reversal.ID, &reversal.SupplierPaymentID, &reversal.SupplierInvoiceID, &reversal.SupplierID, &reversal.Date, &reversal.AmountCents, &reversal.Reason, &reversal.CreatedAt); err != nil {
+				reversalRows.Close()
+				return SupplierInvoice{}, err
+			}
+			value.Payments[i].Reversals = append(value.Payments[i].Reversals, reversal)
+		}
+		if err := reversalRows.Err(); err != nil {
+			reversalRows.Close()
+			return SupplierInvoice{}, err
+		}
+		if err := reversalRows.Close(); err != nil {
+			return SupplierInvoice{}, err
+		}
 	}
 	value.Events = make([]SupplierInvoiceEvent, 0)
 	eventRows, err := q.Query(`SELECT id,supplier_invoice_id,from_status,to_status,note,occurred_at

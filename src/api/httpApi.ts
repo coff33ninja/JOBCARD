@@ -52,6 +52,9 @@ import {
   SupplierInvoice,
   SupplierInvoiceInput,
   SupplierPaymentInput,
+  SupplierPaymentReversalInput,
+  SupplierInvoiceDocument,
+  SupplierPaymentProof,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -250,7 +253,11 @@ const SupplierInvoiceSchema = z.object({
   payments: z.array(z.object({
     id: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), date: z.string(),
     amountCents: z.number(), method: z.enum(['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other']),
-    reference: z.string(), notes: z.string(), createdAt: z.string(),
+    reference: z.string(), notes: z.string(), createdAt: z.string(), reversedCents: z.number(),
+    reversals: z.array(z.object({
+      id: z.string(), supplierPaymentId: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(),
+      date: z.string(), amountCents: z.number(), reason: z.string(), createdAt: z.string(),
+    })),
   })),
   events: z.array(z.object({
     id: z.string(), supplierInvoiceId: z.string(),
@@ -258,6 +265,16 @@ const SupplierInvoiceSchema = z.object({
     toStatus: z.enum(['unpaid', 'partially_paid', 'paid', 'voided']),
     note: z.string(), occurredAt: z.string(),
   })),
+});
+
+
+const SupplierInvoiceDocumentSchema = z.object({
+  id: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), purchaseId: z.string(),
+  originalFilename: z.string(), mimeType: z.string(), sizeBytes: z.number(), sha256: z.string(), uploadedAt: z.string(),
+});
+const SupplierPaymentProofSchema = z.object({
+  id: z.string(), supplierPaymentId: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), purchaseId: z.string(),
+  originalFilename: z.string(), mimeType: z.string(), sizeBytes: z.number(), sha256: z.string(), uploadedAt: z.string(),
 });
 
 const StockAllocationResultSchema = z.object({
@@ -454,6 +471,36 @@ export class HttpApi implements ApiClient {
       return schema.parse(data);
     }
     return data as T;
+  }
+
+
+  private async uploadFile<T>(path: string, file: File, schema: z.ZodType<T>): Promise<T> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+    };
+    const res = await fetch(`${this.baseUrl}${path}`, { method: 'POST', headers, body: form });
+    if (!res.ok) {
+      let errorBody: { error?: { code?: string; message?: string; fields?: Record<string, string> } } = {};
+      try { errorBody = await res.json(); } catch { /* Non-JSON response */ }
+      throw new ApiError(res.status, errorBody.error?.code || 'UPLOAD_FAILED', errorBody.error?.message || 'Upload failed', errorBody.error?.fields);
+    }
+    return schema.parse(await res.json());
+  }
+
+  private async downloadFile(path: string): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method: 'GET',
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    });
+    if (!res.ok) {
+      let errorBody: { error?: { code?: string; message?: string } } = {};
+      try { errorBody = await res.json(); } catch { /* Non-JSON response */ }
+      throw new ApiError(res.status, errorBody.error?.code || 'DOWNLOAD_FAILED', errorBody.error?.message || 'Download failed');
+    }
+    return res.blob();
   }
 
   async listContracts(filters: { status?: ContractStatus; clientId?: string } = {}): Promise<Contract[]> {
@@ -671,10 +718,42 @@ export class HttpApi implements ApiClient {
     }, SupplierInvoiceSchema);
   }
 
+
+  async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/payments/' + encodeURIComponent(paymentId) + '/reversals', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, SupplierInvoiceSchema);
+  }
+
   async voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice> {
     return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/void', {
       method: 'POST', body: JSON.stringify({ reason }),
     }, SupplierInvoiceSchema);
+  }
+
+
+  async listSupplierInvoiceDocuments(invoiceId: string): Promise<SupplierInvoiceDocument[]> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/documents', { method: 'GET' }, z.array(SupplierInvoiceDocumentSchema));
+  }
+
+  async uploadSupplierInvoiceDocument(invoiceId: string, file: File): Promise<SupplierInvoiceDocument> {
+    return this.uploadFile('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/documents', file, SupplierInvoiceDocumentSchema);
+  }
+
+  async downloadSupplierInvoiceDocument(documentId: string): Promise<Blob> {
+    return this.downloadFile('/stock/supplier-invoice-documents/' + encodeURIComponent(documentId) + '/file');
+  }
+
+  async listSupplierPaymentProofs(invoiceId: string, paymentId: string): Promise<SupplierPaymentProof[]> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/payments/' + encodeURIComponent(paymentId) + '/proofs', { method: 'GET' }, z.array(SupplierPaymentProofSchema));
+  }
+
+  async uploadSupplierPaymentProof(invoiceId: string, paymentId: string, file: File): Promise<SupplierPaymentProof> {
+    return this.uploadFile('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/payments/' + encodeURIComponent(paymentId) + '/proofs', file, SupplierPaymentProofSchema);
+  }
+
+  async downloadSupplierPaymentProof(proofId: string): Promise<Blob> {
+    return this.downloadFile('/stock/supplier-payment-proofs/' + encodeURIComponent(proofId) + '/file');
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

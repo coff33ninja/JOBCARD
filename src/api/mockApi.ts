@@ -52,6 +52,10 @@ import {
   SupplierInvoice,
   SupplierInvoiceInput,
   SupplierPaymentInput,
+  SupplierPaymentReversalInput,
+  SupplierPaymentReversal,
+  SupplierInvoiceDocument,
+  SupplierPaymentProof,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -87,8 +91,12 @@ export class MockApi implements ApiClient {
   private readonly receiptIdempotency = new Map<string, { fingerprint: string; result: PurchaseReceiptResult }>();
   private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
   private supplierInvoices: SupplierInvoice[] = [];
+  private supplierInvoiceDocuments: SupplierInvoiceDocument[] = [];
+  private supplierPaymentProofs: SupplierPaymentProof[] = [];
+  private readonly supplierAttachmentFiles = new Map<string, Blob>();
   private readonly supplierInvoiceIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private readonly supplierPaymentIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
+  private readonly supplierPaymentReversalIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
@@ -991,6 +999,7 @@ export class MockApi implements ApiClient {
       id: 'mock-supplier-payment-' + Date.now() + '-' + this.nextMockId++, supplierInvoiceId: invoice.id,
       supplierId: invoice.supplierId, date: input.date, amountCents: input.amountCents,
       method: input.method, reference: input.reference.trim(), notes: input.notes.trim(), createdAt: now,
+      reversedCents: 0, reversals: [],
     };
     invoice.payments.push(payment);
     invoice.paidCents += payment.amountCents;
@@ -1003,6 +1012,47 @@ export class MockApi implements ApiClient {
       fromStatus, toStatus: invoice.status, note: invoice.status === 'paid' ? 'Invoice fully paid' : 'Payment recorded', occurredAt: now,
     });
     this.supplierPaymentIdempotency.set(key, { fingerprint, invoiceId });
+    return JSON.parse(JSON.stringify(invoice));
+  }
+
+
+  async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const normalized = { ...input, reason: input.reason.trim() };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized.date) || !Number.isSafeInteger(normalized.amountCents) || normalized.amountCents <= 0 || !normalized.reason || normalized.reason.length > 1000) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'A valid reversal date, positive amount and reason are required');
+    }
+    const fingerprint = JSON.stringify({ invoiceId, paymentId, input: normalized });
+    const previous = this.supplierPaymentReversalIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint || previous.invoiceId !== invoiceId) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This key was used for a different supplier payment reversal');
+      const existing = this.supplierInvoices.find((item) => item.id === invoiceId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'Original supplier invoice no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    if (invoice.status === 'voided') throw new ApiError(409, 'SUPPLIER_INVOICE_VOIDED', 'A voided supplier invoice cannot have payment reversals');
+    const payment = invoice.payments.find((item) => item.id === paymentId);
+    if (!payment) throw new ApiError(404, 'NOT_FOUND', 'Supplier payment not found');
+    const remaining = payment.amountCents - payment.reversedCents;
+    if (normalized.amountCents > remaining) throw new ApiError(422, 'SUPPLIER_PAYMENT_REVERSAL_EXCEEDS_REMAINDER', 'Reversal exceeds the unreversed payment amount');
+    const now = new Date().toISOString();
+    const reversal: SupplierPaymentReversal = {
+      id: 'mock-supplier-payment-reversal-' + this.nextMockId++, supplierPaymentId: payment.id,
+      supplierInvoiceId: invoice.id, supplierId: invoice.supplierId, date: normalized.date,
+      amountCents: normalized.amountCents, reason: normalized.reason, createdAt: now,
+    };
+    const fromStatus = invoice.status;
+    payment.reversedCents += reversal.amountCents;
+    payment.reversals.push(reversal);
+    invoice.paidCents -= reversal.amountCents;
+    invoice.balanceCents += reversal.amountCents;
+    invoice.status = invoice.paidCents === 0 ? 'unpaid' : invoice.paidCents === invoice.totalCents ? 'paid' : 'partially_paid';
+    invoice.updatedAt = now;
+    invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id, fromStatus, toStatus: invoice.status, note: 'Payment reversed: ' + normalized.reason, occurredAt: now });
+    this.supplierPaymentReversalIdempotency.set(key, { fingerprint, invoiceId });
     return JSON.parse(JSON.stringify(invoice));
   }
 
@@ -1022,6 +1072,76 @@ export class MockApi implements ApiClient {
     invoice.updatedAt = now;
     invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id, fromStatus: 'unpaid', toStatus: 'voided', note, occurredAt: now });
     return JSON.parse(JSON.stringify(invoice));
+  }
+
+
+  private async validateSupplierAttachmentFile(file: File): Promise<string> {
+    const allowed: Record<string, string> = {
+      '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+    };
+    const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    if (!file.name || file.name.length > 180 || file.name.includes('..') || /[\\/]/.test(file.name)) throw new ApiError(400, 'INVALID_FILENAME', 'Filename must not contain path components');
+    if (file.size <= 0) throw new ApiError(400, 'EMPTY_FILE', 'Uploaded file is empty');
+    if (file.size > 10 * 1024 * 1024) throw new ApiError(413, 'UPLOAD_TOO_LARGE', 'Upload exceeds the 10 MB file limit');
+    if (!allowed[extension] || file.type !== allowed[extension]) throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Only matching PDF, PNG, JPEG and WebP files are accepted');
+    const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  async listSupplierInvoiceDocuments(invoiceId: string): Promise<SupplierInvoiceDocument[]> {
+    if (!this.supplierInvoices.some((invoice) => invoice.id === invoiceId)) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    return JSON.parse(JSON.stringify(this.supplierInvoiceDocuments.filter((item) => item.supplierInvoiceId === invoiceId)));
+  }
+
+  async uploadSupplierInvoiceDocument(invoiceId: string, file: File): Promise<SupplierInvoiceDocument> {
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    const sha256 = await this.validateSupplierAttachmentFile(file);
+    const existing = this.supplierInvoiceDocuments.find((item) => item.supplierInvoiceId === invoiceId && item.sha256 === sha256 && item.sizeBytes === file.size);
+    if (existing && this.supplierAttachmentFiles.has(existing.id)) return JSON.parse(JSON.stringify(existing));
+    const id = 'mock-supplier-invoice-document-' + this.nextMockId++;
+    const item: SupplierInvoiceDocument = {
+      id, supplierInvoiceId: invoice.id, supplierId: invoice.supplierId, purchaseId: invoice.purchaseId,
+      originalFilename: file.name, mimeType: file.type, sizeBytes: file.size, sha256, uploadedAt: new Date().toISOString(),
+    };
+    this.supplierInvoiceDocuments.push(item);
+    this.supplierAttachmentFiles.set(id, file.slice(0, file.size, file.type));
+    return JSON.parse(JSON.stringify(item));
+  }
+
+  async downloadSupplierInvoiceDocument(documentId: string): Promise<Blob> {
+    const file = this.supplierAttachmentFiles.get(documentId);
+    if (!file) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice document not found');
+    return file.slice(0, file.size, file.type);
+  }
+
+  async listSupplierPaymentProofs(invoiceId: string, paymentId: string): Promise<SupplierPaymentProof[]> {
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice || !invoice.payments.some((payment) => payment.id === paymentId)) throw new ApiError(404, 'NOT_FOUND', 'Supplier payment not found');
+    return JSON.parse(JSON.stringify(this.supplierPaymentProofs.filter((item) => item.supplierPaymentId === paymentId)));
+  }
+
+  async uploadSupplierPaymentProof(invoiceId: string, paymentId: string, file: File): Promise<SupplierPaymentProof> {
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    const payment = invoice?.payments.find((item) => item.id === paymentId);
+    if (!invoice || !payment) throw new ApiError(404, 'NOT_FOUND', 'Supplier payment not found');
+    const sha256 = await this.validateSupplierAttachmentFile(file);
+    const existing = this.supplierPaymentProofs.find((item) => item.supplierPaymentId === paymentId && item.sha256 === sha256 && item.sizeBytes === file.size);
+    if (existing && this.supplierAttachmentFiles.has(existing.id)) return JSON.parse(JSON.stringify(existing));
+    const id = 'mock-supplier-payment-proof-' + this.nextMockId++;
+    const item: SupplierPaymentProof = {
+      id, supplierPaymentId: payment.id, supplierInvoiceId: invoice.id, supplierId: invoice.supplierId, purchaseId: invoice.purchaseId,
+      originalFilename: file.name, mimeType: file.type, sizeBytes: file.size, sha256, uploadedAt: new Date().toISOString(),
+    };
+    this.supplierPaymentProofs.push(item);
+    this.supplierAttachmentFiles.set(id, file.slice(0, file.size, file.type));
+    return JSON.parse(JSON.stringify(item));
+  }
+
+  async downloadSupplierPaymentProof(proofId: string): Promise<Blob> {
+    const file = this.supplierAttachmentFiles.get(proofId);
+    if (!file) throw new ApiError(404, 'NOT_FOUND', 'Supplier payment proof not found');
+    return file.slice(0, file.size, file.type);
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

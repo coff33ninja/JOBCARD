@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentMethod,
+  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -44,6 +44,17 @@ function addDays(date: string, days: number) {
   return parsed.toISOString().slice(0, 10);
 }
 
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
 export const PurchasesView: React.FC = () => {
   const api = getApiClient();
   const [purchases, setPurchases] = useState<Purchase[]>([]);
@@ -54,11 +65,14 @@ export const PurchasesView: React.FC = () => {
   const [receipts, setReceipts] = useState<PurchaseReceipt[]>([]);
   const [shipments, setShipments] = useState<PurchaseShipment[]>([]);
   const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>([]);
+  const [invoiceDocuments, setInvoiceDocuments] = useState<Record<string, SupplierInvoiceDocument[]>>({});
+  const [paymentProofs, setPaymentProofs] = useState<Record<string, SupplierPaymentProof[]>>({});
   const [invoiceForm, setInvoiceForm] = useState<SupplierInvoiceInput>({ invoiceNumber: '', invoiceDate: getTodayISO(), dueDate: addDays(getTodayISO(), 30), subtotalCents: 0, taxCents: 0, notes: '' });
   const [invoiceKey, setInvoiceKey] = useState(() => keyFor('supplier-invoice'));
   const [paymentForm, setPaymentForm] = useState<SupplierPaymentInput>({ date: getTodayISO(), amountCents: 0, method: 'EFT', reference: '', notes: '' });
   const [paymentAmount, setPaymentAmount] = useState('0.00');
   const [paymentKey, setPaymentKey] = useState(() => keyFor('supplier-payment'));
+  const [reversalKeys, setReversalKeys] = useState<Record<string, { fingerprint: string; key: string }>>({});
   const [payingInvoiceId, setPayingInvoiceId] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -81,7 +95,7 @@ export const PurchasesView: React.FC = () => {
 
   const loadDetails = useCallback(async (purchase: Purchase | null) => {
     if (!purchase) {
-      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]);
+      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]); setInvoiceDocuments({}); setPaymentProofs({});
       return;
     }
     setSelected(purchase); setSelectedId(purchase.id);
@@ -98,6 +112,10 @@ export const PurchasesView: React.FC = () => {
     setReceipts(receiptRows);
     setShipments(shipmentRows);
     setSupplierInvoices(invoiceRows);
+    const documentEntries = await Promise.all(invoiceRows.map(async (invoice) => [invoice.id, await api.listSupplierInvoiceDocuments(invoice.id)] as const));
+    const proofEntries = await Promise.all(invoiceRows.flatMap((invoice) => invoice.payments.map(async (payment) => [payment.id, await api.listSupplierPaymentProofs(invoice.id, payment.id)] as const)));
+    setInvoiceDocuments(Object.fromEntries(documentEntries));
+    setPaymentProofs(Object.fromEntries(proofEntries));
     const supplier = suppliers.find((item) => item.id === purchase.supplierId);
     const invoiceDate = getTodayISO();
     setInvoiceForm({ invoiceNumber: '', invoiceDate, dueDate: addDays(invoiceDate, supplier?.paymentTermsDays ?? 30), subtotalCents: purchase.totalCents, taxCents: 0, notes: '' });
@@ -346,6 +364,36 @@ export const PurchasesView: React.FC = () => {
     finally { setSaving(false); }
   };
 
+
+  const reverseSupplierPayment = async (invoice: SupplierInvoice, payment: SupplierInvoice['payments'][number]) => {
+    const remaining = payment.amountCents - payment.reversedCents;
+    if (remaining <= 0) return;
+    const amountText = window.prompt(`Amount to reverse from this payment (maximum ${formatCents(remaining)}):`, (remaining / 100).toFixed(2));
+    if (amountText === null) return;
+    const amountCents = parseRandsToCents(amountText.trim().replace(/^R\s*/i, ''));
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > remaining) {
+      setError(`Enter a valid amount between R0.01 and ${formatCents(remaining)}.`);
+      return;
+    }
+    const reason = window.prompt('Reason for reversing this supplier payment:');
+    if (reason === null) return;
+    const normalizedReason = reason.trim();
+    if (!normalizedReason || normalizedReason.length > 1000) { setError('A reversal reason of 1 to 1000 characters is required.'); return; }
+    const input: SupplierPaymentReversalInput = { date: getTodayISO(), amountCents, reason: normalizedReason };
+    const fingerprint = JSON.stringify({ invoiceId: invoice.id, paymentId: payment.id, input });
+    const previous = reversalKeys[payment.id];
+    const idempotencyKey = previous?.fingerprint === fingerprint ? previous.key : keyFor('supplier-payment-reversal');
+    setReversalKeys((current) => ({ ...current, [payment.id]: { fingerprint, key: idempotencyKey } }));
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const updated = await api.reverseSupplierPayment(invoice.id, payment.id, input, idempotencyKey);
+      await loadDetails(selected);
+      setReversalKeys((current) => { const next = { ...current }; delete next[payment.id]; return next; });
+      setNotice(`Payment reversal recorded. Remaining supplier balance: ${formatCents(updated.balanceCents)}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not reverse supplier payment.'); }
+    finally { setSaving(false); }
+  };
+
   const voidSupplierInvoice = async (invoice: SupplierInvoice) => {
     const reason = window.prompt(`Why are you voiding supplier invoice ${invoice.invoiceNumber}?`);
     if (reason === null) return;
@@ -356,6 +404,39 @@ export const PurchasesView: React.FC = () => {
       setNotice(`Supplier invoice ${invoice.invoiceNumber} voided.`);
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not void supplier invoice.'); }
     finally { setSaving(false); }
+  };
+
+
+  const uploadInvoiceFile = async (invoice: SupplierInvoice, file?: File) => {
+    if (!file) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const uploaded = await api.uploadSupplierInvoiceDocument(invoice.id, file);
+      await loadDetails(selected);
+      setNotice(`Invoice document ${uploaded.originalFilename} attached.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not upload supplier invoice document.'); }
+    finally { setSaving(false); }
+  };
+
+  const uploadPaymentProofFile = async (invoice: SupplierInvoice, paymentId: string, file?: File) => {
+    if (!file) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const uploaded = await api.uploadSupplierPaymentProof(invoice.id, paymentId, file);
+      await loadDetails(selected);
+      setNotice(`Payment proof ${uploaded.originalFilename} attached.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not upload supplier payment proof.'); }
+    finally { setSaving(false); }
+  };
+
+  const downloadInvoiceFile = async (doc: SupplierInvoiceDocument) => {
+    try { saveBlob(await api.downloadSupplierInvoiceDocument(doc.id), doc.originalFilename); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Could not download supplier invoice document.'); }
+  };
+
+  const downloadPaymentProofFile = async (proof: SupplierPaymentProof) => {
+    try { saveBlob(await api.downloadSupplierPaymentProof(proof.id), proof.originalFilename); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Could not download supplier payment proof.'); }
   };
 
   return (
@@ -552,7 +633,22 @@ export const PurchasesView: React.FC = () => {
                         </div>
                         {invoice.notes && <p className="mt-2 text-xs text-slate-500">{invoice.notes}</p>}
                         {invoice.voidReason && <p className="mt-2 rounded bg-rose-50 px-3 py-2 text-xs text-rose-700">Void reason: {invoice.voidReason}</p>}
-                        {invoice.payments.length > 0 && <div className="mt-3"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Payment history</p><div className="divide-y divide-slate-100">{invoice.payments.map((payment) => <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"><span><strong>{payment.method}</strong>{payment.reference ? ` · ${payment.reference}` : ''}<span className="ml-2 text-[10px] text-slate-400">{payment.date}</span></span><strong className="text-emerald-700">{formatCents(payment.amountCents)}</strong></div>)}</div></div>}
+                        <div className="mt-3 border-t border-slate-100 pt-3">
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Invoice documents</p><label className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold text-slate-700">Attach PDF / image<input aria-label={`Attach file to supplier invoice ${invoice.invoiceNumber}`} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" className="sr-only" disabled={saving} onChange={(event) => { const file = event.target.files?.[0]; void uploadInvoiceFile(invoice, file); event.target.value = ''; }} /></label></div>
+                          {(invoiceDocuments[invoice.id] || []).length === 0 ? <p className="text-[10px] text-slate-400">No invoice file attached.</p> : <div className="space-y-1">{(invoiceDocuments[invoice.id] || []).map((doc) => <div key={doc.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1.5 text-xs"><span>{doc.originalFilename} <span className="text-[10px] text-slate-400">· {(doc.sizeBytes / 1024).toFixed(1)} KB</span></span><button type="button" onClick={() => void downloadInvoiceFile(doc)} className="font-semibold text-indigo-700 hover:underline">Download</button></div>)}</div>}
+                        </div>
+                        {invoice.payments.length > 0 && <div className="mt-3"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Payment history</p><div className="divide-y divide-slate-100">{invoice.payments.map((payment) => <div key={payment.id} className="py-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2"><span><strong>{payment.method}</strong>{payment.reference ? ` · ${payment.reference}` : ''}<span className="ml-2 text-[10px] text-slate-400">{payment.date}</span></span><strong className="text-emerald-700">{formatCents(payment.amountCents)}</strong></div>
+                          {payment.reversedCents > 0 && <p className="mt-1 text-[10px] font-semibold text-rose-700">Reversed {formatCents(payment.reversedCents)} · Net payment {formatCents(payment.amountCents - payment.reversedCents)}</p>}
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap gap-2">{(paymentProofs[payment.id] || []).map((proof) => <button key={proof.id} type="button" onClick={() => void downloadPaymentProofFile(proof)} className="text-[10px] font-semibold text-indigo-700 hover:underline">{proof.originalFilename} · Download</button>)}</div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {payment.amountCents > payment.reversedCents && <button type="button" onClick={() => void reverseSupplierPayment(invoice, payment)} disabled={saving} className="rounded-md border border-rose-200 px-2 py-1 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Reverse payment</button>}
+                              <label className="cursor-pointer rounded-md border border-slate-300 px-2 py-1 text-[10px] font-semibold text-slate-600">Attach payment proof<input aria-label={`Attach proof for supplier payment ${payment.reference || payment.id}`} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" className="sr-only" disabled={saving} onChange={(event) => { const file = event.target.files?.[0]; void uploadPaymentProofFile(invoice, payment.id, file); event.target.value = ''; }} /></label>
+                            </div>
+                          </div>
+                          {payment.reversals.length > 0 && <div className="mt-2 space-y-1 border-l-2 border-rose-200 pl-2">{payment.reversals.map((reversal) => <div key={reversal.id} className="text-[10px] text-rose-700"><strong>{formatCents(reversal.amountCents)} reversed</strong> · {reversal.date} · {reversal.reason}</div>)}</div>}
+                        </div>)}</div></div>}
                         {invoice.events.length > 0 && <div className="mt-3 border-t border-slate-100 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Invoice history</p>{invoice.events.map((event) => <div key={event.id} className="flex flex-wrap justify-between gap-2 py-1 text-[10px] text-slate-500"><span><strong className="text-slate-700">{event.toStatus.replaceAll('_', ' ')}</strong>{event.note ? ` · ${event.note}` : ''}</span><span>{dateTime(event.occurredAt)}</span></div>)}</div>}
                         {payingInvoiceId === invoice.id && <div className="mt-3 rounded-md bg-slate-50 p-3">
                           <h4 className="mb-3 text-xs font-bold">Record payment against {invoice.invoiceNumber}</h4>

@@ -50,6 +50,9 @@ import {
   SupplierInvoice,
   SupplierInvoiceInput,
   SupplierPaymentInput,
+  SupplierPaymentReversalInput,
+  SupplierInvoiceDocument,
+  SupplierPaymentProof,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -154,7 +157,14 @@ export interface ApiClient {
   listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]>;
   createSupplierInvoice(purchaseId: string, input: SupplierInvoiceInput, idempotencyKey: string): Promise<SupplierInvoice>;
   addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice>;
+  reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice>;
   voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice>;
+  listSupplierInvoiceDocuments(invoiceId: string): Promise<SupplierInvoiceDocument[]>;
+  uploadSupplierInvoiceDocument(invoiceId: string, file: File): Promise<SupplierInvoiceDocument>;
+  downloadSupplierInvoiceDocument(documentId: string): Promise<Blob>;
+  listSupplierPaymentProofs(invoiceId: string, paymentId: string): Promise<SupplierPaymentProof[]>;
+  uploadSupplierPaymentProof(invoiceId: string, paymentId: string, file: File): Promise<SupplierPaymentProof>;
+  downloadSupplierPaymentProof(proofId: string): Promise<Blob>;
   listServices(includeInactive?: boolean): Promise<CatalogueService[]>;
   listServiceCategories(): Promise<ServiceCategory[]>;
   createService(input: CreateCatalogueServiceInput): Promise<CatalogueService>;
