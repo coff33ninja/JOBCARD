@@ -43,6 +43,7 @@ import {
   ContractDocumentKind,
   ContractInput,
   ContractStatus,
+  PaymentProof,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import rawCatalogue from '../../seed/service-catalogue.json';
@@ -60,6 +61,7 @@ export class MockApi implements ApiClient {
   private documents: Doc[] = [];
   private contracts: Contract[] = [];
   private readonly contractDocumentFiles = new Map<string, Blob>();
+  private readonly paymentProofFiles = new Map<string, Blob>();
   private stockItems: StockItem[] = [];
   private readonly supplierIds = new Map<string, string>();
   private suppliers: Supplier[] = [];
@@ -1332,6 +1334,7 @@ export class MockApi implements ApiClient {
       amountCents: input.amountCents,
       method,
       reference,
+      proofs: [],
     };
 
     const updatedPayments = [...(doc.payments || []), payment];
@@ -1357,6 +1360,33 @@ export class MockApi implements ApiClient {
       this.paymentIdempotency.set(idempotencyKey, { documentId: id, fingerprint });
     }
     return JSON.parse(JSON.stringify(updatedDoc));
+  }
+
+  async listPaymentProofs(paymentId: string): Promise<PaymentProof[]> {
+    const payment = this.documents.flatMap((doc) => doc.payments || []).find((entry) => entry.id === paymentId);
+    if (!payment) throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
+    return JSON.parse(JSON.stringify(payment.proofs || []));
+  }
+
+  async uploadPaymentProof(paymentId: string, file: File): Promise<PaymentProof> {
+    const payment = this.documents.flatMap((doc) => doc.payments || []).find((entry) => entry.id === paymentId);
+    if (!payment) throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
+    if (!file.size) throw new ApiError(400, 'EMPTY_FILE', 'Uploaded file is empty');
+    if (file.size > 10 * 1024 * 1024) throw new ApiError(413, 'UPLOAD_TOO_LARGE', 'Upload exceeds the 10 MB file limit');
+    const extension = file.name.toLowerCase().slice(file.name.lastIndexOf('.'));
+    const mimeTypes: Record<string, string> = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+    const mimeType = mimeTypes[extension];
+    if (!mimeType) throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Only PDF, PNG, JPEG and WebP files are accepted');
+    const proof: PaymentProof = { id: 'mock-payment-proof-' + Date.now() + '-' + this.nextMockId++, paymentId, originalFilename: file.name, mimeType, sizeBytes: file.size, sha256: '0'.repeat(64), uploadedAt: new Date().toISOString() };
+    payment.proofs = [...(payment.proofs || []), proof];
+    this.paymentProofFiles.set(proof.id, new Blob([file], { type: mimeType }));
+    return { ...proof };
+  }
+
+  async getPaymentProofFile(id: string): Promise<Blob> {
+    const file = this.paymentProofFiles.get(id);
+    if (!file) throw new ApiError(404, 'NOT_FOUND', 'Payment proof not found');
+    return file;
   }
 
   async updateStatus(id: string, status: string): Promise<Doc> {

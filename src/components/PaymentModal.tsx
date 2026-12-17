@@ -8,7 +8,8 @@ export interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   doc: Doc;
-  onSubmit: (payment: { date: string; amountCents: Cents; method: string; reference: string; idempotencyKey: string }) => Promise<void>;
+  onSubmit: (payment: { date: string; amountCents: Cents; method: string; reference: string; idempotencyKey: string }) => Promise<string>;
+  onUploadProof: (paymentId: string, file: File) => Promise<void>;
 }
 
 const createPaymentIdempotencyKey = () => {
@@ -23,6 +24,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   onClose,
   doc,
   onSubmit,
+  onUploadProof,
 }) => {
   const [date, setDate] = useState(getTodayISO());
   const [amountStr, setAmountStr] = useState('');
@@ -31,10 +33,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [idempotencyKey, setIdempotencyKey] = useState(createPaymentIdempotencyKey);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [pendingPaymentId, setPendingPaymentId] = useState<string | null>(null);
 
   useEffect(() => {
-    setIdempotencyKey(createPaymentIdempotencyKey());
-  }, [date, amountStr, method, reference]);
+    if (!pendingPaymentId) setIdempotencyKey(createPaymentIdempotencyKey());
+  }, [date, amountStr, method, reference, pendingPaymentId]);
+  useEffect(() => {
+    if (!isOpen) { setPendingPaymentId(null); setProofFile(null); setError(null); }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -46,29 +53,37 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     setError(null);
 
     const enteredCents = parseRandsToCents(amountStr);
-    if (enteredCents <= 0) {
+    if (!pendingPaymentId && enteredCents <= 0) {
       setError('Please enter a payment amount greater than R0.00');
       return;
     }
 
-    if (enteredCents > balanceCents) {
+    if (!pendingPaymentId && enteredCents > balanceCents) {
       setError(`Payment (${formatCents(enteredCents)}) cannot exceed the outstanding balance of ${formatCents(balanceCents)}`);
       return;
     }
 
+    let paymentRecorded = Boolean(pendingPaymentId);
     try {
       setIsSubmitting(true);
-      await onSubmit({
-        date,
-        amountCents: enteredCents,
-        method,
-        reference: reference.trim(),
-        idempotencyKey,
-      });
+      let paymentId = pendingPaymentId;
+      if (!paymentId) {
+        paymentId = await onSubmit({
+          date,
+          amountCents: enteredCents,
+          method,
+          reference: reference.trim(),
+          idempotencyKey,
+        });
+        setPendingPaymentId(paymentId);
+        paymentRecorded = true;
+      }
+      if (proofFile) await onUploadProof(paymentId, proofFile);
       setIdempotencyKey(createPaymentIdempotencyKey());
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to record payment');
+      const detail = err instanceof Error ? err.message : 'The operation failed';
+      setError(paymentRecorded ? `Payment is already recorded, but its proof was not uploaded: ${detail}. Retry the proof upload or close this dialog and attach it from payment history.` : detail);
     } finally {
       setIsSubmitting(false);
     }
@@ -84,6 +99,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </div>
           <button
             onClick={onClose}
+            disabled={isSubmitting}
             aria-label="Close payment dialog"
             className="text-slate-400 hover:text-slate-600 p-1 rounded-md"
           >
@@ -116,6 +132,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               required
               value={date}
               onChange={(e) => setDate(e.target.value)}
+              disabled={Boolean(pendingPaymentId) || isSubmitting}
               className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm"
             />
           </div>
@@ -132,12 +149,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 placeholder="0.00"
                 value={amountStr}
                 onChange={(e) => setAmountStr(e.target.value)}
+                disabled={Boolean(pendingPaymentId) || isSubmitting}
                 className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm font-mono"
               />
             </div>
             <button
               type="button"
               onClick={() => setAmountStr((balanceCents / 100).toFixed(2))}
+              disabled={Boolean(pendingPaymentId) || isSubmitting}
               className="text-xs text-indigo-600 hover:text-indigo-800 font-medium mt-1 inline-block"
             >
               Pay full balance ({formatCents(balanceCents)})
@@ -152,6 +171,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               <select
                 value={method}
                 onChange={(e) => setMethod(e.target.value)}
+                disabled={Boolean(pendingPaymentId) || isSubmitting}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm"
               >
                 <option value="EFT">EFT / Bank Transfer</option>
@@ -171,9 +191,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 placeholder="e.g. EFT-9821"
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
+                disabled={Boolean(pendingPaymentId) || isSubmitting}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-sm"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Proof of Payment (optional)</label>
+            <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setProofFile(event.target.files?.[0] || null)} disabled={isSubmitting} className="block w-full min-w-0 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:font-semibold file:text-indigo-700" />
+            <p className="mt-1 text-[11px] text-slate-500">PDF or image, maximum 10 MB. The payment is saved first, then the proof is attached to that exact payment.</p>
+            {proofFile && <p className="mt-1 break-all text-[11px] text-slate-600">Selected: {proofFile.name}</p>}
+            {pendingPaymentId && <p role="status" className="mt-2 text-xs font-semibold text-amber-700">Payment recorded. Only the proof upload will be retried, so no duplicate payment will be created.</p>}
           </div>
 
           {error && (
@@ -197,7 +226,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               disabled={isSubmitting}
               className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors shadow-xs"
             >
-              {isSubmitting ? 'Recording...' : 'Record Payment'}
+              {isSubmitting ? (pendingPaymentId ? 'Uploading proof...' : 'Recording...') : pendingPaymentId ? (proofFile ? 'Retry proof upload' : 'Finish payment') : 'Record Payment'}
             </button>
           </div>
         </form>

@@ -298,6 +298,36 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     assert.equal(fullPaid.status, 'paid');
   });
 
+
+  test(`[${name}] Payment proof upload, listing and retrieval`, async () => {
+    const api = createClient();
+    const client = (await api.listClients())[0];
+    const draft = await api.createDraft({
+      type: 'invoice', clientId: client.id, reference: 'Payment proof test',
+      lines: [{ description: 'Repair', qty: 1, unitPriceCents: 15000, totalCents: 15000 }],
+    });
+    const issued = await api.issueDocument(draft.id, '2026-12-17');
+    const paid = await api.addPayment(issued.id, {
+      date: '2026-12-17', amountCents: 5000, method: 'EFT', reference: 'PROOF-REF',
+      idempotencyKey: 'payment-proof-test-001',
+    });
+    const payment = paid.payments[0];
+    assert.ok(payment.id);
+    const contents = '%PDF-1.7\\nProof attachment test\\n%%EOF';
+    const file = new File([contents], 'bank-receipt.pdf', { type: 'application/pdf' });
+    const uploaded = await api.uploadPaymentProof(payment.id, file);
+    assert.equal(uploaded.paymentId, payment.id);
+    assert.equal(uploaded.originalFilename, file.name);
+    const listed = await api.listPaymentProofs(payment.id);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, uploaded.id);
+    const refreshed = await api.getDocument(issued.id);
+    assert.equal(refreshed.payments[0].proofs?.[0].id, uploaded.id);
+    assert.equal(await (await api.getPaymentProofFile(uploaded.id)).text(), contents);
+    await assert.rejects(() => api.listPaymentProofs('missing-payment'));
+    await assert.rejects(() => api.getPaymentProofFile('missing-payment-proof'));
+  });
+
   test(`[${name}] Client creation idempotency prevents duplicate retries and rejects key reuse`, async () => {
     const api = createClient();
     const input = {

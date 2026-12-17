@@ -108,12 +108,18 @@ export interface ContractInput {
   amountCents: Cents; description: string; notes: string;
 }
 
+export interface PaymentProof {
+  id: string; paymentId: string; originalFilename: string; mimeType: string;
+  sizeBytes: number; sha256: string; uploadedAt: string;
+}
+
 export interface Payment {
   id: string;
   date: ISODate;
   amountCents: Cents;
   method: string;
   reference: string;
+  proofs?: PaymentProof[];
 }
 
 export type DocType = "quotation" | "invoice" | "jobcard";

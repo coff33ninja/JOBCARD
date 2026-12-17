@@ -36,12 +36,24 @@ type Line struct {
 	CataloguePriceCents *int64 `json:"cataloguePriceCents,omitempty"`
 }
 
+type PaymentProof struct {
+	ID               string `json:"id"`
+	PaymentID        string `json:"paymentId"`
+	OriginalFilename string `json:"originalFilename"`
+	StoragePath      string `json:"-"`
+	MimeType         string `json:"mimeType"`
+	SizeBytes        int64  `json:"sizeBytes"`
+	SHA256           string `json:"sha256"`
+	UploadedAt       string `json:"uploadedAt"`
+}
+
 type Payment struct {
-	ID          string `json:"id"`
-	Date        string `json:"date"`
-	AmountCents int64  `json:"amountCents"`
-	Method      string `json:"method"`
-	Reference   string `json:"reference"`
+	ID          string         `json:"id"`
+	Date        string         `json:"date"`
+	AmountCents int64          `json:"amountCents"`
+	Method      string         `json:"method"`
+	Reference   string         `json:"reference"`
+	Proofs      []PaymentProof `json:"proofs"`
 }
 
 type WorkItem struct {

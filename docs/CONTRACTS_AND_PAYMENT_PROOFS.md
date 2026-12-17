@@ -445,3 +445,18 @@ Backfill:
 | Allow deleting proofs? | Yes, with an audit entry; do not delete payment rows |
 | Contract versioning for amended signed PDFs? | Keep multiple `contract_documents` rows with `kind = addendum`; no version column needed |
 | Payment methods beyond Cash/EFT? | Keep Card, SnapScan, Zapper, Other for compatibility; Cash and EFT are the primary markings |
+
+
+## Implementation status: 17 December 2026
+
+The contract and payment-proof attachment workflows now use private DataDir storage. Contract documents belong to a contract; proof-of-payment files belong to an exact invoice payment. Both workflows expose safe metadata only, keep filesystem paths out of JSON, validate PDF/PNG/JPEG/WebP content and size, use generated storage names, verify SHA-256 before serving, and are included in backup/restore integrity checks.
+
+The Contracts screen supports contract document upload, listing, preview and a prepared Save file link. Invoice payment history supports proof upload, listing, preview and a prepared Save file link. PaymentModal can attach an optional proof while recording a payment. If proof upload fails after the payment is recorded, retry reuses the same payment ID and does not create a second payment. Re-uploading identical bytes to the same payment returns the existing proof metadata rather than creating a duplicate.
+
+Implementation and endpoint details:
+- docs/security/contract-attachments.md
+- docs/security/payment-proofs.md
+- docs/api/contracts/documents-*.md
+- docs/api/documents/payment-proofs-*.md
+
+Remaining attachment maintenance work is orphan-file/missing-metadata reconciliation. Attachment deletion is intentionally not exposed; both metadata ledgers remain append-only.

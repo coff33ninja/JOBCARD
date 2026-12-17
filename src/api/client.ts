@@ -41,6 +41,7 @@ import {
   ContractDocumentKind,
   ContractInput,
   ContractStatus,
+  PaymentProof,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -154,6 +155,9 @@ export interface ApiClient {
   listQuotationRevisions(id: string): Promise<DocumentRevision[]>;
   issueDocument(id: string, issueDate?: ISODate): Promise<Doc>;
   addPayment(id: string, input: AddPaymentInput): Promise<Doc>;
+  listPaymentProofs(paymentId: string): Promise<PaymentProof[]>;
+  uploadPaymentProof(paymentId: string, file: File): Promise<PaymentProof>;
+  getPaymentProofFile(id: string): Promise<Blob>;
   updateStatus(id: string, status: string): Promise<Doc>;
   setFollowUp(id: string, followUpDate: ISODate | null): Promise<Doc>;
   convertQuotation(id: string): Promise<Doc>;

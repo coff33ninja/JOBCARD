@@ -807,6 +807,25 @@ func (s *Service) attach(q queryer, docs []domain.Doc) error {
 	}
 	rows.Close()
 
+	proofs := map[string][]domain.PaymentProof{}
+	proofRows, err := q.Query(`SELECT id,payment_id,original_filename,storage_path,mime_type,size_bytes,sha256,uploaded_at FROM payment_proofs ORDER BY uploaded_at,rowid`)
+	if err != nil {
+		return err
+	}
+	for proofRows.Next() {
+		var proof domain.PaymentProof
+		if err := proofRows.Scan(&proof.ID, &proof.PaymentID, &proof.OriginalFilename, &proof.StoragePath, &proof.MimeType, &proof.SizeBytes, &proof.SHA256, &proof.UploadedAt); err != nil {
+			proofRows.Close()
+			return err
+		}
+		proofs[proof.PaymentID] = append(proofs[proof.PaymentID], proof)
+	}
+	if err := proofRows.Err(); err != nil {
+		proofRows.Close()
+		return err
+	}
+	proofRows.Close()
+
 	names := map[string]string{}
 	crows, err := q.Query(`SELECT id,name FROM clients`)
 	if err != nil {
@@ -824,6 +843,12 @@ func (s *Service) attach(q queryer, docs []domain.Doc) error {
 
 	for i := range docs {
 		if p, ok := pay[docs[i].ID]; ok {
+			for j := range p {
+				p[j].Proofs = proofs[p[j].ID]
+				if p[j].Proofs == nil {
+					p[j].Proofs = []domain.PaymentProof{}
+				}
+			}
 			docs[i].Payments = p
 		}
 		if n, ok := names[docs[i].ClientID]; ok {

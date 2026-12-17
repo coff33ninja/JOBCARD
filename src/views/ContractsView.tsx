@@ -32,6 +32,7 @@ export const ContractsView: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [preview, setPreview] = useState<{ id: string; url: string; mimeType: string; filename: string } | null>(null);
+  const [downloadReady, setDownloadReady] = useState<{ documentId: string; url: string; filename: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -53,6 +54,7 @@ export const ContractsView: React.FC = () => {
     return () => { current = false; };
   }, [api, selectedId]);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
+  useEffect(() => () => { if (downloadReady) URL.revokeObjectURL(downloadReady.url); }, [downloadReady]);
 
   const visible = useMemo(() => contracts.filter((item) =>
     (statusFilter === 'all' || item.status === statusFilter) &&
@@ -65,7 +67,7 @@ export const ContractsView: React.FC = () => {
     setEditing(true); setError(''); setNotice('');
   };
   const selectContract = (item: Contract) => {
-    setSelectedId(item.id); setSelectedFile(null); setPreview(null);
+    setSelectedId(item.id); setSelectedFile(null); setPreview(null); setDownloadReady(null);
     setForm({ clientId: item.clientId, title: item.title, status: item.status, startDate: item.startDate, endDate: item.endDate, billingCycle: item.billingCycle, billingDay: item.billingDay, amountCents: item.amountCents, description: item.description, notes: item.notes });
     setAmountText((item.amountCents / 100).toFixed(2));
     setEditing(false); setError(''); setNotice('');
@@ -115,11 +117,7 @@ export const ContractsView: React.FC = () => {
     setError('');
     try {
       const blob = await api.getContractDocumentFile(document.id);
-      const url = URL.createObjectURL(blob);
-      const anchor = window.document.createElement('a');
-      anchor.href = url; anchor.download = document.originalFilename; anchor.style.display = 'none';
-      window.document.body.appendChild(anchor); anchor.click(); anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setDownloadReady({ documentId: document.id, url: URL.createObjectURL(blob), filename: document.originalFilename });
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not download this document.'); }
   };
   const patch = <K extends keyof ContractInput>(key: K, value: ContractInput[K]) => setForm((current) => ({ ...current, [key]: value }));
@@ -212,7 +210,8 @@ export const ContractsView: React.FC = () => {
                   <div className="flex min-w-0 items-start gap-2"><FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-400"/><div className="min-w-0"><p className="break-all text-sm font-semibold text-slate-800">{document.originalFilename}</p><p className="mt-0.5 text-xs capitalize text-slate-500">{document.kind.replace('_', ' ')} · {Math.max(1, Math.round(document.sizeBytes / 1024))} KB · {new Date(document.uploadedAt).toLocaleDateString('en-ZA')}</p></div></div>
                   <div className="flex shrink-0 gap-1">
                     <button type="button" onClick={() => void previewDocument(document)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-700"><Eye className="h-3.5 w-3.5"/> Preview</button>
-                    <button type="button" onClick={() => void downloadDocument(document)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-700"><Download className="h-3.5 w-3.5"/> Download</button>
+                    <button type="button" onClick={() => void downloadDocument(document)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-700"><Download className="h-3.5 w-3.5"/> Prepare download</button>
+                    {downloadReady?.documentId === document.id && <a href={downloadReady.url} download={downloadReady.filename} className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1.5 text-xs font-semibold text-indigo-700">Save file</a>}
                   </div>
                 </div>
               ))}

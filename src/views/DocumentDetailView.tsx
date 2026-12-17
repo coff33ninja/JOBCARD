@@ -11,8 +11,11 @@ import {
   AlertCircle,
   Clock,
   Printer,
+  Download,
+  Upload,
+  Eye,
 } from 'lucide-react';
-import { Doc, Client, Settings, Capabilities, DocumentRevision } from '../api/types.ts';
+import { Doc, Client, Settings, Capabilities, DocumentRevision, PaymentProof } from '../api/types.ts';
 import { DocumentPreview } from '../components/DocumentPreview.tsx';
 import { ExportMenu } from '../components/ExportMenu.tsx';
 import { PaymentModal } from '../components/PaymentModal.tsx';
@@ -51,6 +54,11 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
   const [linkedInvoice, setLinkedInvoice] = useState<Doc | null>(null);
   const [revisionSource, setRevisionSource] = useState<Doc | null>(null);
   const [quotationRevisions, setQuotationRevisions] = useState<DocumentRevision[]>([]);
+  const [paymentProofFiles, setPaymentProofFiles] = useState<Record<string, File | null>>({});
+  const [paymentProofUploading, setPaymentProofUploading] = useState<string | null>(null);
+  const [paymentProofError, setPaymentProofError] = useState<string | null>(null);
+  const [paymentProofPreview, setPaymentProofPreview] = useState<{ url: string; mimeType: string; filename: string } | null>(null);
+  const [paymentProofDownload, setPaymentProofDownload] = useState<{ proofId: string; url: string; filename: string } | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
@@ -73,6 +81,34 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
   });
 
   const api = getApiClient();
+  useEffect(() => () => { if (paymentProofPreview) URL.revokeObjectURL(paymentProofPreview.url); }, [paymentProofPreview]);
+  useEffect(() => () => { if (paymentProofDownload) URL.revokeObjectURL(paymentProofDownload.url); }, [paymentProofDownload]);
+
+  const uploadProofForPayment = async (paymentId: string, file: File) => {
+    setPaymentProofUploading(paymentId); setPaymentProofError(null);
+    try {
+      await api.uploadPaymentProof(paymentId, file);
+      setPaymentProofFiles((current) => ({ ...current, [paymentId]: null }));
+      void api.getDocument(docId).then(setDoc).catch((err) => setPaymentProofError(err instanceof Error ? err.message : 'Proof uploaded, but payment history could not refresh.'));
+    } catch (err) {
+      setPaymentProofError(err instanceof Error ? err.message : 'Proof upload failed.');
+      throw err;
+    } finally { setPaymentProofUploading(null); }
+  };
+
+  const previewPaymentProof = async (proof: PaymentProof) => {
+    try {
+      const blob = await api.getPaymentProofFile(proof.id);
+      setPaymentProofPreview({ url: URL.createObjectURL(blob), mimeType: proof.mimeType, filename: proof.originalFilename });
+    } catch (err) { setPaymentProofError(err instanceof Error ? err.message : 'Could not open proof of payment.'); }
+  };
+
+  const downloadPaymentProof = async (proof: PaymentProof) => {
+    try {
+      const blob = await api.getPaymentProofFile(proof.id);
+      setPaymentProofDownload({ proofId: proof.id, url: URL.createObjectURL(blob), filename: proof.originalFilename });
+    } catch (err) { setPaymentProofError(err instanceof Error ? err.message : 'Could not download proof of payment.'); }
+  };
   const today = getTodayISO();
 
   const loadDocumentData = async () => {
@@ -569,6 +605,8 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                 )}
               </div>
 
+              {paymentProofError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800"><span>{paymentProofError}</span><button type="button" onClick={() => setPaymentProofError(null)} className="font-semibold underline">Dismiss</button></div>}
+
               {/* Balance Summary Box */}
               <div className="bg-slate-50 p-3 rounded border border-slate-200 text-xs flex justify-between items-center">
                 <div>
@@ -589,21 +627,39 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
 
               {/* Payments List */}
               {doc.payments && doc.payments.length > 0 ? (
+                <>
                 <div className="divide-y divide-slate-100 text-xs">
                   {doc.payments.map((p) => (
-                    <div key={p.id} className="py-2 flex items-center justify-between">
-                      <div>
-                        <div className="font-medium text-slate-800">{p.method} Payment</div>
-                        <div className="text-[11px] text-slate-400">
-                          {p.date} {p.reference ? `• Ref: ${p.reference}` : ''}
+                    <div key={p.id} className="min-w-0 space-y-2 py-3">
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800">{p.method} Payment</div>
+                          <div className="text-[11px] text-slate-400">{p.date} {p.reference ? `• Ref: ${p.reference}` : ''}</div>
                         </div>
+                        <span className="font-mono font-bold text-emerald-700">{formatCents(p.amountCents)}</span>
                       </div>
-                      <span className="font-mono font-bold text-emerald-700">
-                        {formatCents(p.amountCents)}
-                      </span>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        {(p.proofs || []).length === 0 ? <span className="text-[11px] text-slate-400">No proof attached</span> : (p.proofs || []).map((proof) => (
+                          <span key={proof.id} className="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-slate-50 px-2 py-1">
+                            <span className="max-w-[180px] break-all text-[11px] text-slate-600">{proof.originalFilename}</span>
+                            <button type="button" onClick={() => void previewPaymentProof(proof)} title="Preview proof" className="rounded p-1 text-indigo-700 hover:bg-indigo-50"><Eye className="h-3.5 w-3.5"/></button>
+                            <button type="button" onClick={() => void downloadPaymentProof(proof)} title="Prepare proof download" className="rounded p-1 text-slate-700 hover:bg-slate-200"><Download className="h-3.5 w-3.5"/></button>
+                            {paymentProofDownload?.proofId === proof.id && <a href={paymentProofDownload.url} download={paymentProofDownload.filename} className="rounded bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700">Save file</a>}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <input key={p.id + (paymentProofFiles[p.id]?.name || '')} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setPaymentProofFiles((current) => ({ ...current, [p.id]: event.target.files?.[0] || null }))} className="min-w-0 max-w-full text-[11px] file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1.5 file:font-semibold file:text-slate-700"/>
+                        {paymentProofFiles[p.id] && <button type="button" onClick={() => void uploadProofForPayment(p.id, paymentProofFiles[p.id]!)} disabled={paymentProofUploading === p.id} className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"><Upload className="h-3 w-3"/>{paymentProofUploading === p.id ? 'Uploading…' : 'Attach proof'}</button>}
+                      </div>
                     </div>
                   ))}
                 </div>
+                {paymentProofPreview && <div className="mt-3 overflow-hidden rounded-md border border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2"><span className="min-w-0 break-all text-xs font-semibold text-slate-700">Proof preview: {paymentProofPreview.filename}</span><button type="button" onClick={() => setPaymentProofPreview(null)} className="rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold">Close</button></div>
+                  {paymentProofPreview.mimeType.startsWith('image/') ? <img src={paymentProofPreview.url} alt={paymentProofPreview.filename} className="mx-auto max-h-[420px] max-w-full object-contain"/> : <iframe title={'Proof preview '+paymentProofPreview.filename} src={paymentProofPreview.url} className="h-[420px] w-full bg-slate-100"/>}
+                </div>}
+                </>
               ) : (
                 <p className="text-xs text-slate-400 italic py-2 text-center">
                   No payments recorded for this invoice.
@@ -747,9 +803,15 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
         onClose={() => setIsPaymentModalOpen(false)}
         doc={doc}
         onSubmit={async (payInput) => {
-          await api.addPayment(doc.id, payInput);
-          await loadDocumentData();
+          const existingIds = new Set((doc.payments || []).map((payment) => payment.id));
+          const updated = await api.addPayment(doc.id, payInput);
+          const matches = updated.payments.filter((payment) => payment.date === payInput.date && payment.amountCents === payInput.amountCents && payment.method === payInput.method && payment.reference === payInput.reference);
+          const created = updated.payments.find((payment) => !existingIds.has(payment.id)) || matches[matches.length - 1];
+          if (!created) throw new Error('Payment was saved, but its payment ID could not be confirmed. Refresh the invoice before retrying.');
+          setDoc(updated);
+          return created.id;
         }}
+        onUploadProof={async (paymentId, file) => { await uploadProofForPayment(paymentId, file); }}
       />
 
       {/* Confirmation Modal */}

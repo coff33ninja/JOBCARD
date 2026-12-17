@@ -43,6 +43,7 @@ import {
   ContractDocumentKind,
   ContractInput,
   ContractStatus,
+  PaymentProof,
 } from './types.ts';
 
 // Zod schemas for runtime response validation
@@ -74,12 +75,17 @@ const LineItemSchema = z.object({
   cataloguePriceCents: z.number().optional(),
 });
 
+const PaymentProofSchema = z.object({
+  id: z.string(), paymentId: z.string(), originalFilename: z.string(), mimeType: z.string(),
+  sizeBytes: z.number(), sha256: z.string(), uploadedAt: z.string(),
+});
 const PaymentSchema = z.object({
   id: z.string(),
   date: z.string(),
   amountCents: z.number(),
   method: z.string(),
   reference: z.string(),
+  proofs: z.array(PaymentProofSchema).default([]),
 });
 
 const WorkItemSchema = z.object({
@@ -677,6 +683,33 @@ export class HttpApi implements ApiClient {
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
       body: JSON.stringify(payment),
     }, DocSchema);
+  }
+
+  async listPaymentProofs(paymentId: string): Promise<PaymentProof[]> {
+    return this.request(`/payments/${encodeURIComponent(paymentId)}/proofs`, { method: 'GET' }, z.array(PaymentProofSchema));
+  }
+
+  async uploadPaymentProof(paymentId: string, file: File): Promise<PaymentProof> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const headers: Record<string, string> = { Accept: 'application/json', ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) };
+    const response = await fetch(`${this.baseUrl}/payments/${encodeURIComponent(paymentId)}/proofs`, { method: 'POST', headers, body: form });
+    if (!response.ok) {
+      let errorBody: { error?: { code?: string; message?: string; fields?: Record<string, string> } } = {};
+      try { errorBody = await response.json(); } catch { /* non-JSON response */ }
+      throw new ApiError(response.status, errorBody.error?.code || 'HTTP_ERROR', errorBody.error?.message || `Proof upload failed with status ${response.status}`, errorBody.error?.fields);
+    }
+    return PaymentProofSchema.parse(await response.json());
+  }
+
+  async getPaymentProofFile(id: string): Promise<Blob> {
+    const response = await fetch(`${this.baseUrl}/payment-proofs/${encodeURIComponent(id)}/file`, { method: 'GET', headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
+    if (!response.ok) {
+      let errorBody: { error?: { code?: string; message?: string } } = {};
+      try { errorBody = await response.json(); } catch { /* non-JSON response */ }
+      throw new ApiError(response.status, errorBody.error?.code || 'HTTP_ERROR', errorBody.error?.message || `Proof download failed with status ${response.status}`);
+    }
+    return response.blob();
   }
 
   async updateStatus(id: string, status: string): Promise<Doc> {

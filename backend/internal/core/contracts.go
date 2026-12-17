@@ -58,16 +58,7 @@ type ContractDocument struct {
 	UploadedAt       string `json:"uploadedAt"`
 }
 
-type PaymentProof struct {
-	ID               string `json:"id"`
-	PaymentID        string `json:"paymentId"`
-	OriginalFilename string `json:"originalFilename"`
-	StoragePath      string `json:"-"`
-	MimeType         string `json:"mimeType"`
-	SizeBytes        int64  `json:"sizeBytes"`
-	SHA256           string `json:"sha256"`
-	UploadedAt       string `json:"uploadedAt"`
-}
+type PaymentProof = domain.PaymentProof
 
 func validateContractInput(in ContractInput, creating bool) error {
 	in.Title = strings.TrimSpace(in.Title)
@@ -340,6 +331,15 @@ func (s *Service) GetContractDocument(id string) (ContractDocument, error) {
 		return d, notFound("Contract document", id)
 	}
 	return d, err
+}
+
+func (s *Service) GetPaymentDocumentID(paymentID string) (string, error) {
+	var documentID string
+	err := s.DB.QueryRow("SELECT document_id FROM payments WHERE id=?", paymentID).Scan(&documentID)
+	if err == sql.ErrNoRows {
+		return "", notFound("Payment", paymentID)
+	}
+	return documentID, err
 }
 
 func (s *Service) CreatePaymentProof(proof PaymentProof) error {
