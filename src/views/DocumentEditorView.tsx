@@ -87,6 +87,15 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const [isConfirmRevisionOpen, setIsConfirmRevisionOpen] = useState(false);
   const [pendingRevisionInput, setPendingRevisionInput] = useState<Partial<CreateDraftInput> | null>(null);
   const draftCreationAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const quotationRevisionAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const withQuotationRevisionIdempotency = (input: Partial<CreateDraftInput>): Partial<CreateDraftInput> => {
+    const fingerprint = JSON.stringify(input);
+    if (!quotationRevisionAttemptRef.current || quotationRevisionAttemptRef.current.fingerprint !== fingerprint) {
+      quotationRevisionAttemptRef.current = { fingerprint, key: createDocumentIdempotencyKey() };
+    }
+    return { ...input, idempotencyKey: quotationRevisionAttemptRef.current.key };
+  };
 
   const withDraftCreationIdempotency = (input: CreateDraftInput): CreateDraftInput => {
     const fingerprint = JSON.stringify(input);
@@ -344,9 +353,10 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     try {
       setSaving(true);
       setError(null);
-      const updated = await api.updateIssuedQuotation(existingDoc.id, pendingRevisionInput, true);
+      const updated = await api.updateIssuedQuotation(existingDoc.id, withQuotationRevisionIdempotency(pendingRevisionInput), true);
       setPendingRevisionInput(null);
       setIsConfirmRevisionOpen(false);
+      quotationRevisionAttemptRef.current = null;
       onSaved(updated.id);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to revise quotation');
@@ -1058,6 +1068,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         onCancel={() => {
           setIsConfirmRevisionOpen(false);
           setPendingRevisionInput(null);
+          quotationRevisionAttemptRef.current = null;
         }}
         isLoading={saving}
       />

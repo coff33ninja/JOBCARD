@@ -37,6 +37,7 @@ export class MockApi implements ApiClient {
   private readonly stockInvoiceIds = new Map<string, string>();
   private readonly allocatedCourierCents = new Map<string, number>();
   private quotationRevisions: DocumentRevision[] = [];
+  private readonly quotationRevisionIdempotency = new Map<string, { fingerprint: string; documentId: string; result: Doc }>();
   private readonly documentCreationIdempotency = new Map<string, { fingerprint: string; documentId: string }>();
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
   private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
@@ -674,6 +675,22 @@ export class MockApi implements ApiClient {
     if (!confirm) throw new ApiError(400, 'CONFIRMATION_REQUIRED', 'Revising an issued quotation requires confirmation');
     const idx = this.documents.findIndex((doc) => doc.id === id);
     if (idx === -1) throw new ApiError(404, 'NOT_FOUND', `Quotation ${id} not found`);
+    const rawIdempotencyKey = input.idempotencyKey || '';
+    const idempotencyKey = rawIdempotencyKey.trim();
+    if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid quotation revision idempotency key');
+    }
+    const { idempotencyKey: _ignoredKey, ...revisionInput } = input;
+    const fingerprint = JSON.stringify(revisionInput);
+    if (idempotencyKey) {
+      const previous = this.quotationRevisionIdempotency.get(idempotencyKey);
+      if (previous) {
+        if (previous.documentId !== id || previous.fingerprint !== fingerprint) {
+          throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different quotation revision request');
+        }
+        return JSON.parse(JSON.stringify(previous.result));
+      }
+    }
     const current = this.documents[idx];
     if (current.type !== 'quotation' || !current.number || current.status !== 'sent' || current.archivedAt) {
       throw new ApiError(409, 'INVALID_STATE', 'Only an open, issued quotation can be revised in place');
@@ -737,6 +754,13 @@ export class MockApi implements ApiClient {
       snapshot: JSON.parse(JSON.stringify(current)),
     });
     this.documents[idx] = updated;
+    if (idempotencyKey) {
+      this.quotationRevisionIdempotency.set(idempotencyKey, {
+        fingerprint,
+        documentId: id,
+        result: JSON.parse(JSON.stringify(updated)),
+      });
+    }
     return JSON.parse(JSON.stringify(updated));
   }
 

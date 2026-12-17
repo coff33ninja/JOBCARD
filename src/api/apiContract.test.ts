@@ -389,11 +389,20 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     await assert.rejects(() => api.updateIssuedQuotation(quote.id, { scope: 'Revised' }, false), (err: unknown) =>
       err instanceof ApiError && err.code === 'CONFIRMATION_REQUIRED'
     );
-    const revised = await api.updateIssuedQuotation(quote.id, { scope: 'Revised' }, true);
+    const revisionInput = { scope: 'Revised', idempotencyKey: 'quotation-revision-contract-001' };
+    const revised = await api.updateIssuedQuotation(quote.id, revisionInput, true);
     assert.equal(revised.number, quote.number);
     assert.equal(revised.status, quote.status);
     assert.equal((await api.listQuotationRevisions(quote.id))[0].snapshot.scope, quote.scope);
     const revisionCount = (await api.listQuotationRevisions(quote.id)).length;
+    const revisionRetry = await api.updateIssuedQuotation(quote.id, revisionInput, true);
+    assert.equal(revisionRetry.id, revised.id);
+    assert.equal(revisionRetry.updatedAt, revised.updatedAt);
+    assert.equal((await api.listQuotationRevisions(quote.id)).length, revisionCount);
+    await assert.rejects(
+      () => api.updateIssuedQuotation(quote.id, { ...revisionInput, scope: 'Different payload' }, true),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'IDEMPOTENCY_KEY_REUSED'
+    );
     await assert.rejects(
       () => api.updateIssuedQuotation(quote.id, { type: 'invoice' }, true),
       (err: unknown) => err instanceof ApiError && err.code === 'VALIDATION_FAILED'

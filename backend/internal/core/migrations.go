@@ -69,6 +69,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "client_creation_idempotency",
 		Apply:   migrateClientCreationIdempotency,
 	},
+	{
+		Version: 12,
+		Name:    "quotation_revision_idempotency",
+		Apply:   migrateQuotationRevisionIdempotency,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -649,6 +654,24 @@ CREATE INDEX IF NOT EXISTS idx_client_creation_idempotency_client_id
 `)
 	if err != nil {
 		return fmt.Errorf("create client creation idempotency storage: %w", err)
+	}
+	return nil
+}
+
+func migrateQuotationRevisionIdempotency(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS quotation_revision_idempotency(
+  idempotency_key TEXT PRIMARY KEY,
+  request_fingerprint TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  result_snapshot TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quotation_revision_idempotency_document_id
+  ON quotation_revision_idempotency(document_id);
+`)
+	if err != nil {
+		return fmt.Errorf("create quotation revision idempotency storage: %w", err)
 	}
 	return nil
 }

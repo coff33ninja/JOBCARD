@@ -2079,3 +2079,123 @@ func TestConcurrentCreateClientRetriesSurviveServiceRestart(t *testing.T) {
 		t.Fatalf("concurrent client creation count = %d, want 1", count)
 	}
 }
+
+func TestUpdateIssuedQuotationIdempotencyReturnsOriginalRevisionResult(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	quotation := draft(t, s, "quotation", client.ID, 16000)
+	issued, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := DraftInput{Scope: str("Revised diagnostic and repair scope"), IdempotencyKey: "quotation-revision-key-001"}
+	first, err := s.UpdateIssuedQuotation(issued.ID, input, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.UpdateIssuedQuotation(issued.ID, input, true)
+	if err != nil {
+		t.Fatalf("identical revision retry failed: %v", err)
+	}
+	if retry.ID != first.ID || retry.Scope != first.Scope || retry.UpdatedAt != first.UpdatedAt {
+		t.Fatalf("revision retry did not return original result snapshot: first=%+v retry=%+v", first, retry)
+	}
+	revisions, err := s.ListQuotationRevisions(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(revisions) != 1 {
+		t.Fatalf("identical revision retry created %d history entries, want 1", len(revisions))
+	}
+
+	changed := input
+	changed.Scope = str("Different revision payload")
+	_, err = s.UpdateIssuedQuotation(issued.ID, changed, true)
+	wantStatus(t, err, 409, "IDEMPOTENCY_KEY_REUSED")
+	invalidKey := input
+	invalidKey.IdempotencyKey = "bad key"
+	_, err = s.UpdateIssuedQuotation(issued.ID, invalidKey, true)
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
+}
+
+func TestConcurrentQuotationRevisionRetriesSurviveServiceRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	clientsDir := filepath.Join(dataDir, "Clients")
+	s, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.CreateClient(ClientInput{Name: str("Revision Retry Client")})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	quotation := draft(t, s, "quotation", client.ID, 11000)
+	issued, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	input := DraftInput{Notes: str("Customer approved updated diagnostic scope"), IdempotencyKey: "quotation-concurrent-key-001"}
+
+	start := make(chan struct{})
+	results := make(chan domain.Doc, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			result, err := s.UpdateIssuedQuotation(issued.ID, input, true)
+			results <- result
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			s.Close()
+			t.Fatalf("concurrent first-time revision request failed: %v", err)
+		}
+	}
+	var original domain.Doc
+	for result := range results {
+		if original.ID == "" {
+			original = result
+			continue
+		}
+		if result.ID != original.ID || result.Scope != original.Scope || result.Notes != original.Notes || result.UpdatedAt != original.UpdatedAt {
+			s.Close()
+			t.Fatalf("concurrent revision requests returned different results: first=%+v second=%+v", original, result)
+		}
+	}
+	revisions, err := s.ListQuotationRevisions(issued.ID)
+	if err != nil || len(revisions) != 1 {
+		s.Close()
+		t.Fatalf("concurrent first-time requests produced revision history %v, err=%v; want exactly one", revisions, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewService(dataDir, clientsDir, func() string { return "2026-11-08" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	replayed, err := reopened.UpdateIssuedQuotation(issued.ID, input, true)
+	if err != nil {
+		t.Fatalf("revision retry after service restart failed: %v", err)
+	}
+	if replayed.ID != original.ID || replayed.Scope != original.Scope || replayed.Notes != original.Notes || replayed.UpdatedAt != original.UpdatedAt {
+		t.Fatalf("restart retry did not return the original result: first=%+v retry=%+v", original, replayed)
+	}
+	revisions, err = reopened.ListQuotationRevisions(issued.ID)
+	if err != nil || len(revisions) != 1 {
+		t.Fatalf("restart retry produced revision history %v, err=%v; want exactly one", revisions, err)
+	}
+}

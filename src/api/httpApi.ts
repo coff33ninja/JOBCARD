@@ -398,9 +398,11 @@ export class HttpApi implements ApiClient {
     input: Partial<CreateDraftInput>,
     confirm: boolean
   ): Promise<Doc> {
+    const { idempotencyKey, ...revision } = input;
     return this.request(`/quotations/${id}/revision`, {
       method: 'PUT',
-      body: JSON.stringify({ ...input, confirm }),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+      body: JSON.stringify({ ...revision, confirm }),
     }, DocSchema);
   }
 

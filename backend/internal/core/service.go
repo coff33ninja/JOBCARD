@@ -1324,14 +1324,50 @@ func (s *Service) UpdateIssuedQuotation(id string, in DraftInput, confirm bool) 
 		return domain.Doc{}, appErr(http.StatusBadRequest, "CONFIRMATION_REQUIRED",
 			"Explicit confirmation is required to revise an issued quotation")
 	}
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
+		return domain.Doc{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
 	if !hasDocumentChanges(in) {
 		return domain.Doc{}, invalid("At least one quotation field must be provided", map[string]string{"body": "No changes provided"})
+	}
+	fingerprint := ""
+	var err error
+	if key != "" {
+		fingerprint, err = draftRequestFingerprint(in)
+		if err != nil {
+			return domain.Doc{}, err
+		}
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return domain.Doc{}, err
 	}
 	defer tx.Rollback()
+
+	if key != "" {
+		var storedFingerprint, storedDocumentID, resultSnapshot string
+		err := tx.QueryRow("SELECT request_fingerprint,document_id,result_snapshot FROM quotation_revision_idempotency WHERE idempotency_key=?", key).
+			Scan(&storedFingerprint, &storedDocumentID, &resultSnapshot)
+		if err == nil {
+			if storedFingerprint != fingerprint || storedDocumentID != id {
+				return domain.Doc{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different quotation revision request")
+			}
+			var result domain.Doc
+			if err := json.Unmarshal([]byte(resultSnapshot), &result); err != nil {
+				return domain.Doc{}, fmt.Errorf("decode quotation revision idempotency result: %w", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return domain.Doc{}, err
+			}
+			return result, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return domain.Doc{}, err
+		}
+	}
+
 	d, err := s.getDoc(tx, id)
 	if err != nil {
 		return d, err
@@ -1354,8 +1390,26 @@ func (s *Service) UpdateIssuedQuotation(id string, in DraftInput, confirm bool) 
 	if err := updateDoc(tx, &d); err != nil {
 		return d, err
 	}
+	var revisionResult domain.Doc
+	if key != "" {
+		revisionResult, err = s.getDoc(tx, id)
+		if err != nil {
+			return domain.Doc{}, err
+		}
+		resultSnapshot, err := json.Marshal(revisionResult)
+		if err != nil {
+			return domain.Doc{}, fmt.Errorf("encode quotation revision idempotency result: %w", err)
+		}
+		if _, err := tx.Exec("INSERT INTO quotation_revision_idempotency(idempotency_key,request_fingerprint,document_id,result_snapshot,created_at) VALUES(?,?,?,?,?)",
+			key, fingerprint, id, string(resultSnapshot), nowISO()); err != nil {
+			return domain.Doc{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return d, err
+	}
+	if key != "" {
+		return revisionResult, nil
 	}
 	return s.GetDocument(id)
 }
