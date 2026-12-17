@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof,
+  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -65,6 +65,9 @@ export const PurchasesView: React.FC = () => {
   const [receipts, setReceipts] = useState<PurchaseReceipt[]>([]);
   const [shipments, setShipments] = useState<PurchaseShipment[]>([]);
   const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>([]);
+  const [invoiceReconciliations, setInvoiceReconciliations] = useState<Record<string, SupplierInvoiceReconciliation>>({});
+  const [reconcilingInvoiceId, setReconcilingInvoiceId] = useState('');
+  const [reconciliationLines, setReconciliationLines] = useState<SupplierInvoiceReconciliationLineInput[]>([]);
   const [invoiceDocuments, setInvoiceDocuments] = useState<Record<string, SupplierInvoiceDocument[]>>({});
   const [paymentProofs, setPaymentProofs] = useState<Record<string, SupplierPaymentProof[]>>({});
   const [invoiceForm, setInvoiceForm] = useState<SupplierInvoiceInput>({ invoiceNumber: '', invoiceDate: getTodayISO(), dueDate: addDays(getTodayISO(), 30), subtotalCents: 0, taxCents: 0, notes: '' });
@@ -96,7 +99,7 @@ export const PurchasesView: React.FC = () => {
 
   const loadDetails = useCallback(async (purchase: Purchase | null) => {
     if (!purchase) {
-      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]); setInvoiceDocuments({}); setPaymentProofs({});
+      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]); setInvoiceReconciliations({}); setReconcilingInvoiceId(''); setReconciliationLines([]); setInvoiceDocuments({}); setPaymentProofs({});
       return;
     }
     setSelected(purchase); setSelectedId(purchase.id);
@@ -113,6 +116,13 @@ export const PurchasesView: React.FC = () => {
     setReceipts(receiptRows);
     setShipments(shipmentRows);
     setSupplierInvoices(invoiceRows);
+    const reconciliationEntries = await Promise.all(invoiceRows.map(async (invoice) => {
+      try { return [invoice.id, await api.getSupplierInvoiceReconciliation(invoice.id)] as const; }
+      catch (err) { if (err instanceof Error && /404|not found/i.test(err.message)) return null; throw err; }
+    }));
+    setInvoiceReconciliations(Object.fromEntries(reconciliationEntries.filter((entry): entry is NonNullable<typeof entry> => entry !== null)));
+    setReconcilingInvoiceId('');
+    setReconciliationLines([]);
     const documentEntries = await Promise.all(invoiceRows.map(async (invoice) => [invoice.id, await api.listSupplierInvoiceDocuments(invoice.id)] as const));
     const proofEntries = await Promise.all(invoiceRows.flatMap((invoice) => invoice.payments.map(async (payment) => [payment.id, await api.listSupplierPaymentProofs(invoice.id, payment.id)] as const)));
     setInvoiceDocuments(Object.fromEntries(documentEntries));
@@ -332,6 +342,39 @@ export const PurchasesView: React.FC = () => {
       await loadDetails(selected);
       setNotice(`Supplier invoice ${created.invoiceNumber} recorded. Outstanding balance: ${formatCents(created.balanceCents)}.`);
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not record supplier invoice.'); }
+    finally { setSaving(false); }
+  };
+
+  const startInvoiceReconciliation = (invoice: SupplierInvoice) => {
+    if (!selected) return;
+    setReconcilingInvoiceId(invoice.id);
+    setReconciliationLines(selected.lines.map((line) => ({
+      purchaseLineId: line.id, description: line.description, quantity: 0, subtotalCents: 0, taxCents: 0,
+    })));
+    setError('');
+  };
+
+  const updateReconciliationLine = (index: number, patch: Partial<SupplierInvoiceReconciliationLineInput>) => {
+    setReconciliationLines((current) => current.map((line, i) => i === index ? { ...line, ...patch } : line));
+  };
+
+  const saveInvoiceReconciliation = async (invoice: SupplierInvoice) => {
+    const lines = reconciliationLines.filter((line) => line.quantity > 0);
+    if (!lines.length) { setError('Add at least one billed purchase-order line.'); return; }
+    const subtotal = lines.reduce((sum, line) => sum + line.subtotalCents, 0);
+    const tax = lines.reduce((sum, line) => sum + line.taxCents, 0);
+    if (subtotal !== invoice.subtotalCents || tax !== invoice.taxCents) {
+      setError(`Line totals must match the invoice exactly. Current: ${formatCents(subtotal)} subtotal and ${formatCents(tax)} VAT.`);
+      return;
+    }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const value = await api.reconcileSupplierInvoice(invoice.id, { lines });
+      setInvoiceReconciliations((current) => ({ ...current, [invoice.id]: value }));
+      setReconcilingInvoiceId('');
+      setReconciliationLines([]);
+      setNotice(`Invoice ${invoice.invoiceNumber} reconciled against ${value.lines.length} purchase-order line(s).`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not reconcile supplier invoice lines.'); }
     finally { setSaving(false); }
   };
 
@@ -659,7 +702,7 @@ export const PurchasesView: React.FC = () => {
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div><div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{invoice.invoiceNumber}</strong><StatusPill status={invoice.status} />{invoice.balanceCents === 0 && invoice.creditedCents > 0 && invoice.paidCents < invoice.totalCents && <span className="rounded-full bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800">Settled with credit</span>}{overdue && <span className="rounded-full bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700">Overdue</span>}</div><p className="mt-1 text-[10px] text-slate-500">Invoice date {invoice.invoiceDate} · Due {invoice.dueDate}</p></div>
                           <div className="flex gap-2">
-                            {invoice.balanceCents > 0 && invoice.status !== 'voided' && <><button type="button" onClick={() => void createSupplierCreditNote(invoice)} disabled={saving} className="rounded-md border border-amber-300 px-3 py-1.5 text-[10px] font-semibold text-amber-800 disabled:opacity-50">Record credit note</button><button type="button" onClick={() => startSupplierPayment(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Record payment</button></>}
+                            {!invoiceReconciliations[invoice.id] && invoice.status !== 'voided' && <button type="button" onClick={() => startInvoiceReconciliation(invoice)} disabled={saving} className="rounded-md border border-indigo-200 px-3 py-1.5 text-[10px] font-semibold text-indigo-700 disabled:opacity-50">Reconcile lines</button>}{invoice.balanceCents > 0 && invoice.status !== 'voided' && <><button type="button" onClick={() => void createSupplierCreditNote(invoice)} disabled={saving} className="rounded-md border border-amber-300 px-3 py-1.5 text-[10px] font-semibold text-amber-800 disabled:opacity-50">Record credit note</button><button type="button" onClick={() => startSupplierPayment(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Record payment</button></>}
                             {invoice.status === 'unpaid' && <button type="button" onClick={() => void voidSupplierInvoice(invoice)} disabled={saving} className="rounded-md border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Void invoice</button>}
                           </div>
                         </div>
@@ -674,6 +717,36 @@ export const PurchasesView: React.FC = () => {
                         {invoice.notes && <p className="mt-2 text-xs text-slate-500">{invoice.notes}</p>}
                         {invoice.voidReason && <p className="mt-2 rounded bg-rose-50 px-3 py-2 text-xs text-rose-700">Void reason: {invoice.voidReason}</p>}
                         {invoice.creditNotes.length > 0 && <div className="mt-3 rounded-md border border-amber-100 bg-amber-50/50 p-3"><p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-amber-800">Supplier credit notes</p>{invoice.creditNotes.map((credit) => <div key={credit.id} className="flex flex-wrap items-start justify-between gap-2 border-b border-amber-100 py-1.5 last:border-0 text-xs"><span><strong>{credit.creditNoteNumber}</strong><span className="ml-2 text-[10px] text-slate-500">{credit.creditDate} · {credit.reason}</span></span><strong className="text-amber-800">{formatCents(credit.totalCents)}</strong></div>)}</div>}
+                        {invoiceReconciliations[invoice.id] && <div className="mt-3 rounded-md border border-emerald-200 bg-emerald-50/50 p-3">
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">Purchase-order reconciliation</p><span className="text-[10px] text-slate-500">Recorded {dateTime(invoiceReconciliations[invoice.id].reconciledAt)}</span></div>
+                          {invoiceReconciliations[invoice.id].lines.map((line) => <div key={line.id} className="border-t border-emerald-100 py-2 text-xs">
+                            <div className="flex flex-wrap justify-between gap-2"><strong>{line.description}</strong><strong>{line.quantity} billed · {formatCents(line.subtotalCents + line.taxCents)}</strong></div>
+                            <p className="mt-1 text-[10px] text-slate-600">Ordered {line.orderedQuantity} · Received {line.receivedQuantity} · Previously billed {line.previouslyBilledQuantity}</p>
+                            <p className="text-[10px] text-slate-600">Purchase cost {formatCents(line.purchaseUnitCostCents)} per unit · Price variance {line.unitPriceVarianceCents > 0 ? '+' : ''}{formatCents(line.unitPriceVarianceCents)} total</p>
+                            {line.notYetReceivedQuantity > 0 && <p className="mt-1 text-[10px] font-semibold text-amber-800">{line.notYetReceivedQuantity} invoiced unit(s) have not yet been received into stock.</p>}
+                          </div>)}
+                        </div>}
+                        {reconcilingInvoiceId === invoice.id && <div className="mt-3 rounded-md border border-indigo-200 bg-indigo-50/40 p-3">
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><div><h4 className="text-xs font-bold text-slate-800">Match invoice lines to purchase order</h4><p className="mt-1 text-[10px] text-slate-500">Enter only the lines appearing on this supplier invoice. Amounts must match the invoice header exactly.</p></div><button type="button" onClick={() => { setReconcilingInvoiceId(''); setReconciliationLines([]); }} className="text-[10px] font-semibold text-slate-600 hover:underline">Cancel</button></div>
+                          <div className="space-y-2">
+                            {selected?.lines.map((poLine, index) => {
+                              const draft = reconciliationLines[index];
+                              if (!draft) return null;
+                              return <div key={poLine.id} className="rounded-md border border-slate-200 bg-white p-2">
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">{poLine.description}</strong><span className="text-[10px] text-slate-500">Ordered {poLine.quantityOrdered} · Received {poLine.quantityReceived} · PO unit cost {formatCents(poLine.unitCostCents)}</span></div>
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                  <label><span className={label}>Billed quantity</span><input aria-label={`Billed quantity for ${poLine.description}`} type="number" min="0" max={poLine.quantityOrdered} step="1" className={field} value={draft.quantity || ''} onChange={(event) => updateReconciliationLine(index, { quantity: Math.max(0, Number.parseInt(event.target.value, 10) || 0) })} /></label>
+                                  <label><span className={label}>Line subtotal (R)</span><input aria-label={`Invoice subtotal for ${poLine.description}`} inputMode="decimal" className={field} value={(draft.subtotalCents / 100).toFixed(2)} onChange={(event) => updateReconciliationLine(index, { subtotalCents: parseRandsToCents(event.target.value) })} /></label>
+                                  <label><span className={label}>Line VAT (R)</span><input aria-label={`Invoice VAT for ${poLine.description}`} inputMode="decimal" className={field} value={(draft.taxCents / 100).toFixed(2)} onChange={(event) => updateReconciliationLine(index, { taxCents: parseRandsToCents(event.target.value) })} /></label>
+                                </div>
+                              </div>;
+                            })}
+                          </div>
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-indigo-100 pt-3 text-xs">
+                            <span>Entered: {formatCents(reconciliationLines.filter((line) => line.quantity > 0).reduce((sum, line) => sum + line.subtotalCents, 0))} subtotal + {formatCents(reconciliationLines.filter((line) => line.quantity > 0).reduce((sum, line) => sum + line.taxCents, 0))} VAT</span>
+                            <button type="button" onClick={() => void saveInvoiceReconciliation(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save immutable reconciliation</button>
+                          </div>
+                        </div>}
                         <div className="mt-3 border-t border-slate-100 pt-3">
                           <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Invoice documents</p><label className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold text-slate-700">Attach PDF / image<input aria-label={`Attach file to supplier invoice ${invoice.invoiceNumber}`} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" className="sr-only" disabled={saving} onChange={(event) => { const file = event.target.files?.[0]; void uploadInvoiceFile(invoice, file); event.target.value = ''; }} /></label></div>
                           {(invoiceDocuments[invoice.id] || []).length === 0 ? <p className="text-[10px] text-slate-400">No invoice file attached.</p> : <div className="space-y-1">{(invoiceDocuments[invoice.id] || []).map((doc) => <div key={doc.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1.5 text-xs"><span>{doc.originalFilename} <span className="text-[10px] text-slate-400">· {(doc.sizeBytes / 1024).toFixed(1)} KB</span></span><button type="button" onClick={() => void downloadInvoiceFile(doc)} className="font-semibold text-indigo-700 hover:underline">Download</button></div>)}</div>}

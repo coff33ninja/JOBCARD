@@ -51,6 +51,8 @@ import {
   PurchaseShipmentStatus,
   SupplierInvoice,
   SupplierInvoiceInput,
+  SupplierInvoiceReconciliation,
+  SupplierInvoiceReconciliationInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierPaymentReversal,
@@ -93,6 +95,7 @@ export class MockApi implements ApiClient {
   private readonly receiptIdempotency = new Map<string, { fingerprint: string; result: PurchaseReceiptResult }>();
   private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
   private supplierInvoices: SupplierInvoice[] = [];
+  private readonly supplierInvoiceReconciliations = new Map<string, SupplierInvoiceReconciliation>();
   private supplierInvoiceDocuments: SupplierInvoiceDocument[] = [];
   private supplierPaymentProofs: SupplierPaymentProof[] = [];
   private readonly supplierAttachmentFiles = new Map<string, Blob>();
@@ -978,6 +981,61 @@ export class MockApi implements ApiClient {
     this.supplierInvoices.push(invoice);
     this.supplierInvoiceIdempotency.set(key, { fingerprint, invoiceId: id });
     return JSON.parse(JSON.stringify(invoice));
+  }
+
+  async getSupplierInvoiceReconciliation(invoiceId: string): Promise<SupplierInvoiceReconciliation> {
+    const value = this.supplierInvoiceReconciliations.get(invoiceId);
+    if (!value) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice reconciliation not found');
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  async reconcileSupplierInvoice(invoiceId: string, input: SupplierInvoiceReconciliationInput): Promise<SupplierInvoiceReconciliation> {
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    if (invoice.status === 'voided') throw new ApiError(409, 'SUPPLIER_INVOICE_VOIDED', 'A voided supplier invoice cannot be reconciled');
+    const existingReconciliation = this.supplierInvoiceReconciliations.get(invoiceId);
+    if (existingReconciliation) {
+      const seen = new Set<string>();
+      const same = existingReconciliation.lines.length === input.lines.length && input.lines.every((line) => {
+        if (seen.has(line.purchaseLineId)) return false;
+        seen.add(line.purchaseLineId);
+        const stored = existingReconciliation.lines.find((item) => item.purchaseLineId === line.purchaseLineId);
+        return stored && stored.description === line.description.trim() && stored.quantity === line.quantity && stored.subtotalCents === line.subtotalCents && stored.taxCents === line.taxCents;
+      });
+      if (same) return JSON.parse(JSON.stringify(existingReconciliation));
+      throw new ApiError(409, 'SUPPLIER_INVOICE_ALREADY_RECONCILED', 'This supplier invoice already has a different immutable line reconciliation');
+    }
+    if (!input.lines.length || input.lines.length > 100) throw new ApiError(422, 'VALIDATION_FAILED', 'Add between 1 and 100 invoice lines');
+    const purchase = this.purchases.find((item) => item.id === invoice.purchaseId);
+    if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    const seen = new Set<string>();
+    let subtotal = 0; let tax = 0;
+    const lines = input.lines.map((line) => {
+      const normalizedDescription = line.description.trim();
+      const poLine = purchase.lines.find((item) => item.id === line.purchaseLineId);
+      if (!poLine) throw new ApiError(404, 'NOT_FOUND', 'Purchase line not found');
+      if (seen.has(line.purchaseLineId)) throw new ApiError(422, 'VALIDATION_FAILED', 'A purchase line may appear only once per invoice');
+      seen.add(line.purchaseLineId);
+      const previouslyBilledQuantity = [...this.supplierInvoiceReconciliations.values()].flatMap((item) => item.lines).filter((item) => item.purchaseLineId === line.purchaseLineId).reduce((sum, item) => sum + item.quantity, 0);
+      if (!Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > poLine.quantityOrdered - previouslyBilledQuantity) throw new ApiError(409, 'SUPPLIER_INVOICE_QUANTITY_EXCEEDED', 'Billed quantity exceeds the purchase order quantity remaining after earlier supplier invoices');
+      subtotal += line.subtotalCents; tax += line.taxCents;
+      const previousUnreceived = Math.max(0, previouslyBilledQuantity - poLine.quantityReceived);
+      const currentUnreceived = Math.max(0, previouslyBilledQuantity + line.quantity - poLine.quantityReceived);
+      return {
+        ...line, description: normalizedDescription, id: 'mock-reconciliation-line-' + this.nextMockId++,
+        orderedQuantity: poLine.quantityOrdered, receivedQuantity: poLine.quantityReceived,
+        previouslyBilledQuantity, purchaseUnitCostCents: poLine.unitCostCents,
+        unitPriceVarianceCents: line.subtotalCents - poLine.unitCostCents * line.quantity,
+        notYetReceivedQuantity: currentUnreceived - previousUnreceived,
+      };
+    });
+    if (subtotal !== invoice.subtotalCents || tax !== invoice.taxCents) throw new ApiError(422, 'VALIDATION_FAILED', 'Invoice lines must reconcile exactly to the supplier invoice header');
+    const value: SupplierInvoiceReconciliation = {
+      id: 'mock-reconciliation-' + this.nextMockId++, supplierInvoiceId: invoiceId,
+      reconciledAt: new Date().toISOString(), lines,
+    };
+    this.supplierInvoiceReconciliations.set(invoiceId, value);
+    return JSON.parse(JSON.stringify(value));
   }
 
   async addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice> {

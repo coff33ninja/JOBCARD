@@ -280,3 +280,26 @@ func (s *Server) voidSupplierInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, value)
 }
+
+func (s *Server) getSupplierInvoiceReconciliation(w http.ResponseWriter, r *http.Request) {
+	value, err := s.Svc.GetSupplierInvoiceReconciliation(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) reconcileSupplierInvoice(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierInvoiceReconciliationInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.ReconcileSupplierInvoice(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}

@@ -398,6 +398,30 @@ export interface SupplierInvoiceInput {
   notes: string;
 }
 
+export interface SupplierInvoiceReconciliationLineInput {
+  purchaseLineId: string;
+  description: string;
+  quantity: number;
+  subtotalCents: Cents;
+  taxCents: Cents;
+}
+export interface SupplierInvoiceReconciliationInput { lines: SupplierInvoiceReconciliationLineInput[]; }
+export interface SupplierInvoiceReconciliationLine extends SupplierInvoiceReconciliationLineInput {
+  id: string;
+  orderedQuantity: number;
+  receivedQuantity: number;
+  previouslyBilledQuantity: number;
+  purchaseUnitCostCents: Cents;
+  unitPriceVarianceCents: Cents;
+  notYetReceivedQuantity: number;
+}
+export interface SupplierInvoiceReconciliation {
+  id: string;
+  supplierInvoiceId: string;
+  reconciledAt: string;
+  lines: SupplierInvoiceReconciliationLine[];
+}
+
 export interface SupplierPaymentInput {
   date: ISODate;
   amountCents: Cents;

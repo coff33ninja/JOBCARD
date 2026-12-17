@@ -51,6 +51,8 @@ import {
   PurchaseShipmentStatus,
   SupplierInvoice,
   SupplierInvoiceInput,
+  SupplierInvoiceReconciliation,
+  SupplierInvoiceReconciliationInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
@@ -273,6 +275,16 @@ const SupplierInvoiceSchema = z.object({
   })),
 });
 
+
+const SupplierInvoiceReconciliationSchema = z.object({
+  id: z.string(), supplierInvoiceId: z.string(), reconciledAt: z.string(),
+  lines: z.array(z.object({
+    id: z.string(), purchaseLineId: z.string(), description: z.string(), quantity: z.number().int(),
+    subtotalCents: z.number(), taxCents: z.number(), orderedQuantity: z.number().int(),
+    receivedQuantity: z.number().int(), previouslyBilledQuantity: z.number().int(),
+    purchaseUnitCostCents: z.number(), unitPriceVarianceCents: z.number(), notYetReceivedQuantity: z.number().int(),
+  })),
+});
 
 const SupplierInvoiceDocumentSchema = z.object({
   id: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), purchaseId: z.string(),
@@ -716,6 +728,16 @@ export class HttpApi implements ApiClient {
     return this.request('/stock/purchases/' + encodeURIComponent(purchaseId) + '/supplier-invoices', {
       method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
     }, SupplierInvoiceSchema);
+  }
+
+  async getSupplierInvoiceReconciliation(invoiceId: string): Promise<SupplierInvoiceReconciliation> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/reconciliation', { method: 'GET' }, SupplierInvoiceReconciliationSchema);
+  }
+
+  async reconcileSupplierInvoice(invoiceId: string, input: SupplierInvoiceReconciliationInput): Promise<SupplierInvoiceReconciliation> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/reconciliation', {
+      method: 'POST', body: JSON.stringify(input),
+    }, SupplierInvoiceReconciliationSchema);
   }
 
   async addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice> {

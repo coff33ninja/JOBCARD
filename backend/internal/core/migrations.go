@@ -154,6 +154,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "supplier_credit_notes_and_net_settlement",
 		Apply:   migrateSupplierCreditNotes,
 	},
+	{
+		Version: 29,
+		Name:    "supplier_invoice_line_reconciliation",
+		Apply:   migrateSupplierInvoiceLineReconciliation,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -2419,4 +2424,62 @@ BEGIN SELECT RAISE(ABORT,'supplier payment proof metadata is retained'); END;
 		return fmt.Errorf("create supplier invoice attachment metadata: %w", err)
 	}
 	return nil
+}
+
+func migrateSupplierInvoiceLineReconciliation(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS supplier_invoice_reconciliations(
+ id TEXT PRIMARY KEY,
+ supplier_invoice_id TEXT NOT NULL UNIQUE REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+ reconciled_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supplier_invoice_reconciliation_lines(
+ id TEXT PRIMARY KEY,
+ reconciliation_id TEXT NOT NULL REFERENCES supplier_invoice_reconciliations(id) ON DELETE RESTRICT,
+ purchase_line_id TEXT NOT NULL REFERENCES purchase_lines(id) ON DELETE RESTRICT,
+ description TEXT NOT NULL CHECK(length(trim(description)) BETWEEN 1 AND 200),
+ quantity INTEGER NOT NULL CHECK(quantity > 0),
+ ordered_quantity INTEGER NOT NULL CHECK(ordered_quantity >= quantity),
+ received_quantity INTEGER NOT NULL CHECK(received_quantity >= 0 AND received_quantity <= ordered_quantity),
+ subtotal_cents INTEGER NOT NULL CHECK(subtotal_cents >= 0),
+ tax_cents INTEGER NOT NULL CHECK(tax_cents >= 0),
+ previous_billed_quantity INTEGER NOT NULL CHECK(previous_billed_quantity >= 0),
+ purchase_unit_cost_cents INTEGER NOT NULL CHECK(purchase_unit_cost_cents >= 0),
+ unit_price_variance_cents INTEGER NOT NULL,
+ not_yet_received_quantity INTEGER NOT NULL CHECK(not_yet_received_quantity >= 0 AND not_yet_received_quantity <= quantity)
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_invoice_reconciliation_lines_purchase
+ ON supplier_invoice_reconciliation_lines(purchase_line_id);
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_reconciliation_line_validate
+BEFORE INSERT ON supplier_invoice_reconciliation_lines
+WHEN NOT EXISTS(
+ SELECT 1 FROM supplier_invoice_reconciliations r
+ JOIN supplier_invoices i ON i.id=r.supplier_invoice_id
+ JOIN purchases p ON p.id=i.purchase_id
+ JOIN purchase_lines pl ON pl.id=NEW.purchase_line_id AND pl.purchase_id=p.id
+ WHERE r.id=NEW.reconciliation_id
+ AND NEW.previous_billed_quantity=(SELECT COALESCE(SUM(existing.quantity),0) FROM supplier_invoice_reconciliation_lines existing WHERE existing.purchase_line_id=pl.id)
+ AND NEW.previous_billed_quantity+NEW.quantity<=pl.quantity_ordered
+ AND NEW.ordered_quantity=pl.quantity_ordered
+ AND NEW.received_quantity=pl.quantity_received
+ AND NEW.purchase_unit_cost_cents=pl.unit_cost_cents
+ AND NEW.not_yet_received_quantity=
+   max(0,NEW.previous_billed_quantity+NEW.quantity-NEW.received_quantity)
+   - max(0,NEW.previous_billed_quantity-NEW.received_quantity)
+)
+BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliation line must belong to its invoice purchase order'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_reconciliations_prevent_update
+BEFORE UPDATE ON supplier_invoice_reconciliations
+BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_reconciliations_prevent_delete
+BEFORE DELETE ON supplier_invoice_reconciliations
+BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_reconciliation_lines_prevent_update
+BEFORE UPDATE ON supplier_invoice_reconciliation_lines
+BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliation lines are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_reconciliation_lines_prevent_delete
+BEFORE DELETE ON supplier_invoice_reconciliation_lines
+BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliation lines are immutable'); END;
+`)
+	return err
 }

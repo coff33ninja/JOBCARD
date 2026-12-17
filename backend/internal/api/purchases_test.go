@@ -325,3 +325,92 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 		t.Fatalf("shipment list response status=%d values=%+v", listed.StatusCode, shipments)
 	}
 }
+
+func TestSupplierInvoiceLineReconciliationHTTP(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1/stock"
+	supplierResp := do(t, http.MethodPost, base+"/suppliers", `{"name":"Reconciliation API Supplier"}`, jsonHdr)
+	var supplier core.Supplier
+	if supplierResp.StatusCode != http.StatusCreated {
+		t.Fatalf("supplier status=%d", supplierResp.StatusCode)
+	}
+	if err := json.NewDecoder(supplierResp.Body).Decode(&supplier); err != nil {
+		t.Fatal(err)
+	}
+	supplierResp.Body.Close()
+	purchaseReq, _ := http.NewRequest(http.MethodPost, base+"/purchases", strings.NewReader(`{"supplierId":"`+supplier.ID+`","orderDate":"2026-12-17","lines":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":10}]}`))
+	purchaseReq.Header.Set("Content-Type", "application/json")
+	purchaseReq.Header.Set("Idempotency-Key", "recon-api-purchase-001")
+	purchaseResp, err := http.DefaultClient.Do(purchaseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var purchase core.Purchase
+	if purchaseResp.StatusCode != http.StatusCreated {
+		t.Fatalf("purchase status=%d", purchaseResp.StatusCode)
+	}
+	if err := json.NewDecoder(purchaseResp.Body).Decode(&purchase); err != nil {
+		t.Fatal(err)
+	}
+	purchaseResp.Body.Close()
+	statusResp := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/status", `{"status":"ordered"}`, jsonHdr)
+	statusResp.Body.Close()
+	invoiceReq, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/supplier-invoices", strings.NewReader(`{"invoiceNumber":"RECON-API-001","invoiceDate":"2026-12-17","dueDate":"2027-01-16","subtotalCents":20000,"taxCents":3000}`))
+	invoiceReq.Header.Set("Content-Type", "application/json")
+	invoiceReq.Header.Set("Idempotency-Key", "recon-api-invoice-001")
+	invoiceResp, err := http.DefaultClient.Do(invoiceReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invoice core.SupplierInvoice
+	if invoiceResp.StatusCode != http.StatusCreated {
+		t.Fatalf("invoice status=%d", invoiceResp.StatusCode)
+	}
+	if err := json.NewDecoder(invoiceResp.Body).Decode(&invoice); err != nil {
+		t.Fatal(err)
+	}
+	invoiceResp.Body.Close()
+	body := `{"lines":[{"purchaseLineId":"` + purchase.Lines[0].ID + `","description":"SSD 1TB","quantity":2,"subtotalCents":20000,"taxCents":3000}]}`
+	reconciled := do(t, http.MethodPost, base+"/supplier-invoices/"+invoice.ID+"/reconciliation", body, jsonHdr)
+	if reconciled.StatusCode != http.StatusCreated {
+		t.Fatalf("reconciliation status=%d", reconciled.StatusCode)
+	}
+	var value core.SupplierInvoiceReconciliation
+	if err := json.NewDecoder(reconciled.Body).Decode(&value); err != nil {
+		t.Fatal(err)
+	}
+	reconciled.Body.Close()
+	if len(value.Lines) != 1 || value.Lines[0].Quantity != 2 || value.Lines[0].UnitPriceVarianceCents != 0 {
+		t.Fatalf("reconciliation=%+v", value)
+	}
+	fetched := do(t, http.MethodGet, base+"/supplier-invoices/"+invoice.ID+"/reconciliation", "", nil)
+	var loaded core.SupplierInvoiceReconciliation
+	if fetched.StatusCode != http.StatusOK {
+		t.Fatalf("reconciliation GET status=%d", fetched.StatusCode)
+	}
+	if err := json.NewDecoder(fetched.Body).Decode(&loaded); err != nil {
+		t.Fatal(err)
+	}
+	fetched.Body.Close()
+	if loaded.ID != value.ID || len(loaded.Lines) != 1 {
+		t.Fatalf("loaded reconciliation=%+v", loaded)
+	}
+	duplicate := do(t, http.MethodPost, base+"/supplier-invoices/"+invoice.ID+"/reconciliation", body, jsonHdr)
+	var repeated core.SupplierInvoiceReconciliation
+	if duplicate.StatusCode != http.StatusCreated {
+		t.Fatalf("identical retry status=%d", duplicate.StatusCode)
+	}
+	if err := json.NewDecoder(duplicate.Body).Decode(&repeated); err != nil {
+		t.Fatal(err)
+	}
+	duplicate.Body.Close()
+	if repeated.ID != value.ID {
+		t.Fatalf("identical retry created a second reconciliation: %+v", repeated)
+	}
+	changedBody := strings.Replace(body, "SSD 1TB", "Changed SSD", 1)
+	changed := do(t, http.MethodPost, base+"/supplier-invoices/"+invoice.ID+"/reconciliation", changedBody, jsonHdr)
+	if changed.StatusCode != http.StatusConflict {
+		t.Fatalf("changed reconciliation status=%d", changed.StatusCode)
+	}
+	changed.Body.Close()
+}

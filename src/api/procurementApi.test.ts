@@ -261,3 +261,35 @@ test('MockApi supplier invoice files and payment proofs upload, deduplicate and 
   assert.match(await (await api.downloadSupplierPaymentProof(proof.id)).text(), /mock supplier attachment/);
   await assert.rejects(api.uploadSupplierInvoiceDocument(invoice.id, new File(['text'], 'invoice.txt', { type: 'text/plain' })), /Only matching PDF/i);
 });
+
+test('MockApi supplier invoice line reconciliation snapshots price and receipt variances', async () => {
+  const api = new MockApi();
+  const supplier = await api.createSupplier(supplierInput);
+  const purchase = await api.createPurchase({
+    supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-17', expectedDate: null, notes: '',
+    lines: [{ description: 'SSD', quantity: 2, unitCostCents: 10000, markupPercent: 10, notes: '' }],
+  }, 'mock-recon-purchase-001');
+  await api.setPurchaseStatus(purchase.id, 'ordered');
+  const invoice = await api.createSupplierInvoice(purchase.id, {
+    invoiceNumber: 'RECON-MOCK-001', invoiceDate: '2026-12-17', dueDate: '2027-01-16',
+    subtotalCents: 22000, taxCents: 3300, notes: '',
+  }, 'mock-recon-invoice-001');
+  const input = { lines: [{
+    purchaseLineId: purchase.lines[0].id, description: 'SSD 1TB', quantity: 2,
+    subtotalCents: 22000, taxCents: 3300,
+  }] };
+  const result = await api.reconcileSupplierInvoice(invoice.id, input);
+  assert.equal(result.lines.length, 1);
+  assert.equal(result.lines[0].unitPriceVarianceCents, 2000);
+  assert.equal(result.lines[0].notYetReceivedQuantity, 2);
+  assert.equal((await api.getSupplierInvoiceReconciliation(invoice.id)).id, result.id);
+  const retry = await api.reconcileSupplierInvoice(invoice.id, input);
+  assert.equal(retry.id, result.id);
+  await assert.rejects(api.reconcileSupplierInvoice(invoice.id, { lines: [{ ...input.lines[0], description: 'Changed SSD' }] }), /different immutable/i);
+  const secondInvoice = await api.createSupplierInvoice(purchase.id, {
+    invoiceNumber: 'RECON-MOCK-002', invoiceDate: '2026-12-18', dueDate: '2027-01-17',
+    subtotalCents: 10000, taxCents: 1500, notes: '',
+  }, 'mock-recon-invoice-002');
+  await assert.rejects(api.reconcileSupplierInvoice(secondInvoice.id, { lines: [{ ...input.lines[0], quantity: 1, subtotalCents: 10000, taxCents: 1500 }] }), /remaining after earlier/i);
+  await assert.rejects(api.getSupplierInvoiceReconciliation('missing-invoice'), /not found/i);
+});

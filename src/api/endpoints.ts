@@ -217,6 +217,22 @@ export const ENDPOINTS: EndpointDefinition[] = [
     summary: 'Record an append-only supplier credit note against an invoice balance',
   },
   {
+    method: 'GET',
+    path: '/stock/supplier-invoices/:id/reconciliation',
+    clientMethod: 'getSupplierInvoiceReconciliation',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-invoice-reconciliation-get.md',
+    summary: 'Retrieve the immutable purchase-order line reconciliation for a supplier invoice',
+  },
+  {
+    method: 'POST',
+    path: '/stock/supplier-invoices/:id/reconciliation',
+    clientMethod: 'reconcileSupplierInvoice',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-invoice-reconciliation-create.md',
+    summary: 'Reconcile supplier invoice lines to purchase-order quantities, costs and receipts',
+  },
+  {
     method: 'POST',
     path: '/stock/supplier-invoices/:id/payments',
     clientMethod: 'addSupplierPayment',
