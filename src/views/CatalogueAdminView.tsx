@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive, RefreshCw, Save, Search, Tags } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { CatalogueService, ServiceCategory, ServicePriceHistory, UpdateCatalogueServiceInput } from '../api/types.ts';
+import { CatalogueService, CreateCatalogueServiceInput, ServiceCategory, ServicePriceHistory, UpdateCatalogueServiceInput } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
 const emptyForm = (): UpdateCatalogueServiceInput => ({
@@ -24,6 +24,16 @@ export const CatalogueAdminView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createForm, setCreateForm] = useState<CreateCatalogueServiceInput>({
+    code: '', name: '', category: '', deliveryMode: 'remote', priceBasis: 'fixed',
+    priceCents: 0, priceUnit: 'service', durationText: '', description: '', outcome: '',
+    exclusions: '', notes: '', quoteRequired: false, bookingAction: 'book', sortOrder: 0,
+  });
+  const [createPrice, setCreatePrice] = useState('0.00');
+  const [newCategoryKey, setNewCategoryKey] = useState('');
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [categoryBusy, setCategoryBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -103,8 +113,70 @@ export const CatalogueAdminView: React.FC = () => {
 
   const selected = services.find((service) => service.id === selectedId);
 
+  const createService = async () => {
+    const code = createForm.code.trim().toUpperCase();
+    const name = createForm.name.trim();
+    if (!code || !name || !createForm.category) { setError('Enter a service code, name and category.'); return; }
+    let cents: number | null = null;
+    if (createForm.priceBasis !== 'custom') {
+      try { cents = parseRandsToCents(createPrice); }
+      catch { setError('Enter a valid price in rand.'); return; }
+      if (!Number.isSafeInteger(cents) || cents < 0) { setError('Price must be a non-negative amount.'); return; }
+    }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const created = await api.createService({ ...createForm, code, name, priceCents: cents });
+      setServices((current) => [...current, created]);
+      setCreating(false);
+      setNotice('Service created and added to the catalogue.');
+      selectService(created);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not create this service.'); }
+    finally { setSaving(false); }
+  };
+
+  const createCategory = async () => {
+    const key = newCategoryKey.trim().toLowerCase();
+    const label = newCategoryLabel.trim();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || !label) {
+      setError('Use a category key with lowercase letters, numbers and hyphens, plus a display name.');
+      return;
+    }
+    setCategoryBusy(true); setError(''); setNotice('');
+    try {
+      const created = await api.createServiceCategory({ key, label, sortOrder: categories.length + 1 });
+      setCategories((current) => [...current, created].sort((a, b) => a.sortOrder - b.sortOrder));
+      setCreateForm((current) => ({ ...current, category: current.category || created.key }));
+      setNewCategoryKey(''); setNewCategoryLabel(''); setNotice('Category created.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not create this category.'); }
+    finally { setCategoryBusy(false); }
+  };
+
+  const renameCategory = async (category: ServiceCategory) => {
+    const label = window.prompt('Category display name', category.label)?.trim();
+    if (!label || label === category.label) return;
+    setCategoryBusy(true); setError(''); setNotice('');
+    try {
+      const updated = await api.updateServiceCategory(category.key, { label, sortOrder: category.sortOrder });
+      setCategories((current) => current.map((item) => item.key === updated.key ? updated : item));
+      setNotice('Category renamed.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not rename this category.'); }
+    finally { setCategoryBusy(false); }
+  };
+
+  const deleteCategory = async (category: ServiceCategory) => {
+    if (!window.confirm('Delete category "' + category.label + '"? Categories containing services cannot be deleted.')) return;
+    setCategoryBusy(true); setError(''); setNotice('');
+    try {
+      await api.deleteServiceCategory(category.key);
+      setCategories((current) => current.filter((item) => item.key !== category.key));
+      if (createForm.category === category.key) setCreateForm((current) => ({ ...current, category: '' }));
+      setNotice('Category deleted.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not delete this category.'); }
+    finally { setCategoryBusy(false); }
+  };
+
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <div className="mx-auto min-w-0 max-w-7xl overflow-x-hidden px-4 py-8 sm:px-6 lg:px-8">
       <header className="mb-6 flex items-start gap-3">
         <div className="rounded-lg bg-indigo-100 p-2 text-indigo-700"><Tags className="h-6 w-6" /></div>
         <div>
@@ -115,6 +187,84 @@ export const CatalogueAdminView: React.FC = () => {
 
       {error && <div role="alert" className="mb-4 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
       {notice && <div role="status" className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
+
+      <div className="mb-5 flex flex-wrap gap-2">
+        <button type="button" onClick={() => { setCreating((value) => !value); setError(''); }} className="rounded-md bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">{creating ? 'Close new service' : 'Add service'}</button>
+        <button type="button" onClick={() => document.getElementById('catalogue-category-tools')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700">Manage categories</button>
+      </div>
+
+      {creating && <section className="mb-5 rounded-lg border border-indigo-200 bg-white p-5 shadow-sm">
+        <h2 className="text-base font-bold text-slate-900">Create catalogue service</h2>
+        <p className="mt-1 text-xs text-slate-500">Service codes are permanent identifiers. Choose a unique code before saving.</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <label className="text-xs font-semibold text-slate-600">Service code
+            <input value={createForm.code} maxLength={40} onChange={(event) => setCreateForm((current) => ({ ...current, code: event.target.value.toUpperCase() }))} placeholder="e.g. REM-02" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Service name
+            <input value={createForm.name} maxLength={160} onChange={(event) => setCreateForm((current) => ({ ...current, name: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Category
+            <select value={createForm.category} onChange={(event) => setCreateForm((current) => ({ ...current, category: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+              <option value="">Choose category</option>{categories.map((category) => <option key={category.key} value={category.key}>{category.label}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Delivery mode
+            <select value={createForm.deliveryMode} onChange={(event) => setCreateForm((current) => ({ ...current, deliveryMode: event.target.value as CreateCatalogueServiceInput['deliveryMode'] }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+              <option value="remote">Remote</option><option value="onsite">Onsite</option><option value="workshop">Workshop</option><option value="hybrid">Hybrid</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Price basis
+            <select value={createForm.priceBasis} onChange={(event) => setCreateForm((current) => ({ ...current, priceBasis: event.target.value as CreateCatalogueServiceInput['priceBasis'] }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+              <option value="fixed">Fixed</option><option value="from">From</option><option value="per_unit">Per unit</option><option value="custom">Custom quote</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Price (R)
+            <input type="number" min="0" step="0.01" disabled={createForm.priceBasis === 'custom'} value={createForm.priceBasis === 'custom' ? '' : createPrice} onChange={(event) => setCreatePrice(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal disabled:bg-slate-100" />
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Price unit
+            <select value={createForm.priceUnit} onChange={(event) => setCreateForm((current) => ({ ...current, priceUnit: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+              <option value="service">Service</option><option value="hour">Per hour</option><option value="device_month">Per device / month</option><option value="visit">Per visit</option><option value="pc">Per PC</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Typical duration
+            <input value={createForm.durationText} maxLength={120} onChange={(event) => setCreateForm((current) => ({ ...current, durationText: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+          <label className="text-xs font-semibold text-slate-600">Sort order
+            <input type="number" min="0" step="1" value={createForm.sortOrder} onChange={(event) => setCreateForm((current) => ({ ...current, sortOrder: Number(event.target.value) }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+        </div>
+        <label className="mt-3 block text-xs font-semibold text-slate-600">Description
+          <textarea rows={2} value={createForm.description} onChange={(event) => setCreateForm((current) => ({ ...current, description: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+        </label>
+        <label className="mt-3 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={createForm.quoteRequired} onChange={(event) => setCreateForm((current) => ({ ...current, quoteRequired: event.target.checked }))} /> Quote required</label>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={() => setCreating(false)} disabled={saving} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+          <button type="button" onClick={() => void createService()} disabled={saving || categories.length === 0} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{saving ? 'Creating…' : 'Create service'}</button>
+        </div>
+      </section>}
+
+      <section id="catalogue-category-tools" className="mb-5 min-w-0 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-sm font-bold text-slate-900">Category management</h2>
+        <p className="mt-1 text-xs text-slate-500">Category keys stay stable after creation. Categories in use by services are protected from deletion.</p>
+        <div className="mt-3 grid min-w-0 max-w-full grid-cols-1 gap-3 sm:grid-cols-[1fr_1.5fr_auto]">
+          <label className="min-w-0 text-xs font-semibold text-slate-600">New category key
+            <input value={newCategoryKey} onChange={(event) => setNewCategoryKey(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))} placeholder="e.g. data-recovery" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+          <label className="min-w-0 text-xs font-semibold text-slate-600">Display name
+            <input value={newCategoryLabel} onChange={(event) => setNewCategoryLabel(event.target.value)} placeholder="e.g. Data recovery" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+          </label>
+          <div className="flex items-end"><button type="button" onClick={() => void createCategory()} disabled={categoryBusy || !newCategoryKey.trim() || !newCategoryLabel.trim()} className="w-full rounded-md bg-slate-800 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Add category</button></div>
+        </div>
+        <ul className="mt-3 divide-y divide-slate-100">
+          {categories.map((category) => <li key={category.key} className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <span className="min-w-0 flex-1 break-words"><strong className="text-slate-800">{category.label}</strong> <span className="ml-2 font-mono text-xs text-slate-500">{category.key}</span></span>
+            <span className="flex gap-2">
+              <button type="button" onClick={() => void renameCategory(category)} disabled={categoryBusy} className="rounded border border-slate-300 px-2 py-1 text-xs">Rename</button>
+              <button type="button" onClick={() => void deleteCategory(category)} disabled={categoryBusy} className="rounded border border-rose-200 px-2 py-1 text-xs text-rose-700">Delete</button>
+            </span>
+          </li>)}
+        </ul>
+      </section>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(280px,0.85fr)_minmax(0,1.5fr)]">
         <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
