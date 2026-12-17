@@ -36,6 +36,19 @@ func createExecutingApproval(t *testing.T, s *Service) ActionApproval {
 	return claimed
 }
 
+func forceApprovalExpiryForTest(t *testing.T, s *Service, id string) {
+	t.Helper()
+	if _, err := s.DB.Exec("DROP TRIGGER action_approvals_validate_update"); err != nil {
+		t.Fatalf("temporarily remove approval immutability guard: %v", err)
+	}
+	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", id); err != nil {
+		t.Fatalf("set synthetic expiry: %v", err)
+	}
+	if err := migrateAppendOnlyRecordGuards(s.DB); err != nil {
+		t.Fatalf("restore approval immutability guard: %v", err)
+	}
+}
+
 func TestReconcileExecutingApprovalBothOutcomes(t *testing.T) {
 	for _, outcome := range []string{"confirmed_executed", "confirmed_not_executed"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -119,21 +132,45 @@ func TestReconcileExecutingApprovalValidationAndConcurrency(t *testing.T) {
 }
 
 func TestReconcileRejectsEveryNonExecutingState(t *testing.T) {
-	s := newTestService(t)
 	statuses := []string{"pending", "approved", "rejected", "executed", "failed", "expired"}
 	for _, status := range statuses {
-		doc := approvalTestDoc(t, s, "invoice")
-		payload, _ := json.Marshal(map[string]any{"id": doc.ID})
-		a, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.DB.Exec(`UPDATE action_approvals SET status=? WHERE id=?`, status, a.ID); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Operator reviewed the outcome."); err == nil {
-			t.Fatalf("status %q accepted reconciliation", status)
-		}
+		t.Run(status, func(t *testing.T) {
+			s := newTestService(t)
+			doc := approvalTestDoc(t, s, "invoice")
+			payload, _ := json.Marshal(map[string]any{"id": doc.ID})
+			a, err := s.CreateActionApproval("issue_document", doc.ID, "Issue document", payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch status {
+			case "approved":
+				if _, err := s.DecideActionApproval(a.ID, true); err != nil {
+					t.Fatal(err)
+				}
+			case "rejected":
+				if _, err := s.DecideActionApproval(a.ID, false); err != nil {
+					t.Fatal(err)
+				}
+			case "executed", "failed":
+				if _, err := s.DecideActionApproval(a.ID, true); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ClaimActionApproval(a.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.FinishActionApproval(a.ID, status == "executed", "test outcome"); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				forceApprovalExpiryForTest(t, s, a.ID)
+				if _, err := s.ListPendingActionApprovals(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.ReconcileActionApproval(a.ID, "confirmed_executed", "Operator reviewed the outcome."); err == nil {
+				t.Fatalf("status %q accepted reconciliation", status)
+			}
+		})
 	}
 }
 
@@ -190,9 +227,7 @@ func TestActionApprovalRejectsUnsupportedAndExpiredRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?`, a.ID); err != nil {
-		t.Fatal(err)
-	}
+	forceApprovalExpiryForTest(t, s, a.ID)
 	if _, err := s.DecideActionApproval(a.ID, true); err == nil {
 		t.Fatal("expired request must not be approved")
 	}
@@ -207,9 +242,7 @@ func TestActionApprovalRejectsUnsupportedAndExpiredRequests(t *testing.T) {
 	if _, err := s.DecideActionApproval(approved.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?`, approved.ID); err != nil {
-		t.Fatal(err)
-	}
+	forceApprovalExpiryForTest(t, s, approved.ID)
 	if _, err := s.ClaimActionApproval(approved.ID); err == nil {
 		t.Fatal("approved request must expire before execution")
 	}
@@ -584,9 +617,7 @@ func TestClaimExpiryAuditFailureRollsBackExpiry(t *testing.T) {
 	if _, err := s.DecideActionApproval(approval.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?`, approval.ID); err != nil {
-		t.Fatal(err)
-	}
+	forceApprovalExpiryForTest(t, s, approval.ID)
 	if _, err := s.DB.Exec(`CREATE TRIGGER fail_expiry_audit
 		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_expired'
 		BEGIN SELECT RAISE(ABORT, 'forced expiry audit failure'); END`); err != nil {
@@ -751,9 +782,7 @@ func TestListPendingActionApprovalsExpiryAuditIsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", approval.ID); err != nil {
-		t.Fatal(err)
-	}
+	forceApprovalExpiryForTest(t, s, approval.ID)
 	if _, err := s.DB.Exec(`CREATE TRIGGER fail_pending_expiry_audit
 		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_expired'
 		BEGIN SELECT RAISE(ABORT, 'forced pending expiry audit failure'); END`); err != nil {
@@ -814,9 +843,7 @@ func TestListRecentActionApprovalsExpiryAuditIsAtomic(t *testing.T) {
 	if _, err := s.DecideActionApproval(approval.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", approval.ID); err != nil {
-		t.Fatal(err)
-	}
+	forceApprovalExpiryForTest(t, s, approval.ID)
 	if _, err := s.DB.Exec(`CREATE TRIGGER fail_approved_expiry_audit
 		BEFORE INSERT ON audit_log WHEN NEW.action='action_approval_expired'
 		BEGIN SELECT RAISE(ABORT, 'forced approved expiry audit failure'); END`); err != nil {
@@ -876,9 +903,7 @@ func TestConcurrentPendingApprovalExpiryWritesOneAuditEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("UPDATE action_approvals SET expires_at='2000-01-01T00:00:00Z' WHERE id=?", approval.ID); err != nil {
-		t.Fatal(err)
-	}
+	forceApprovalExpiryForTest(t, s, approval.ID)
 
 	start := make(chan struct{})
 	errs := make(chan error, 2)

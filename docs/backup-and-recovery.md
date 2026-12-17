@@ -55,6 +55,10 @@ A backup of the configured live database, client files, and templates was create
 
 The archive was then restored into a new temporary destination. The restored database passed JobCard's relationship integrity scan with zero findings. The original database and source folders remained present. The temporary restore copy was removed after the test. This verifies the backup/restore path against the actual configured data set, but does not yet count as a full installed desktop UI upgrade/restore acceptance test.
 
+## Live-data migration rehearsal: KUSANAGI, 2026-12-17
+
+A fresh backup of the configured JobCard dataset was created and verified (12 entries, 890,501 bytes; manifest hashes and SQLite checks passed). The archive was restored to a separate temporary directory. The current Windows executable was then run with explicit restored data/client/template paths and --check-integrity, which applied the complete migration chain through v17 to the restored copy and reported zero integrity findings. The configured live database remained untouched; its file timestamp remained at the backup creation time. The temporary archive and restored copy were deleted after acceptance. This is a real-data snapshot upgrade rehearsal, not a direct migration of the configured live database.
+
 ## Automatic backups in Settings
 
 The desktop application also supports scheduled backups. In **Settings → Automatic Backups & Recovery**:
@@ -82,7 +86,7 @@ The backup destination must not be inside the application data, client files, or
 
 A freshly built Windows executable was launched with an isolated temporary `APPDATA` root and an empty synthetic database. The Settings API accepted and persisted an enabled schedule with a one-day interval, one-archive retention, and a separate temporary backup destination. The embedded JobCard UI was opened in an isolated Edge session and the Settings screen was exercised: it displayed the enabled schedule, last-success time, next run, retained count, and archive name. The **Create backup now** UI action created a verified archive; a second run enforced one-archive retention. A deliberately invalid destination produced a safe, visible error in Settings while preserving the last successful archive. Restoring the valid destination and retrying cleared the error and created a fresh archive. The final archive passed the executable's independent `--verify-backup` command (5 entries, SQLite checks passed) and restored successfully into a separate new directory.
 
-The prior isolated executable test also restarted the process with saved settings and its status file moved aside to simulate a first scheduled run; the startup scheduler created and verified a new archive, and retention reduced the destination to exactly one verified archive. No configured/live JobCard data or client files were opened or changed. The browser session was headless and the schedule values were configured through the API for the isolated test; the Settings form's Save Settings interaction and packaged/tray installation remain separate acceptance points.
+The prior isolated executable test also restarted the process with saved settings and its status file moved aside to simulate a first scheduled run; the startup scheduler created and verified a new archive, and retention reduced the destination to exactly one verified archive. No configured/live JobCard data or client files were opened or changed. The browser session was headless. A separate isolated UI-save check changed the retention setting from one to two, clicked Save Settings, confirmed the API persisted the new value, and then created, verified and restored another archive. Packaged installer/tray launch and upgrade acceptance remain separate release checks.
 
 ### Backup status persistence failures
 

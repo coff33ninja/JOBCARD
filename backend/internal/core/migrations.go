@@ -89,6 +89,16 @@ var schemaMigrations = []schemaMigration{
 		Name:    "stock_and_service_catalogue_validation_triggers",
 		Apply:   migrateStockAndServiceCatalogueValidationTriggers,
 	},
+	{
+		Version: 16,
+		Name:    "append_only_record_guards",
+		Apply:   migrateAppendOnlyRecordGuards,
+	},
+	{
+		Version: 17,
+		Name:    "settings_and_migration_ledger_guards",
+		Apply:   migrateSettingsAndMigrationLedgerGuards,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -687,6 +697,238 @@ CREATE INDEX IF NOT EXISTS idx_quotation_revision_idempotency_document_id
 `)
 	if err != nil {
 		return fmt.Errorf("create quotation revision idempotency storage: %w", err)
+	}
+	return nil
+}
+
+func migrateSettingsAndMigrationLedgerGuards(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS settings_validate_insert
+BEFORE INSERT ON settings
+WHEN NEW.id IS NULL OR NEW.id<>1
+ OR NEW.json IS NULL OR LENGTH(TRIM(NEW.json))=0
+ OR json_valid(NEW.json)=0
+BEGIN
+ SELECT RAISE(ABORT, 'settings key and valid JSON value are required');
+END;
+CREATE TRIGGER IF NOT EXISTS settings_validate_update
+BEFORE UPDATE OF id,json ON settings
+WHEN NEW.id IS NULL OR NEW.id<>1
+ OR NEW.json IS NULL OR LENGTH(TRIM(NEW.json))=0
+ OR json_valid(NEW.json)=0
+BEGIN
+ SELECT RAISE(ABORT, 'settings key and valid JSON value are required');
+END;
+
+CREATE TRIGGER IF NOT EXISTS schema_migrations_validate_insert
+BEFORE INSERT ON schema_migrations
+WHEN NEW.version IS NULL OR NEW.version<1
+ OR NEW.name IS NULL OR LENGTH(TRIM(NEW.name))=0
+ OR NEW.applied_at IS NULL OR LENGTH(TRIM(NEW.applied_at))=0
+ OR NEW.version<>COALESCE((SELECT MAX(version)+1 FROM schema_migrations),1)
+BEGIN
+ SELECT RAISE(ABORT, 'schema migration ledger must be append-only and contiguous');
+END;
+CREATE TRIGGER IF NOT EXISTS schema_migrations_prevent_update
+BEFORE UPDATE ON schema_migrations
+BEGIN
+ SELECT RAISE(ABORT, 'schema migration ledger is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS schema_migrations_prevent_delete
+BEFORE DELETE ON schema_migrations
+BEGIN
+ SELECT RAISE(ABORT, 'schema migration ledger is append-only');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create settings and migration ledger guards: %w", err)
+	}
+	return nil
+}
+
+func migrateAppendOnlyRecordGuards(q queryer) error {
+	if err := ensureActionApprovalColumns(q); err != nil {
+		return fmt.Errorf("upgrade action approval columns before guarding them: %w", err)
+	}
+	if err := ensureActionApprovalReconciliationTable(q); err != nil {
+		return fmt.Errorf("ensure approval reconciliation table before guarding it: %w", err)
+	}
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS audit_log_validate_insert
+BEFORE INSERT ON audit_log
+WHEN NEW.ts IS NULL OR LENGTH(TRIM(NEW.ts))=0
+ OR NEW.source IS NULL OR LENGTH(TRIM(NEW.source))=0
+ OR NEW.action IS NULL OR LENGTH(TRIM(NEW.action))=0
+BEGIN
+ SELECT RAISE(ABORT, 'audit timestamp, source and action are required');
+END;
+CREATE TRIGGER IF NOT EXISTS audit_log_prevent_update
+BEFORE UPDATE ON audit_log
+BEGIN
+ SELECT RAISE(ABORT, 'audit log records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS audit_log_prevent_delete
+BEFORE DELETE ON audit_log
+BEGIN
+ SELECT RAISE(ABORT, 'audit log records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS document_revisions_validate_insert
+BEFORE INSERT ON document_revisions
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.document_id IS NULL OR LENGTH(TRIM(NEW.document_id))=0
+ OR NEW.recorded_at IS NULL OR LENGTH(TRIM(NEW.recorded_at))=0
+ OR NEW.snapshot IS NULL OR LENGTH(TRIM(NEW.snapshot))=0
+BEGIN
+ SELECT RAISE(ABORT, 'document revision snapshot fields are required');
+END;
+CREATE TRIGGER IF NOT EXISTS document_revisions_prevent_update
+BEFORE UPDATE ON document_revisions
+BEGIN
+ SELECT RAISE(ABORT, 'document revision records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS document_revisions_prevent_delete
+BEFORE DELETE ON document_revisions
+BEGIN
+ SELECT RAISE(ABORT, 'document revision records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS service_price_history_prevent_update
+BEFORE UPDATE ON service_price_history
+BEGIN
+ SELECT RAISE(ABORT, 'service price history records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS service_price_history_prevent_delete
+BEFORE DELETE ON service_price_history
+BEGIN
+ SELECT RAISE(ABORT, 'service price history records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS action_approvals_validate_insert
+BEFORE INSERT ON action_approvals
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.action IS NULL OR NEW.action NOT IN ('allocate_stock','create_stock_intake','archive_draft','restore_draft','delete_draft','update_quotation_revision','issue_document','add_payment','cancel_document','convert_quotation')
+ OR NEW.target_id IS NULL OR LENGTH(TRIM(NEW.target_id))=0
+ OR NEW.summary IS NULL OR LENGTH(TRIM(NEW.summary))=0
+ OR NEW.payload IS NULL OR LENGTH(TRIM(NEW.payload))=0
+ OR NEW.target_hash IS NULL OR LENGTH(NEW.target_hash)<>64
+ OR NEW.target_snapshot IS NULL OR LENGTH(TRIM(NEW.target_snapshot))=0
+ OR NEW.status IS NULL OR NEW.status<>'pending'
+ OR NEW.created_at IS NULL OR LENGTH(TRIM(NEW.created_at))=0
+ OR NEW.expires_at IS NULL OR LENGTH(TRIM(NEW.expires_at))=0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid action approval request');
+END;
+CREATE TRIGGER IF NOT EXISTS action_approvals_validate_update
+BEFORE UPDATE ON action_approvals
+WHEN NEW.id IS NOT OLD.id
+ OR NEW.action IS NOT OLD.action
+ OR NEW.target_id IS NOT OLD.target_id
+ OR NEW.summary IS NOT OLD.summary
+ OR NEW.payload IS NOT OLD.payload
+ OR NEW.target_hash IS NOT OLD.target_hash
+ OR NEW.target_snapshot IS NOT OLD.target_snapshot
+ OR NEW.created_at IS NOT OLD.created_at
+ OR NEW.expires_at IS NOT OLD.expires_at
+ OR (NEW.status<>OLD.status AND NOT (
+   (OLD.status='pending' AND NEW.status IN ('approved','rejected','expired'))
+   OR (OLD.status='approved' AND NEW.status IN ('executing','failed','expired'))
+   OR (OLD.status='executing' AND NEW.status IN ('executed','failed'))
+ ))
+ OR (NEW.decided_at IS NOT OLD.decided_at AND NOT (OLD.status='pending' AND NEW.status IN ('approved','rejected')))
+ OR (NEW.executed_at IS NOT OLD.executed_at AND NOT (OLD.status IN ('approved','executing') AND NEW.status IN ('executed','failed')))
+ OR (NEW.result IS NOT OLD.result AND NOT (OLD.status IN ('approved','executing') AND NEW.status IN ('executed','failed')))
+BEGIN
+ SELECT RAISE(ABORT, 'action approval request is immutable or has an invalid state transition');
+END;
+CREATE TRIGGER IF NOT EXISTS action_approvals_prevent_delete
+BEFORE DELETE ON action_approvals
+BEGIN
+ SELECT RAISE(ABORT, 'action approval records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS action_approval_reconciliations_validate_insert
+BEFORE INSERT ON action_approval_reconciliations
+WHEN NEW.approval_id IS NULL OR LENGTH(TRIM(NEW.approval_id))=0
+ OR NEW.outcome IS NULL OR NEW.outcome NOT IN ('confirmed_executed','confirmed_not_executed')
+ OR NEW.explanation IS NULL OR LENGTH(TRIM(NEW.explanation))=0
+ OR NEW.reconciled_at IS NULL OR LENGTH(TRIM(NEW.reconciled_at))=0
+ OR NEW.operator_origin IS NULL OR LENGTH(TRIM(NEW.operator_origin))=0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid approval reconciliation record');
+END;
+CREATE TRIGGER IF NOT EXISTS action_approval_reconciliations_prevent_update
+BEFORE UPDATE ON action_approval_reconciliations
+BEGIN
+ SELECT RAISE(ABORT, 'approval reconciliation records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS action_approval_reconciliations_prevent_delete
+BEFORE DELETE ON action_approval_reconciliations
+BEGIN
+ SELECT RAISE(ABORT, 'approval reconciliation records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS document_creation_idempotency_validate_insert
+BEFORE INSERT ON document_creation_idempotency
+WHEN NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(TRIM(NEW.request_fingerprint))=0
+ OR NEW.document_id IS NULL OR LENGTH(TRIM(NEW.document_id))=0
+ OR NEW.created_at IS NULL OR LENGTH(TRIM(NEW.created_at))=0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid document creation idempotency record');
+END;
+CREATE TRIGGER IF NOT EXISTS document_creation_idempotency_prevent_update
+BEFORE UPDATE ON document_creation_idempotency
+BEGIN
+ SELECT RAISE(ABORT, 'document creation idempotency records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS document_creation_idempotency_prevent_delete
+BEFORE DELETE ON document_creation_idempotency
+BEGIN
+ SELECT RAISE(ABORT, 'document creation idempotency records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS client_creation_idempotency_validate_insert
+BEFORE INSERT ON client_creation_idempotency
+WHEN NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(TRIM(NEW.request_fingerprint))=0
+ OR NEW.client_id IS NULL OR LENGTH(TRIM(NEW.client_id))=0
+ OR NEW.created_at IS NULL OR LENGTH(TRIM(NEW.created_at))=0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid client creation idempotency record');
+END;
+CREATE TRIGGER IF NOT EXISTS client_creation_idempotency_prevent_update
+BEFORE UPDATE ON client_creation_idempotency
+BEGIN
+ SELECT RAISE(ABORT, 'client creation idempotency records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS client_creation_idempotency_prevent_delete
+BEFORE DELETE ON client_creation_idempotency
+BEGIN
+ SELECT RAISE(ABORT, 'client creation idempotency records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS quotation_revision_idempotency_validate_insert
+BEFORE INSERT ON quotation_revision_idempotency
+WHEN NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(TRIM(NEW.request_fingerprint))=0
+ OR NEW.document_id IS NULL OR LENGTH(TRIM(NEW.document_id))=0
+ OR NEW.result_snapshot IS NULL OR LENGTH(TRIM(NEW.result_snapshot))=0
+ OR NEW.created_at IS NULL OR LENGTH(TRIM(NEW.created_at))=0
+BEGIN
+ SELECT RAISE(ABORT, 'invalid quotation revision idempotency record');
+END;
+CREATE TRIGGER IF NOT EXISTS quotation_revision_idempotency_prevent_update
+BEFORE UPDATE ON quotation_revision_idempotency
+BEGIN
+ SELECT RAISE(ABORT, 'quotation revision idempotency records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS quotation_revision_idempotency_prevent_delete
+BEFORE DELETE ON quotation_revision_idempotency
+BEGIN
+ SELECT RAISE(ABORT, 'quotation revision idempotency records are immutable');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create append-only record guards: %w", err)
 	}
 	return nil
 }

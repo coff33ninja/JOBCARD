@@ -1071,6 +1071,88 @@ func TestInspectIntegrityReportsLegacyStockAndServiceCatalogueViolations(t *test
 	}
 }
 
+func TestInspectIntegrityReportsLegacyAppendOnlyRecordViolations(t *testing.T) {
+	dataDir := t.TempDir()
+	s, err := NewService(dataDir, filepath.Join(dataDir, "Clients"), func() string { return "2026-12-17" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.DB.SetMaxOpenConns(1)
+	client := mustClient(t, s)
+	doc := draft(t, s, "quotation", client.ID, 1000)
+	if _, err := s.DB.Exec("PRAGMA ignore_check_constraints=ON"); err != nil {
+		t.Fatal(err)
+	}
+	for _, trigger := range []string{
+		"audit_log_validate_insert",
+		"document_revisions_validate_insert",
+		"action_approvals_validate_insert",
+		"action_approval_reconciliations_validate_insert",
+		"document_creation_idempotency_validate_insert",
+		"client_creation_idempotency_validate_insert",
+		"quotation_revision_idempotency_validate_insert",
+		"settings_validate_insert",
+		"settings_validate_update",
+		"schema_migrations_prevent_update",
+	} {
+		if _, err := s.DB.Exec("DROP TRIGGER " + trigger); err != nil {
+			t.Fatalf("drop %s to simulate a legacy writer: %v", trigger, err)
+		}
+	}
+	if _, err := s.DB.Exec("INSERT INTO audit_log(ts,source,action) VALUES('','','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO document_revisions(id,document_id,recorded_at,snapshot) VALUES('legacy-revision',?,'','')", doc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO action_approvals(id,action,target_id,summary,payload,target_hash,target_snapshot,status,created_at,expires_at) VALUES('legacy-approval','legacy-action','legacy-target','Legacy approval','{}','','{}','pending','','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO action_approval_reconciliations(approval_id,outcome,explanation,reconciled_at,operator_origin) VALUES('legacy-approval','confirmed_executed','','','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO document_creation_idempotency(idempotency_key,request_fingerprint,document_id,created_at) VALUES('','','','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO client_creation_idempotency(idempotency_key,request_fingerprint,client_id,created_at) VALUES('','','','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO quotation_revision_idempotency(idempotency_key,request_fingerprint,document_id,result_snapshot,created_at) VALUES('','','','','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO settings(id,json) VALUES(1,'not-json') ON CONFLICT(id) DO UPDATE SET json=excluded.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE schema_migrations SET name='' WHERE version=1"); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := s.InspectIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, finding := range report.Findings {
+		found[finding.Code] = true
+	}
+	for _, code := range []string{
+		"AUDIT_LOG_INVALID",
+		"DOCUMENT_REVISION_INVALID",
+		"ACTION_APPROVAL_INVALID",
+		"ACTION_APPROVAL_RECONCILIATION_INVALID",
+		"DOCUMENT_IDEMPOTENCY_INVALID",
+		"CLIENT_IDEMPOTENCY_INVALID",
+		"QUOTATION_REVISION_IDEMPOTENCY_INVALID",
+		"SETTINGS_JSON_INVALID",
+		"SCHEMA_MIGRATION_LEDGER_INVALID",
+	} {
+		if !found[code] {
+			t.Errorf("integrity scan did not report %s: %+v", code, report.Findings)
+		}
+	}
+}
+
 func TestInspectIntegrityReturnsNoFindingsForValidDatabase(t *testing.T) {
 	s := newTestService(t)
 	client := mustClient(t, s)
