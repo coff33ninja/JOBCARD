@@ -3,7 +3,7 @@
 Create a contract for an active client.
 
 ## ApiClient method
-`createContract` (HTTP handler available; frontend ApiClient wrapper not yet added).
+`createContract` (implemented in HttpApi and MockApi; used by ContractsView).
 
 ## MCP tool
 `not_exposed`
@@ -29,4 +29,4 @@ Creates an audit event in the same transaction. New contracts start as draft or 
 `POST /api/v1/contracts` with `{"clientId":"cli-example","title":"Monthly support","status":"active","startDate":"2026-09-01","billingCycle":"monthly","billingDay":1,"amountCents":20000}`.
 
 ## Used by
-No production UI currently calls this route.
+ContractsView creates contract records through this route. Attachments are not uploaded through contract creation.

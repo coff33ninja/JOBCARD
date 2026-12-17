@@ -22,6 +22,7 @@ const ClientsView = lazy(() => import('./views/ClientsView.tsx').then((m) => ({ 
 const InventoryView = lazy(() => import('./views/InventoryView.tsx').then((m) => ({ default: m.InventoryView })));
 const CatalogueAdminView = lazy(() => import('./views/CatalogueAdminView.tsx').then((m) => ({ default: m.CatalogueAdminView })));
 const ProcurementAdminView = lazy(() => import('./views/ProcurementAdminView.tsx').then((m) => ({ default: m.ProcurementAdminView })));
+const ContractsView = lazy(() => import('./views/ContractsView.tsx').then((m) => ({ default: m.ContractsView })));
 const SettingsView = lazy(() => import('./views/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
 const ApprovalQueueView = lazy(() => import('./views/ApprovalQueueView.tsx').then((m) => ({ default: m.ApprovalQueueView })));
 
@@ -129,7 +130,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans selection:bg-indigo-100 selection:text-indigo-900">
       <Navbar activeTab={route.activeTab} onNavigate={handleNavigate} onNewDoc={handleNewDoc} />
 
-      <main className="flex-1 pb-16">
+      <main className="min-w-0 flex-1 pb-16">
         <Suspense fallback={<div className="mx-auto max-w-7xl p-8 text-sm text-slate-500" role="status">Loading view...</div>}>
           {route.activeTab === 'dashboard' && (
             <DashboardView onNavigateToRegister={handleDashboardNavigateToRegister} onNavigateToNewDoc={handleNewDoc} />
@@ -156,6 +157,7 @@ export default function App() {
           {route.activeTab === 'inventory' && <InventoryView />}
           {route.activeTab === 'catalogue' && <CatalogueAdminView />}
           {route.activeTab === 'procurement' && <ProcurementAdminView />}
+          {route.activeTab === 'contracts' && <ContractsView />}
           {route.activeTab === 'approvals' && <ApprovalQueueView />}
           {route.activeTab === 'settings' && <SettingsView />}
 

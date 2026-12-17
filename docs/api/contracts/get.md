@@ -3,7 +3,7 @@
 Read one contract and its currently recorded document metadata.
 
 ## ApiClient method
-`getContract` (HTTP handler available; frontend ApiClient wrapper not yet added).
+`getContract` (implemented in HttpApi and MockApi; used by ContractsView).
 
 ## MCP tool
 `not_exposed`
@@ -28,4 +28,4 @@ Read-only. Contract-document metadata may be empty. This endpoint does not strea
 `GET /api/v1/contracts/contract-example`
 
 ## Used by
-No production UI currently calls this route.
+The frontend ApiClient exposes this route for refreshed contract detail retrieval. The current ContractsView selects from the list response; returned document metadata does not expose storage paths.

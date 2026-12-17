@@ -3,7 +3,7 @@
 List contracts, optionally filtered by status and client.
 
 ## ApiClient method
-`listContracts` (HTTP handler available; frontend ApiClient wrapper not yet added).
+`listContracts` (implemented in HttpApi and MockApi; used by ContractsView).
 
 ## MCP tool
 `not_exposed`
@@ -28,4 +28,4 @@ Read-only. No billing or invoice is generated from a contract.
 `GET /api/v1/contracts?status=active&clientId=cli-example`
 
 ## Used by
-Reserved for the Contracts screen; no production UI currently calls this route.
+ContractsView uses this route for searchable and status-filtered contract listing.

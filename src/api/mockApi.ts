@@ -38,6 +38,9 @@ import {
   CourierInput,
   CourierService,
   CourierServiceInput,
+  Contract,
+  ContractInput,
+  ContractStatus,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import rawCatalogue from '../../seed/service-catalogue.json';
@@ -53,6 +56,7 @@ export class MockApi implements ApiClient {
   private readonly archivedClientIds = new Set<string>();
   private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
+  private contracts: Contract[] = [];
   private stockItems: StockItem[] = [];
   private readonly supplierIds = new Map<string, string>();
   private suppliers: Supplier[] = [];
@@ -118,6 +122,64 @@ export class MockApi implements ApiClient {
     }
   }
 
+  async listContracts(filters: { status?: ContractStatus; clientId?: string } = {}): Promise<Contract[]> {
+    return JSON.parse(JSON.stringify(this.contracts.filter((item) =>
+      (!filters.status || item.status === filters.status) && (!filters.clientId || item.clientId === filters.clientId)
+    ).sort((a, b) => b.startDate.localeCompare(a.startDate))));
+  }
+
+  async getContract(id: string): Promise<Contract> {
+    const item = this.contracts.find((entry) => entry.id === id);
+    if (!item) throw new ApiError(404, 'NOT_FOUND', 'Contract not found');
+    return JSON.parse(JSON.stringify(item));
+  }
+
+  async createContract(input: ContractInput): Promise<Contract> {
+    const client = this.clients.find((entry) => entry.id === input.clientId && !this.archivedClientIds.has(entry.id));
+    if (!client) throw new ApiError(404, 'NOT_FOUND', 'Active client not found');
+    const title = input.title.trim();
+    if (!title || title.length > 160 || !/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) || !Number.isSafeInteger(input.amountCents) || input.amountCents < 0) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid contract details');
+    }
+    if (input.endDate && (!/^\d{4}-\d{2}-\d{2}$/.test(input.endDate) || input.endDate < input.startDate)) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid contract end date');
+    if (!['weekly', 'monthly', 'quarterly', 'annual', 'once_off'].includes(input.billingCycle)) throw new ApiError(400, 'VALIDATION_FAILED', 'Unsupported billing cycle');
+    if (input.billingCycle === 'once_off' && input.billingDay !== null) throw new ApiError(400, 'VALIDATION_FAILED', 'Once-off contracts do not have a billing day');
+    if (input.billingDay !== null && (!Number.isInteger(input.billingDay) || input.billingDay < 1 || input.billingDay > 31)) throw new ApiError(400, 'VALIDATION_FAILED', 'Billing day must be between 1 and 31');
+    if ((input.status || 'draft') !== 'draft' && input.status !== 'active') throw new ApiError(400, 'VALIDATION_FAILED', 'New contracts must start as draft or active');
+    const now = new Date().toISOString();
+    const created: Contract = { ...input, title, status: input.status || 'draft', id: 'mock-contract-' + Date.now() + '-' + this.nextMockId++, clientName: client.name, description: input.description.trim(), notes: input.notes.trim(), createdAt: now, updatedAt: now, documents: [] };
+    this.contracts.push(created);
+    return JSON.parse(JSON.stringify(created));
+  }
+
+  async updateContract(id: string, input: ContractInput): Promise<Contract> {
+    const current = this.contracts.find((entry) => entry.id === id);
+    if (!current) throw new ApiError(404, 'NOT_FOUND', 'Contract not found');
+    if (current.status === 'ended' || current.status === 'cancelled') throw new ApiError(409, 'CONTRACT_TERMINAL', 'Ended or cancelled contracts cannot be edited');
+    if (current.clientId !== input.clientId) throw new ApiError(409, 'CONTRACT_CLIENT_IMMUTABLE', 'A contract cannot be moved to another client');
+    const replacement = await this.createValidatedUpdate(current, input);
+    Object.assign(current, replacement, { updatedAt: new Date().toISOString() });
+    return JSON.parse(JSON.stringify(current));
+  }
+
+  private async createValidatedUpdate(current: Contract, input: ContractInput): Promise<Partial<Contract>> {
+    const title = input.title.trim();
+    if (!title || title.length > 160 || !/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) || !Number.isSafeInteger(input.amountCents) || input.amountCents < 0) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid contract details');
+    if (input.endDate && (!/^\d{4}-\d{2}-\d{2}$/.test(input.endDate) || input.endDate < input.startDate)) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid contract end date');
+    if (!['weekly', 'monthly', 'quarterly', 'annual', 'once_off'].includes(input.billingCycle)) throw new ApiError(400, 'VALIDATION_FAILED', 'Unsupported billing cycle');
+    if (input.billingCycle === 'once_off' && input.billingDay !== null) throw new ApiError(400, 'VALIDATION_FAILED', 'Once-off contracts do not have a billing day');
+    if (input.billingDay !== null && (!Number.isInteger(input.billingDay) || input.billingDay < 1 || input.billingDay > 31)) throw new ApiError(400, 'VALIDATION_FAILED', 'Billing day must be between 1 and 31');
+    return { title, startDate: input.startDate, endDate: input.endDate, billingCycle: input.billingCycle, billingDay: input.billingDay, amountCents: input.amountCents, description: input.description.trim(), notes: input.notes.trim() };
+  }
+
+  async setContractStatus(id: string, status: ContractStatus): Promise<Contract> {
+    const current = this.contracts.find((entry) => entry.id === id);
+    if (!current) throw new ApiError(404, 'NOT_FOUND', 'Contract not found');
+    const allowed: Record<ContractStatus, ContractStatus[]> = { draft: ['active', 'cancelled'], active: ['paused', 'ended', 'cancelled'], paused: ['active', 'ended', 'cancelled'], ended: [], cancelled: [] };
+    if (current.status !== status && !allowed[current.status].includes(status)) throw new ApiError(409, 'INVALID_CONTRACT_TRANSITION', 'Invalid contract status transition');
+    current.status = status; current.updatedAt = new Date().toISOString();
+    return JSON.parse(JSON.stringify(current));
+  }
   // --- Clients ---
   async listClients(): Promise<Client[]> {
     return this.clients

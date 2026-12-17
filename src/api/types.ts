@@ -89,6 +89,24 @@ export interface ServiceSelection {
   qty?: number; // defaults to 1
 }
 
+export type ContractStatus = 'draft' | 'active' | 'paused' | 'ended' | 'cancelled';
+export type ContractBillingCycle = 'weekly' | 'monthly' | 'quarterly' | 'annual' | 'once_off';
+export interface ContractDocument {
+  id: string; contractId: string; kind: string; originalFilename: string;
+  mimeType: string; sizeBytes: number; sha256: string; uploadedAt: string;
+}
+export interface Contract {
+  id: string; clientId: string; clientName: string; title: string; status: ContractStatus;
+  startDate: ISODate; endDate: ISODate | null; billingCycle: ContractBillingCycle;
+  billingDay: number | null; amountCents: Cents; description: string; notes: string;
+  createdAt: string; updatedAt: string; documents: ContractDocument[];
+}
+export interface ContractInput {
+  clientId: string; title: string; status?: ContractStatus; startDate: ISODate;
+  endDate: ISODate | null; billingCycle: ContractBillingCycle; billingDay: number | null;
+  amountCents: Cents; description: string; notes: string;
+}
+
 export interface Payment {
   id: string;
   date: ISODate;

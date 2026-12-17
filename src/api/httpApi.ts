@@ -38,6 +38,9 @@ import {
   CourierInput,
   CourierService,
   CourierServiceInput,
+  Contract,
+  ContractInput,
+  ContractStatus,
 } from './types.ts';
 
 // Zod schemas for runtime response validation
@@ -308,6 +311,18 @@ const DashboardSummarySchema = z.object({
   }),
 });
 
+const ContractDocumentSchema = z.object({
+  id: z.string(), contractId: z.string(), kind: z.string(), originalFilename: z.string(),
+  mimeType: z.string(), sizeBytes: z.number(), sha256: z.string(), uploadedAt: z.string(),
+});
+const ContractSchema = z.object({
+  id: z.string(), clientId: z.string(), clientName: z.string(), title: z.string(),
+  status: z.enum(['draft', 'active', 'paused', 'ended', 'cancelled']),
+  startDate: z.string(), endDate: z.string().nullable(),
+  billingCycle: z.enum(['weekly', 'monthly', 'quarterly', 'annual', 'once_off']),
+  billingDay: z.number().nullable(), amountCents: z.number(), description: z.string(), notes: z.string(),
+  createdAt: z.string(), updatedAt: z.string(), documents: z.array(ContractDocumentSchema),
+});
 export class HttpApi implements ApiClient {
   private baseUrl: string;
   private token: string;
@@ -356,6 +371,26 @@ export class HttpApi implements ApiClient {
       return schema.parse(data);
     }
     return data as T;
+  }
+
+  async listContracts(filters: { status?: ContractStatus; clientId?: string } = {}): Promise<Contract[]> {
+    const params = new URLSearchParams();
+    if (filters.status) params.set('status', filters.status);
+    if (filters.clientId) params.set('clientId', filters.clientId);
+    const query = params.toString() ? '?' + params.toString() : '';
+    return this.request('/contracts' + query, { method: 'GET' }, z.array(ContractSchema));
+  }
+  async getContract(id: string): Promise<Contract> {
+    return this.request('/contracts/' + encodeURIComponent(id), { method: 'GET' }, ContractSchema);
+  }
+  async createContract(input: ContractInput): Promise<Contract> {
+    return this.request('/contracts', { method: 'POST', body: JSON.stringify(input) }, ContractSchema);
+  }
+  async updateContract(id: string, input: ContractInput): Promise<Contract> {
+    return this.request('/contracts/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(input) }, ContractSchema);
+  }
+  async setContractStatus(id: string, status: ContractStatus): Promise<Contract> {
+    return this.request('/contracts/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify({ status }) }, ContractSchema);
   }
 
   async listClients(): Promise<Client[]> {

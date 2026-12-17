@@ -3,7 +3,7 @@
 Update descriptive, date and amount fields for a non-terminal contract.
 
 ## ApiClient method
-`updateContract` (HTTP handler available; frontend ApiClient wrapper not yet added).
+`updateContract` (implemented in HttpApi and MockApi; used by ContractsView).
 
 ## MCP tool
 `not_exposed`
@@ -31,4 +31,4 @@ Writes a contract-updated audit event. Existing issued invoices are not rewritte
 `PUT /api/v1/contracts/contract-example`
 
 ## Used by
-No production UI currently calls this route.
+ContractsView uses this route to edit non-terminal contract metadata. Client association remains immutable.

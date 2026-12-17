@@ -3,7 +3,7 @@
 Change the lifecycle state of a contract.
 
 ## ApiClient method
-`setContractStatus` (HTTP handler available; frontend ApiClient wrapper not yet added).
+`setContractStatus` (implemented in HttpApi and MockApi; used by ContractsView).
 
 ## MCP tool
 `not_exposed`
@@ -30,4 +30,4 @@ Allowed transitions: draft to active/cancelled; active to paused/ended/cancelled
 `POST /api/v1/contracts/contract-example/status` with `{"status":"paused"}`.
 
 ## Used by
-No production UI currently calls this route.
+ContractsView uses this route for permitted draft/active/paused/ended/cancelled lifecycle transitions.

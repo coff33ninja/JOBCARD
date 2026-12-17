@@ -36,6 +36,9 @@ import {
   CourierInput,
   CourierService,
   CourierServiceInput,
+  Contract,
+  ContractInput,
+  ContractStatus,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -93,6 +96,11 @@ export interface ApiClient {
   listApprovalHistory(limit?: number): Promise<ActionApproval[]>;
   decideActionApproval(id: string, approve: boolean): Promise<ActionApproval>;
   reconcileActionApproval(id: string, outcome: 'confirmed_executed' | 'confirmed_not_executed', explanation: string): Promise<ActionApproval>;
+  listContracts(filters?: { status?: ContractStatus; clientId?: string }): Promise<Contract[]>;
+  getContract(id: string): Promise<Contract>;
+  createContract(input: ContractInput): Promise<Contract>;
+  updateContract(id: string, input: ContractInput): Promise<Contract>;
+  setContractStatus(id: string, status: ContractStatus): Promise<Contract>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
   listStockAllocations(): Promise<StockAllocation[]>;

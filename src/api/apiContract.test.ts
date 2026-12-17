@@ -8,6 +8,45 @@ import rawSeedData from '../../seed/seed.json';
 import { ApiError } from './types.ts';
 
 function runApiContractSuite(name: string, createClient: () => ApiClient) {
+  test(`[${name}] Contract create, filter, edit and lifecycle workflow`, async () => {
+    const api = createClient();
+    const client = await api.createClient({ name: 'Contract Workflow Client' });
+    const created = await api.createContract({
+      clientId: client.id, title: 'Managed workstation support', status: 'draft',
+      startDate: '2026-12-01', endDate: null, billingCycle: 'monthly', billingDay: 5,
+      amountCents: 125000, description: 'Remote support and maintenance', notes: 'Test record',
+    });
+    assert.equal(created.clientId, client.id);
+    assert.equal(created.clientName, client.name);
+    assert.equal(created.status, 'draft');
+    assert.deepEqual(created.documents, []);
+
+    const filtered = await api.listContracts({ status: 'draft', clientId: client.id });
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0].id, created.id);
+    assert.equal((await api.getContract(created.id)).title, created.title);
+
+    const updated = await api.updateContract(created.id, {
+      clientId: client.id, title: 'Managed workstation support plus', status: 'draft',
+      startDate: '2026-12-01', endDate: '2027-12-01', billingCycle: 'quarterly', billingDay: 10,
+      amountCents: 150000, description: 'Updated scope', notes: 'Updated note',
+    });
+    assert.equal(updated.title, 'Managed workstation support plus');
+    assert.equal(updated.amountCents, 150000);
+    assert.equal(updated.billingCycle, 'quarterly');
+
+    assert.equal((await api.setContractStatus(created.id, 'active')).status, 'active');
+    assert.equal((await api.setContractStatus(created.id, 'paused')).status, 'paused');
+    assert.equal((await api.setContractStatus(created.id, 'active')).status, 'active');
+    assert.equal((await api.setContractStatus(created.id, 'ended')).status, 'ended');
+    await assert.rejects(() => api.updateContract(created.id, {
+      clientId: client.id, title: 'Cannot edit ended', status: 'ended',
+      startDate: '2026-12-01', endDate: '2027-12-01', billingCycle: 'quarterly', billingDay: 10,
+      amountCents: 150000, description: '', notes: '',
+    }));
+    await assert.rejects(() => api.setContractStatus(created.id, 'active'));
+  });
+
   test(`[${name}] Client CRUD operations`, async () => {
     const api = createClient();
     const initialClients = await api.listClients();

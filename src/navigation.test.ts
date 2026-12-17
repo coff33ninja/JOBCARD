@@ -52,6 +52,13 @@ test('procurement administration tab is a valid persisted route', () => {
   assert.equal(restoreNavigationState(url, state).activeTab, 'procurement');
 });
 
+test('contracts administration tab is a valid persisted route', () => {
+  const state = { ...DEFAULT_NAVIGATION_STATE, activeTab: 'contracts' as const };
+  const url = serializeNavigationState(state);
+  assert.equal(parseNavigationState(url).activeTab, 'contracts');
+  assert.equal(restoreNavigationState(url, state).activeTab, 'contracts');
+});
+
 test('catalogue administration tab is a valid persisted route', () => {
   const state = { ...DEFAULT_NAVIGATION_STATE, activeTab: 'catalogue' as const };
   const url = serializeNavigationState(state);
