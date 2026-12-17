@@ -74,6 +74,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "quotation_revision_idempotency",
 		Apply:   migrateQuotationRevisionIdempotency,
 	},
+	{
+		Version: 13,
+		Name:    "base_record_validation_triggers",
+		Apply:   migrateBaseRecordValidationTriggers,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -672,6 +677,42 @@ CREATE INDEX IF NOT EXISTS idx_quotation_revision_idempotency_document_id
 `)
 	if err != nil {
 		return fmt.Errorf("create quotation revision idempotency storage: %w", err)
+	}
+	return nil
+}
+
+func migrateBaseRecordValidationTriggers(q queryer) error {
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS clients_validate_name_insert
+BEFORE INSERT ON clients
+WHEN LENGTH(TRIM(NEW.name, CHAR(9)||CHAR(10)||CHAR(11)||CHAR(12)||CHAR(13)||' '))=0
+BEGIN
+  SELECT RAISE(ABORT, 'client name must not be blank');
+END;
+
+CREATE TRIGGER IF NOT EXISTS clients_validate_name_update
+BEFORE UPDATE OF name ON clients
+WHEN LENGTH(TRIM(NEW.name, CHAR(9)||CHAR(10)||CHAR(11)||CHAR(12)||CHAR(13)||' '))=0
+BEGIN
+  SELECT RAISE(ABORT, 'client name must not be blank');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_validate_type_insert
+BEFORE INSERT ON documents
+WHEN NEW.type NOT IN ('jobcard','quotation','invoice')
+BEGIN
+  SELECT RAISE(ABORT, 'document type is not supported');
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_validate_type_update
+BEFORE UPDATE OF type ON documents
+WHEN NEW.type NOT IN ('jobcard','quotation','invoice')
+BEGIN
+  SELECT RAISE(ABORT, 'document type is not supported');
+END;
+`)
+	if err != nil {
+		return fmt.Errorf("create base record validation triggers: %w", err)
 	}
 	return nil
 }

@@ -28,13 +28,15 @@ The eleventh migration creates `client_creation_idempotency`, using the same key
 
 The twelfth migration creates `quotation_revision_idempotency`, storing the key, request fingerprint, quotation ID, serialized result snapshot and timestamp. It intentionally has no foreign key so replay history remains independent of document lifecycle. The revision snapshot, document update and idempotency result are committed in the same transaction; a matching retry returns the original result without adding another revision history row.
 
+The thirteenth migration adds insert/update triggers that reject blank client names and unsupported document types. It does not rewrite, delete or reject existing legacy rows; those remain readable and can be repaired through valid updates. The integrity scanner reports blank client names and unsupported document types so older data remains visible for review.
+
 The migration registry is append-only. Future schema changes must add a new, higher version with a new migration function. Do not edit or renumber a migration after it has shipped. The application rejects a non-contiguous ledger, verifies each recorded migration name against the registered name for that version, and refuses to open a database whose recorded version is newer than the application supports.
 
 ## Verification
 
 Synthetic tests cover:
 
-- Applying the baseline, payment-integrity, payment-idempotency, stock, document-relationship, replacement-quotation, quotation-conversion, document-creation-idempotency and client-creation-idempotency and quotation-revision-idempotency migrations and recording versions 1 through 12.
+- Applying the baseline, payment-integrity, payment-idempotency, stock, document-relationship, replacement-quotation, quotation-conversion, document-creation-idempotency, client-creation-idempotency, quotation-revision-idempotency, and base-record-validation migrations and recording versions 1 through 13.
 - Preserving historical payment and stock intake rows without idempotency keys/fingerprints.
 - Adding stock intake idempotency columns/index without changing a pre-existing synthetic legacy intake.
 - Adding stock allocation idempotency columns/index without changing a pre-existing synthetic legacy allocation.
@@ -46,13 +48,13 @@ Synthetic tests cover:
 - Rejecting direct SQL updates/deletes of recorded payments.
 - Preserving a pre-existing zero-value payment row from the synthetic initial-release database while applying the new triggers only to future writes.
 - Re-running the migration without duplicating ledger rows or changing existing client data.
-- Creating the document-creation, client-creation and quotation-revision idempotency tables/indexes transactionally; failed migration-ledger writes roll the tables back with the rest of the schema.
+- Creating the document-creation, client-creation and quotation-revision idempotency tables/indexes transactionally; creating base-record validation triggers without changing legacy values; failed migration-ledger writes roll tables and triggers back with the rest of the schema.
 - Preserving the original supplier, courier, and creation fields of a legacy stock intake while adding null retry metadata.
 - Rolling back created application tables when the migration-ledger insert is forced to fail.
 - Rejecting a non-contiguous version ledger before creating application tables.
 - Rejecting a ledger whose recorded migration name does not match the registered name for that version, before creating application tables.
 - Reopening unversioned legacy databases with selected older document/client columns removed, preserving existing records while restoring the required columns.
-- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1 through 12, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
+- A historical initial-Go-release fixture copied from the original schema in commit `fa678b2db28829d7fa5adf61ddcd4ab151e58b21`, with a real client, partially-paid invoice, payment and settings row. The test verifies data and references survive, new columns receive safe defaults, all current application tables are created, the migration ledger contains exactly versions 1 through 13, SQLite `integrity_check` and `foreign_key_check` pass, and reopening the upgraded database does not reapply the migration or alter the invoice/payment.
 - Existing approval migration tests continue to cover older approval-table layouts.
 
 The historical initial-release fixture is synthetic and based on the first Go service schema found in Git history. It is stronger than a hand-picked missing-column fixture, but does not cover every release or every possible user-modified database. The focused historical-upgrade test passed on 2026-12-16. The full backend test suite, go vet, and Windows Go executable build passed after introducing the migration framework on 2026-12-16. Detailed command results are in docs/AI_ENGINEERING_DIALOGUE.md.

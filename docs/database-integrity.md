@@ -11,6 +11,7 @@ The command requires an existing JobCard database. It uses the configured data d
 The scan currently checks:
 
 - SQLite foreign-key violations.
+- Blank client names.
 - Supported document types.
 - Job-card, quotation, and quotation-revision links, including document type and same-client ownership.
 - Duplicate invoice conversions where multiple invoices are linked to the same source quotation.
@@ -18,11 +19,11 @@ The scan currently checks:
 - Stock invoice links and stock allocations pointing to invoices for the correct client.
 - Allocated stock quantity and courier cost not exceeding the stock intake allocation.
 
-The report deliberately omits client names, contact details, payment references, and private notes. Record identifiers are included so an operator can locate affected records.
+The report deliberately omits client names, contact details, payment references, and private notes. Record identifiers are included so an operator can locate affected records. `CLIENT_NAME_INVALID` identifies blank names, and `DOCUMENT_TYPE_INVALID` identifies unsupported legacy document types.
 
 ## Important
 
-This is a diagnostic, not a repair tool. Do not edit the database by hand based only on a finding code. Make a verified backup first, inspect the affected records in JobCard, and determine the intended business relationship before repairing legacy data. Database-level constraints will be considered only after the scan has been run against real installations and any legacy exceptions are understood.
+This is a diagnostic, not a repair tool. Do not edit the database by hand based only on a finding code. Make a verified backup first, inspect the affected records in JobCard, and determine the intended business relationship before repairing legacy data. New database guards are added conservatively: they reject future invalid writes without rewriting or blocking unrelated access to existing legacy rows. The broader legacy-schema review remains open.
 
 ## Live installation result: KUSANAGI, 2026-12-16
 

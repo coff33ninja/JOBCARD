@@ -59,6 +59,7 @@ func (s *Service) InspectIntegrity() (IntegrityReport, error) {
 	checks := []struct {
 		code, table, detail, query string
 	}{
+		{"CLIENT_NAME_INVALID", "clients", "client name is blank", "SELECT id FROM clients WHERE LENGTH(TRIM(name, CHAR(9)||CHAR(10)||CHAR(11)||CHAR(12)||CHAR(13)||' '))=0"},
 		{"DOCUMENT_TYPE_INVALID", "documents", "document type is not supported", "SELECT id FROM documents WHERE type NOT IN ('jobcard','quotation','invoice')"},
 		{"JOB_CARD_LINK_INVALID", "documents", "jobCardId must reference a jobcard belonging to the same client and cannot be set on a jobcard", "SELECT d.id FROM documents d LEFT JOIN documents linked ON linked.id=d.job_card_id WHERE d.job_card_id IS NOT NULL AND (d.type='jobcard' OR linked.id IS NULL OR linked.type<>'jobcard' OR linked.client_id<>d.client_id)"},
 		{"QUOTATION_LINK_INVALID", "documents", "quotationId must be on an invoice and reference a quotation belonging to the same client", "SELECT d.id FROM documents d LEFT JOIN documents linked ON linked.id=d.quotation_id WHERE d.quotation_id IS NOT NULL AND (d.type<>'invoice' OR linked.id IS NULL OR linked.type<>'quotation' OR linked.client_id<>d.client_id)"},
