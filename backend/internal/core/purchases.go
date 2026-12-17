@@ -103,8 +103,8 @@ func validatePurchaseInput(in PurchaseInput) error {
 		if line.Quantity < 1 || line.Quantity > 1000000 {
 			fields[prefix+".quantity"] = "Must be between 1 and 1,000,000"
 		}
-		if line.UnitCostCents < 0 || (line.Quantity > 0 && line.UnitCostCents > math.MaxInt64/int64(line.Quantity)) {
-			fields[prefix+".unitCostCents"] = "Must be zero or greater and within range"
+		if line.UnitCostCents <= 0 || (line.Quantity > 0 && line.UnitCostCents > math.MaxInt64/int64(line.Quantity)) {
+			fields[prefix+".unitCostCents"] = "Must be positive and within range"
 		}
 		if line.MarkupPercent < 8 || line.MarkupPercent > 10 {
 			fields[prefix+".markupPercent"] = "Must be 8, 9 or 10"
@@ -341,7 +341,7 @@ func (s *Service) SetPurchaseStatus(id, status string) (Purchase, error) {
 	if err != nil {
 		return Purchase{}, err
 	}
-	if current.Status != "draft" && !(current.Status == "ordered" && status == "cancelled") {
+	if current.Status != "draft" && !(current.Status == "ordered" && status == "cancelled") && !(current.Status == "partially_received" && status == "cancelled") {
 		return Purchase{}, appErr(http.StatusConflict, "PURCHASE_STATUS_CONFLICT", "Purchase order cannot make that status transition")
 	}
 	now := nowISO()
@@ -382,8 +382,8 @@ func validatePurchaseLine(line PurchaseLineInput) (PurchaseLineInput, error) {
 	if line.Quantity < 1 || line.Quantity > 1000000 {
 		fields["quantity"] = "Must be between 1 and 1,000,000"
 	}
-	if line.UnitCostCents < 0 || (line.Quantity > 0 && line.UnitCostCents > math.MaxInt64/int64(line.Quantity)) {
-		fields["unitCostCents"] = "Must be zero or greater and within range"
+	if line.UnitCostCents <= 0 || (line.Quantity > 0 && line.UnitCostCents > math.MaxInt64/int64(line.Quantity)) {
+		fields["unitCostCents"] = "Must be positive and within range"
 	}
 	if line.MarkupPercent < 8 || line.MarkupPercent > 10 {
 		fields["markupPercent"] = "Must be 8, 9 or 10"

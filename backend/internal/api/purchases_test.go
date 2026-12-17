@@ -137,3 +137,112 @@ func TestPurchaseOrderHTTPWorkflow(t *testing.T) {
 	}
 	badFilter.Body.Close()
 }
+
+func TestPurchaseReceivingHTTPPostsPartialAndCompleteStock(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1/stock"
+	supplierResponse := do(t, http.MethodPost, base+"/suppliers", `{"name":"Receipt API Supplier"}`, jsonHdr)
+	var supplier core.Supplier
+	if err := json.NewDecoder(supplierResponse.Body).Decode(&supplier); err != nil {
+		t.Fatal(err)
+	}
+	supplierResponse.Body.Close()
+	payload := `{"supplierId":"` + supplier.ID + `","orderDate":"2026-12-17","lines":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":10},{"description":"Battery","quantity":1,"unitCostCents":20000,"markupPercent":9}]}`
+	created := do(t, http.MethodPost, base+"/purchases", payload, jsonHdr)
+	var purchase core.Purchase
+	if err := json.NewDecoder(created.Body).Decode(&purchase); err != nil {
+		t.Fatal(err)
+	}
+	created.Body.Close()
+	ordered := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/status", `{"status":"ordered"}`, jsonHdr)
+	if ordered.StatusCode != http.StatusOK {
+		t.Fatalf("order status=%d", ordered.StatusCode)
+	}
+	ordered.Body.Close()
+
+	receivePayload := `{"lines":[{"lineId":"` + purchase.Lines[0].ID + `","quantity":1}]}`
+	req, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/receive", strings.NewReader(receivePayload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "receipt-http-key-001")
+	first, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.StatusCode != http.StatusCreated {
+		t.Fatalf("partial receipt status=%d", first.StatusCode)
+	}
+	var receipt core.PurchaseReceiptResult
+	if err := json.NewDecoder(first.Body).Decode(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	first.Body.Close()
+	if receipt.Purchase.Status != "partially_received" || len(receipt.Items) != 1 || receipt.Purchase.Lines[0].QuantityReceived != 1 {
+		t.Fatalf("partial receipt=%+v", receipt)
+	}
+
+	retryReq, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/receive", strings.NewReader(receivePayload))
+	retryReq.Header.Set("Content-Type", "application/json")
+	retryReq.Header.Set("Idempotency-Key", "receipt-http-key-001")
+	retry, err := http.DefaultClient.Do(retryReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replay core.PurchaseReceiptResult
+	if err := json.NewDecoder(retry.Body).Decode(&replay); err != nil {
+		t.Fatal(err)
+	}
+	retry.Body.Close()
+	if replay.ReceiptID != receipt.ReceiptID || len(replay.Items) != 1 {
+		t.Fatalf("receipt replay=%+v", replay)
+	}
+
+	secondPayload := `{"lines":[{"lineId":"` + purchase.Lines[0].ID + `","quantity":1},{"lineId":"` + purchase.Lines[1].ID + `","quantity":1}]}`
+	secondReq, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/receive", strings.NewReader(secondPayload))
+	secondReq.Header.Set("Content-Type", "application/json")
+	secondReq.Header.Set("Idempotency-Key", "receipt-http-key-002")
+	second, err := http.DefaultClient.Do(secondReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.StatusCode != http.StatusCreated {
+		t.Fatalf("complete receipt status=%d", second.StatusCode)
+	}
+	var completed core.PurchaseReceiptResult
+	if err := json.NewDecoder(second.Body).Decode(&completed); err != nil {
+		t.Fatal(err)
+	}
+	second.Body.Close()
+	if completed.Purchase.Status != "received" || completed.Purchase.Lines[0].QuantityReceived != 2 || completed.Purchase.Lines[1].QuantityReceived != 1 || len(completed.Items) != 2 {
+		t.Fatalf("complete receipt=%+v", completed)
+	}
+
+	receiptsResponse := do(t, http.MethodGet, base+"/purchases/"+purchase.ID+"/receipts", "", nil)
+	var receiptHistory []core.PurchaseReceipt
+	if err := json.NewDecoder(receiptsResponse.Body).Decode(&receiptHistory); err != nil {
+		t.Fatal(err)
+	}
+	receiptsResponse.Body.Close()
+	if len(receiptHistory) != 2 || len(receiptHistory[0].Lines) != 1 || len(receiptHistory[1].Lines) != 2 {
+		t.Fatalf("receipt history=%+v", receiptHistory)
+	}
+	stock := do(t, http.MethodGet, base, "", nil)
+	var items []core.StockItem
+	if err := json.NewDecoder(stock.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	stock.Body.Close()
+	received := 0
+	for _, item := range items {
+		if item.SupplierID == supplier.ID {
+			received += item.QuantityReceived
+		}
+	}
+	if received != 3 {
+		t.Fatalf("received stock quantity=%d, want 3 (%+v)", received, items)
+	}
+	over := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/receive", `{"lines":[{"lineId":"`+purchase.Lines[0].ID+`","quantity":1}]}`, map[string]string{"Content-Type": "application/json", "Idempotency-Key": "receipt-http-key-003"})
+	if over.StatusCode != http.StatusConflict {
+		t.Fatalf("over-receipt status=%d", over.StatusCode)
+	}
+	over.Body.Close()
+}

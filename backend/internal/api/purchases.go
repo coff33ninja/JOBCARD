@@ -124,3 +124,26 @@ func (s *Server) deletePurchaseLine(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, value)
 }
+
+func (s *Server) receivePurchase(w http.ResponseWriter, r *http.Request) {
+	var input core.ReceivePurchaseInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.ReceivePurchase(r.PathValue("id"), input, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) listPurchaseReceipts(w http.ResponseWriter, r *http.Request) {
+	values, err := s.Svc.ListPurchaseReceipts(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}

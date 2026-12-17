@@ -124,6 +124,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "purchase_orders_and_lines",
 		Apply:   migratePurchaseOrdersAndLines,
 	},
+	{
+		Version: 23,
+		Name:    "purchase_receiving_and_stock_links",
+		Apply:   migratePurchaseReceivingAndStockLinks,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1488,6 +1493,133 @@ CREATE TRIGGER IF NOT EXISTS purchase_lines_validate_update BEFORE UPDATE ON pur
 WHEN (SELECT status FROM purchases WHERE id=OLD.purchase_id) <> 'draft'
  OR NEW.id<>OLD.id OR NEW.purchase_id<>OLD.purchase_id OR NEW.quantity_received<>OLD.quantity_received
 BEGIN SELECT RAISE(ABORT,'ordered purchase lines are immutable'); END;
+`)
+	return err
+}
+
+func ensureColumn(q queryer, table, column, definition string) error {
+	rows, err := q.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	_, err = q.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition)
+	return err
+}
+
+func migratePurchaseReceivingAndStockLinks(q queryer) error {
+	if err := ensureColumn(q, "stock_intakes", "purchase_id", "TEXT REFERENCES purchases(id) ON DELETE RESTRICT"); err != nil {
+		return err
+	}
+	if err := ensureColumn(q, "stock_items", "purchase_line_id", "TEXT REFERENCES purchase_lines(id) ON DELETE RESTRICT"); err != nil {
+		return err
+	}
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS purchase_receipts(
+  id TEXT PRIMARY KEY,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  stock_intake_id TEXT NOT NULL UNIQUE REFERENCES stock_intakes(id) ON DELETE RESTRICT,
+  received_at TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_receipts_purchase ON purchase_receipts(purchase_id,received_at);
+CREATE TABLE IF NOT EXISTS purchase_receipt_lines(
+  id TEXT PRIMARY KEY,
+  receipt_id TEXT NOT NULL REFERENCES purchase_receipts(id) ON DELETE RESTRICT,
+  purchase_line_id TEXT NOT NULL REFERENCES purchase_lines(id) ON DELETE RESTRICT,
+  stock_item_id TEXT NOT NULL UNIQUE REFERENCES stock_items(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  applied_at TEXT,
+  UNIQUE(receipt_id,purchase_line_id)
+);
+CREATE TRIGGER IF NOT EXISTS purchase_receipts_validate_insert BEFORE INSERT ON purchase_receipts
+WHEN (SELECT status FROM purchases WHERE id=NEW.purchase_id) NOT IN ('ordered','partially_received')
+BEGIN SELECT RAISE(ABORT,'only ordered purchases can be received'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_receipt_lines_validate_insert BEFORE INSERT ON purchase_receipt_lines
+WHEN NOT EXISTS (
+ SELECT 1 FROM purchase_receipts r JOIN purchase_lines pl ON pl.id=NEW.purchase_line_id
+ JOIN stock_items si ON si.id=NEW.stock_item_id JOIN stock_intakes st ON st.id=r.stock_intake_id
+ WHERE r.id=NEW.receipt_id AND r.purchase_id=pl.purchase_id
+ AND si.purchase_line_id=pl.id AND si.intake_id=st.id AND st.purchase_id=r.purchase_id
+ AND NEW.quantity=si.quantity_received
+)
+BEGIN SELECT RAISE(ABORT,'receipt line does not match its purchase and stock item'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_receipt_lines_apply_once BEFORE UPDATE ON purchase_receipt_lines
+WHEN OLD.applied_at IS NOT NULL OR NEW.id<>OLD.id OR NEW.receipt_id<>OLD.receipt_id
+ OR NEW.purchase_line_id<>OLD.purchase_line_id OR NEW.stock_item_id<>OLD.stock_item_id
+ OR NEW.quantity<>OLD.quantity OR NEW.applied_at IS NULL
+BEGIN SELECT RAISE(ABORT,'receipt line is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_receipts_prevent_update BEFORE UPDATE ON purchase_receipts BEGIN SELECT RAISE(ABORT,'purchase receipts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_receipts_prevent_delete BEFORE DELETE ON purchase_receipts BEGIN SELECT RAISE(ABORT,'purchase receipts are retained'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_receipt_lines_prevent_delete BEFORE DELETE ON purchase_receipt_lines BEGIN SELECT RAISE(ABORT,'purchase receipt lines are retained'); END;
+CREATE TRIGGER IF NOT EXISTS stock_intakes_purchase_link_immutable BEFORE UPDATE ON stock_intakes
+WHEN NEW.purchase_id IS NOT OLD.purchase_id BEGIN SELECT RAISE(ABORT,'stock intake purchase links are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stock_items_purchase_line_immutable BEFORE UPDATE ON stock_items
+WHEN NEW.purchase_line_id IS NOT OLD.purchase_line_id BEGIN SELECT RAISE(ABORT,'stock item purchase line links are immutable'); END;
+DROP TRIGGER IF EXISTS purchases_validate_update;
+CREATE TRIGGER IF NOT EXISTS purchases_validate_update BEFORE UPDATE ON purchases
+WHEN (OLD.status='received' AND NEW.status<>'received')
+ OR (OLD.status='cancelled' AND NEW.status<>'cancelled')
+ OR (OLD.status='ordered' AND NEW.status NOT IN ('ordered','partially_received','received','cancelled'))
+ OR (OLD.status='partially_received' AND NEW.status NOT IN ('partially_received','received','cancelled'))
+ OR (OLD.status='draft' AND NEW.status NOT IN ('draft','ordered','cancelled'))
+ OR (NEW.status='partially_received' AND NOT EXISTS(SELECT 1 FROM purchase_lines WHERE purchase_id=NEW.id AND quantity_received>0))
+ OR (NEW.status='received' AND EXISTS(SELECT 1 FROM purchase_lines WHERE purchase_id=NEW.id AND quantity_received<quantity_ordered))
+ OR (OLD.status<>'draft' AND (NEW.supplier_id<>OLD.supplier_id OR NEW.reference<>OLD.reference OR NEW.order_date<>OLD.order_date OR NEW.currency<>OLD.currency OR NEW.supplier_invoice_number<>OLD.supplier_invoice_number OR NEW.expected_date IS NOT OLD.expected_date OR NEW.notes<>OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.request_fingerprint IS NOT OLD.request_fingerprint OR NEW.created_at<>OLD.created_at))
+BEGIN SELECT RAISE(ABORT,'invalid purchase order update'); END;
+DROP TRIGGER IF EXISTS purchase_lines_validate_update;
+CREATE TRIGGER IF NOT EXISTS purchase_lines_validate_update BEFORE UPDATE ON purchase_lines
+WHEN ((SELECT status FROM purchases WHERE id=OLD.purchase_id)='draft'
+ AND (NEW.id<>OLD.id OR NEW.purchase_id<>OLD.purchase_id OR NEW.quantity_received<>OLD.quantity_received))
+ OR ((SELECT status FROM purchases WHERE id=OLD.purchase_id) IN ('ordered','partially_received')
+ AND NOT (
+   NEW.id=OLD.id AND NEW.purchase_id=OLD.purchase_id
+   AND NEW.description=OLD.description AND NEW.quantity_ordered=OLD.quantity_ordered
+   AND NEW.unit_cost_cents=OLD.unit_cost_cents AND NEW.markup_percent=OLD.markup_percent
+   AND NEW.notes=OLD.notes AND NEW.quantity_received>OLD.quantity_received
+   AND NEW.quantity_received<=NEW.quantity_ordered
+   AND EXISTS (SELECT 1 FROM purchase_receipt_lines rl JOIN purchase_receipts r ON r.id=rl.receipt_id
+               WHERE rl.purchase_line_id=OLD.id AND r.purchase_id=OLD.purchase_id
+               AND rl.quantity=NEW.quantity_received-OLD.quantity_received AND rl.applied_at IS NULL)
+ ))
+ OR (SELECT status FROM purchases WHERE id=OLD.purchase_id) IN ('received','cancelled')
+BEGIN SELECT RAISE(ABORT,'purchase line changes require a draft or verified receipt'); END;
+CREATE TRIGGER IF NOT EXISTS stock_intakes_purchase_link_validate BEFORE INSERT ON stock_intakes
+WHEN NEW.purchase_id IS NOT NULL AND (
+ NEW.source<>'purchase' OR NOT EXISTS(SELECT 1 FROM purchases p WHERE p.id=NEW.purchase_id AND p.supplier_id=NEW.supplier_id AND p.status IN ('ordered','partially_received'))
+)
+BEGIN SELECT RAISE(ABORT,'stock intake purchase link is invalid'); END;
+CREATE TRIGGER IF NOT EXISTS stock_items_purchase_line_validate BEFORE INSERT ON stock_items
+WHEN NEW.purchase_line_id IS NOT NULL AND NOT EXISTS(
+ SELECT 1 FROM purchase_lines pl JOIN stock_intakes st ON st.purchase_id=pl.purchase_id
+ WHERE pl.id=NEW.purchase_line_id AND st.id=NEW.intake_id AND pl.description=NEW.description
+ AND pl.unit_cost_cents=NEW.unit_cost_cents AND pl.markup_percent=NEW.markup_percent
+)
+BEGIN SELECT RAISE(ABORT,'stock item does not match its purchase line'); END;
 `)
 	return err
 }

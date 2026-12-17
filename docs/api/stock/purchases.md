@@ -1,4 +1,4 @@
-﻿# Purchase orders API
+# Purchase orders API
 
 ## ApiClient method
 
@@ -16,16 +16,18 @@ All routes are under `/api/v1/stock/purchases`:
 - `POST /stock/purchases` creates a draft order with a supplier, order date, optional expected date, supplier invoice reference, notes and 1-100 lines. Send an `Idempotency-Key` header for retry safety.
 - `GET /stock/purchases/{id}` returns the order, supplier name, lines and total purchase value in ZAR cents.
 - `PUT /stock/purchases/{id}` updates supplier invoice number, expected date and notes while the order is draft.
-- `POST /stock/purchases/{id}/status` accepts `{ "status": "ordered" }` or `{ "status": "cancelled" }`.
+- `POST /stock/purchases/{id}/status` accepts `{ "status": "ordered" }` or `{ "status": "cancelled" }`; a partially received order may be cancelled to close its outstanding remainder.
 - `POST /stock/purchases/{id}/lines` adds a line to a draft order.
 - `PUT /stock/purchases/{id}/lines/{lineId}` edits a line on a draft order.
 - `DELETE /stock/purchases/{id}/lines/{lineId}` removes a line from a draft order, provided at least one line remains.
+- `GET /stock/purchases/{id}/receipts` lists immutable receipt history and the purchase-line/stock-item links.
+- `POST /stock/purchases/{id}/receive` posts a partial or complete receipt into stock. Requires an `Idempotency-Key` header and body `{ "lines": [{ "lineId": "...", "quantity": 1 }] }`; returns the receipt ID, updated purchase and new stock items.
 
-Line fields are `description`, `quantity`, `unitCostCents`, `markupPercent` (8-10, matching the current stock model), and optional `notes`.
+Line fields are `description`, `quantity`, `unitCostCents`, `markupPercent` (8-10, matching the current stock model); `unitCostCents` must be positive, and optional `notes`.
 
 ## Response
 
-Create and update operations return the complete purchase object, including `reference` (for example `PO-2026-001`), `status`, `supplierName`, `lines`, and `totalCents`. New orders begin as `draft`; received quantities are zero until the separate receiving workflow is implemented.
+Create and update operations return the complete purchase object, including `reference` (for example `PO-2026-001`), `status`, `supplierName`, `lines`, and `totalCents`. New orders begin as `draft`; received quantities are updated only by verified receipt records. Each receipt creates a linked stock intake and stock item rows; the purchase moves to `partially_received` or `received` based on remaining quantities.
 
 ## Errors
 
@@ -33,18 +35,22 @@ Create and update operations return the complete purchase object, including `ref
 - `404 NOT_FOUND` for an unknown supplier, purchase or purchase line.
 - `409 SUPPLIER_ARCHIVED` when creating against an archived supplier.
 - `409 IDEMPOTENCY_KEY_REUSED` when a key is reused with a different request.
-- `409 PURCHASE_NOT_EDITABLE` when editing lines or metadata after ordering/cancellation.
+- `409 PURCHASE_NOT_EDITABLE` when editing lines or metadata after ordering, partial receipt or cancellation.
 - `409 PURCHASE_STATUS_CONFLICT` for invalid or stale lifecycle transitions.
+- `409 PURCHASE_NOT_RECEIVABLE` when the purchase is draft, cancelled or already received.
+- `409 RECEIPT_QUANTITY_EXCEEDED` when the receipt exceeds outstanding ordered quantities.
+- `409 IDEMPOTENCY_KEY_REUSED` when a receipt key is reused for a different payload.
 
 ## Rules and side effects
 
 - Supplier must exist and be active when a purchase is created.
 - Purchase references are generated sequentially per order year and are never reused because purchase records cannot be hard-deleted.
-- Draft orders may be edited; ordered and cancelled orders retain their original lines.
+- Draft orders may be edited; ordered, partially received and cancelled orders retain their original lines. A partially received purchase may be cancelled, retaining already received stock and closing the remaining balance.
 - A purchase must retain at least one line.
-- Purchase creation, edits, line changes and status transitions write audit events in the same database transaction.
+- Purchase creation, edits, line changes, status transitions and receipts write audit events in the same database transaction.
+- Receiving requires an idempotency key, creates one stock intake per receipt, links every stock item to its purchase line, and records an immutable receipt/receipt-line history. Partial receipts are supported; the same line can be received again only up to its outstanding quantity.
 - Creation retries with a matching idempotency key return the original purchase; changed-payload key reuse is rejected.
-- This increment does not yet receive stock, create shipments, record supplier payments or change existing stock-intake behavior.
+- This increment does not yet create shipment records, allocate landed courier costs or record supplier invoice payments.
 
 ## Example
 

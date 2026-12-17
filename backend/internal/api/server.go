@@ -72,6 +72,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+v+"/stock/purchases/{id}", s.getPurchase)
 	mux.HandleFunc("PUT "+v+"/stock/purchases/{id}", s.updatePurchase)
 	mux.HandleFunc("POST "+v+"/stock/purchases/{id}/status", s.setPurchaseStatus)
+	mux.HandleFunc("POST "+v+"/stock/purchases/{id}/receive", s.receivePurchase)
+	mux.HandleFunc("GET "+v+"/stock/purchases/{id}/receipts", s.listPurchaseReceipts)
 	mux.HandleFunc("POST "+v+"/stock/purchases/{id}/lines", s.addPurchaseLine)
 	mux.HandleFunc("PUT "+v+"/stock/purchases/{id}/lines/{lineId}", s.updatePurchaseLine)
 	mux.HandleFunc("DELETE "+v+"/stock/purchases/{id}/lines/{lineId}", s.deletePurchaseLine)

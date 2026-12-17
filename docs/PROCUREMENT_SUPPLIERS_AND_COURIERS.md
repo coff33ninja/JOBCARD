@@ -1,6 +1,6 @@
-# Procurement, Suppliers & Couriers ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Design and Capability Gaps
+# Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Migration v22 adds purchase orders and lines. Supplier, courier and courier-service CRUD/archive/restore routes and the draft/order/cancel purchase-order API are implemented with audit events and tests. The Suppliers & Couriers administration view supports supplier/courier CRUD, archive/restore and rate-card management. InventoryView supports selecting an active supplier for a purchase intake or entering a new supplier name. Still missing: purchase receiving into stock, shipment records and costing, supplier invoice/payment tracking, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Migration v22 adds purchase orders and lines; migration v23 adds partial/complete receipt posting into stock with immutable receipt history. Supplier, courier and courier-service CRUD/archive/restore routes and the draft/order/cancel/receive purchase-order API are implemented with audit events and tests. The Suppliers & Couriers administration view supports supplier/courier CRUD, archive/restore and rate-card management. InventoryView supports selecting an active supplier for a purchase intake or entering a new supplier name. Still missing: shipment records and landed-cost allocation, supplier invoice/payment tracking, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -17,15 +17,15 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 | `courier_services` | Pricing model, base/per-kg/per-km/minimum/free-over/fuel surcharge/zone | Rate-card estimates only; not yet used to calculate actual shipment costs |
 | `purchases` / `purchase_lines` | Supplier, PO reference, dates, lifecycle, ordered/received quantities, unit cost and markup | Draft/order/cancel API exists; receiving and shipment linkage remain open |
 | `stock_intakes` | `source`, `supplier` text snapshot, nullable `supplier_id`, `couriered`, `courier_cost_cents`, `created_at` | Legacy names backfilled and new purchases linked; one courier charge for the whole intake |
-| `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“10, `courier_allocated_cents` | No serial, no reorder level, no category; supplier is inherited from intake |
+| `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ10, `courier_allocated_cents` | No serial, no reorder level, no category; supplier is inherited from intake |
 | `stock_allocations` | `item_id`, `client_id`, `quantity`, `courier_cost_cents`, `invoice_id` | No reservation before allocation |
 | `stock_invoice_links` | `client_id` PK, `invoice_id` | One open draft per client |
 
 Relevant code:
 
-- `backend/internal/core/stock.go` ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â `ensureStockTables`, `CreateStockIntake`, `allocateCourierCost`, `stockInvoiceLines`
-- `backend/internal/api/server.go` ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â `/stock` routes
-- `src/views/InventoryView.tsx` ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â intake form and inventory table
+- `backend/internal/core/stock.go` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â `ensureStockTables`, `CreateStockIntake`, `allocateCourierCost`, `stockInvoiceLines`
+- `backend/internal/api/server.go` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â `/stock` routes
+- `src/views/InventoryView.tsx` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â intake form and inventory table
 
 Consequences of the current model:
 
@@ -160,7 +160,7 @@ CREATE INDEX IF NOT EXISTS idx_purchase_lines_purchase ON purchase_lines(purchas
 
 `purchase_lines.stock_item_id` links a received line to the inventory row it produced. `quantity_received < quantity_ordered` supports backorders.
 
-Note: `stock_items.markup_percent` currently rejects anything outside 8ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“10. Relaxing that needs a table rebuild in SQLite because the `CHECK` is part of the table definition. Do it once, with a copy-and-rename migration, and keep 10 as the default.
+Note: `stock_items.markup_percent` currently rejects anything outside 8ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ10. Relaxing that needs a table rebuild in SQLite because the `CHECK` is part of the table definition. Do it once, with a copy-and-rename migration, and keep 10 as the default.
 
 ### 2.4 Shipments
 
@@ -300,7 +300,7 @@ CREATE TABLE IF NOT EXISTS stock_reservations(
 );
 ```
 
-Available-to-promise = available ÃƒÂ¢Ã‹â€ Ã¢â‚¬â„¢ reserved. Allocation consumes the reservation instead of creating a second one.
+Available-to-promise = available ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¹ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ reserved. Allocation consumes the reservation instead of creating a second one.
 
 ### 2.10 Link documents to the purchase
 
@@ -319,10 +319,10 @@ Safe in SQLite: nullable, no default rewrite.
 | Model | Use when | Formula |
 |---|---|---|
 | `flat` | One box, any contents | `cost = base_cents` |
-| `per_kg` | Courier quotes by mass | `cost = base + ceil(kg) ÃƒÆ’Ã¢â‚¬â€ per_kg` |
-| `per_km` | Local run or own vehicle | `cost = base + km ÃƒÆ’Ã¢â‚¬â€ per_km` |
+| `per_kg` | Courier quotes by mass | `cost = base + ceil(kg) ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â per_kg` |
+| `per_km` | Local run or own vehicle | `cost = base + km ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â per_km` |
 | `zone` | National rate card | Look up `zone` on the service |
-| `percent_value` | Insured shipment | `cost = value ÃƒÆ’Ã¢â‚¬â€ rate` |
+| `percent_value` | Insured shipment | `cost = value ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â rate` |
 | `manual` | Invoice differs from the card | Enter the invoice amount |
 
 Allocation of a shipment cost across lines:
@@ -350,7 +350,7 @@ Per unit, before markup:
 
 ```text
 landed_unit_cents =
-    purchase_unit_cost_cents ÃƒÆ’Ã¢â‚¬â€ exchange_rate
+    purchase_unit_cost_cents ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â exchange_rate
   + allocated_freight_cents / quantity
   + allocated_other_costs_cents / quantity
   + (import VAT or duty, if recorded)
@@ -360,16 +360,16 @@ Selling price stays `applyMarkup(landed_unit_cents, markup_percent)`, rounded ha
 
 Worked examples using real rows:
 
-**Tertia SSD** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â cost R899.09, one of two lines, courier R75 charged to the client separately.
+**Tertia SSD** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â cost R899.09, one of two lines, courier R75 charged to the client separately.
 
 - Absorbed model: `899.09 + 75` split by value gives the SSD about R54 of freight, so landed R953 and a 10% price of R1,048. That is **not** what was invoiced.
-- Pass-through model: landed R899.09 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ R989.00, and a separate R75 courier line. Total R1,064. This matches the invoice.
+- Pass-through model: landed R899.09 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ R989.00, and a separate R75 courier line. Total R1,064. This matches the invoice.
 
-**Tertia HDD** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â cost R345.45 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ R380.00 at 10%. Under the same pass-through model the R75 is not attached to either part.
+**Tertia HDD** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â cost R345.45 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ R380.00 at 10%. Under the same pass-through model the R75 is not attached to either part.
 
-**Lizel battery** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â R1,181.82 already includes courier. Record it as a single cost with `charge_to_client = 0` and no shipment, or as R1,106.82 plus R75 freight. Either produces R1,300.00 at 10%, but only the second records the courier as a separate cost. Prefer the second when the courier invoice exists.
+**Lizel battery** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â R1,181.82 already includes courier. Record it as a single cost with `charge_to_client = 0` and no shipment, or as R1,106.82 plus R75 freight. Either produces R1,300.00 at 10%, but only the second records the courier as a separate cost. Prefer the second when the courier invoice exists.
 
-**Split shipment** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â one order, two deliveries: R120 courier for the SSD, R60 for the HDD. With `shipments` and `shipment_lines`, each part carries its real R120 or R60 instead of a value-weighted average.
+**Split shipment** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â one order, two deliveries: R120 courier for the SSD, R60 for the HDD. With `shipments` and `shipment_lines`, each part carries its real R120 or R60 instead of a value-weighted average.
 
 ---
 
@@ -399,20 +399,21 @@ Follow the existing `/api/v1` shape and the `/stock` grouping.
 - `POST /stock/purchases` - creates an idempotent draft purchase and its lines (implemented)
 - `GET /stock/purchases/{id}` - supplier, lines and order total (implemented; receipt/shipment/cost details remain planned)
 - `PUT /stock/purchases/{id}` - updates draft metadata (implemented)
-- `POST /stock/purchases/{id}/status` - orders or cancels a draft/ordered purchase (implemented)
+- `POST /stock/purchases/{id}/status` - orders or cancels a draft, ordered or partially received purchase (implemented)
 - `POST /stock/purchases/{id}/lines` - adds a draft line (implemented)
 - `PUT /stock/purchases/{id}/lines/{lineId}` - edits a draft line (implemented)
 - `DELETE /stock/purchases/{id}/lines/{lineId}` - removes a draft line if another line remains (implemented)
-- `POST /stock/purchases/{id}/receive` - planned; posts partial/complete receipts into stock
+- `GET /stock/purchases/{id}/receipts` - lists immutable receipt history and stock-item references (implemented)
+- `POST /stock/purchases/{id}/receive` - posts partial/complete receipts into stock with required idempotency key (implemented)
 - `POST /stock/purchases/{id}/shipments` (planned)
 - `POST /stock/purchases/{id}/costs` (planned)
 - `POST /stock/purchases/{id}/mark-paid` (planned)
 ### Inventory
 
-- `POST /stock/items/{id}/adjust` ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â `{ "quantityDelta": -1, "reason": "damaged", "note": "..." }`
+- `POST /stock/items/{id}/adjust` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â `{ "quantityDelta": -1, "reason": "damaged", "note": "..." }`
 - `POST /stock/items/{id}/reserve` / `DELETE /stock/reservations/{id}`
 - `POST /stock/items/{id}/serials`
-- `POST /stock/returns` ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â supplier return and credit
+- `POST /stock/returns` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â supplier return and credit
 
 `POST /stock/intakes` stays. It becomes the shortcut for "simple purchase, one delivery", and internally writes a `purchases` row with one line and one shipment.
 
@@ -450,7 +451,7 @@ Delivery
   [x] Charge to client as a separate line     Client charge R [ 75.00 ]
 ```
 
-Changing `Basis` recalculates the preview line "SSD landed R899.09 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ sells R989.00". The preview must match what `stockInvoiceLines` will write, or the form and the backend will disagree.
+Changing `Basis` recalculates the preview line "SSD landed R899.09 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ sells R989.00". The preview must match what `stockInvoiceLines` will write, or the form and the backend will disagree.
 
 ### Inventory table
 
@@ -460,15 +461,15 @@ Actions per row: Adjust, Reserve, View serials, Allocate (existing).
 
 ### New screens
 
-- **Suppliers** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â list with outstanding balance and last purchase date; detail with purchase history.
-- **Couriers** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â rate cards per service.
-- **Purchases** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â list with status (`ordered`, awaiting, received, unpaid); detail with timeline of shipments and costs.
+- **Suppliers** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â list with outstanding balance and last purchase date; detail with purchase history.
+- **Couriers** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â rate cards per service.
+- **Purchases** ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â list with status (`ordered`, awaiting, received, unpaid); detail with timeline of shipments and costs.
 
 Keep these as drawers inside Inventory rather than new sidebar items if you want to limit navigation. The app currently has 6 views; suppliers and couriers do not each deserve a sidebar entry.
 
 ### Job card
 
-Show a "Parts" block: `Ordered 12 Nov Ãƒâ€šÃ‚Â· Courier: The Courier Guy Ãƒâ€šÃ‚Â· Waybill TC123456789 Ãƒâ€šÃ‚Â· Expected 14 Nov`. This answers "where is the client's part" without opening Inventory.
+Show a "Parts" block: `Ordered 12 Nov ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Courier: The Courier Guy ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Waybill TC123456789 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Expected 14 Nov`. This answers "where is the client's part" without opening Inventory.
 
 ---
 
@@ -498,7 +499,7 @@ Migration v22 is registered in the append-only `schemaMigrations` ledger. It cre
 
 Ordered by what I would build first for a one-person repair business. Effort is relative, not in days.
 
-### Tier 1 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â directly reduces money leaking
+### Tier 1 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â directly reduces money leaking
 
 | Capability | Why it matters | Effort |
 |---|---|---|
@@ -506,14 +507,14 @@ Ordered by what I would build first for a one-person repair business. Effort is 
 | Supplier invoice number and paid flag | You currently cannot answer "did I pay the SSD supplier?" | Low |
 | Per-shipment courier cost and basis | Wrong freight allocation silently distorts margin per part | Medium |
 | Pass-through courier | Matches how R75 was actually invoiced on 001 | Low |
-| Markup outside 8ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“10% | Accessories, cables, and at-cost pass-through parts need other rates | Medium (table rebuild) |
+| Markup outside 8ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ10% | Accessories, cables, and at-cost pass-through parts need other rates | Medium (table rebuild) |
 | Stock adjustments | Damaged or used-for-testing parts stay "available" and get sold twice | Low |
 | Low-stock threshold | Prevents quoting a part you no longer have | Low |
 | Payment method plus proof | Already designed in the companion doc | Medium |
 | Bank CSV import and matching | You reconcile FNB notices by hand; amount + reference matching would do most of it | Medium |
 | Client statement with aging | One PDF listing invoices, payments, and 30/60/90 buckets per client | Medium |
 
-### Tier 2 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â removes manual work and disputes
+### Tier 2 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â removes manual work and disputes
 
 | Capability | Why it matters | Effort |
 |---|---|---|
@@ -530,7 +531,7 @@ Ordered by what I would build first for a one-person repair business. Effort is 
 | Quote follow-up reminders | `follow_up_date` exists but nothing surfaces a due list except the panel | Low |
 | Audit log viewer | `audit_log` is written already, but there is no screen | Low |
 
-### Tier 3 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â structural, only when volume justifies it
+### Tier 3 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â structural, only when volume justifies it
 
 | Capability | Why it matters | Effort |
 |---|---|---|
@@ -554,14 +555,14 @@ Ordered by what I would build first for a one-person repair business. Effort is 
 ## 10. Suggested build order
 
 1. `suppliers` + `couriers` + `courier_services`, and switch the intake form to dropdowns.
-2. `purchases` + `purchase_lines` API foundation is implemented in migration v22; next add receiving and shipments, then adapt the simple intake path to create a linked purchase without changing its stock results.
+2. `purchases` + `purchase_lines` API foundation is implemented in migration v22. Migration v23 adds partial/complete receipt posting into stock. Next add shipment records and landed-cost allocation, then adapt the simple intake path to create a linked purchase without changing its stock results.
 3. `purchase_costs`, pass-through courier, and the markup constraint relaxation.
 4. `stock_adjustments` + low-stock threshold.
 5. Payment proofs and Cash/EFT markings (companion doc), because it touches the same invoice UI.
 6. Bank CSV import and client statements.
 7. Serials, returns, reservations, and job profitability.
 
-Steps 1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“4 do not change any issued document or existing stock row.
+Steps 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ4 do not change any issued document or existing stock row.
 
 ---
 
