@@ -49,6 +49,9 @@ import {
   PurchaseShipment,
   PurchaseShipmentInput,
   PurchaseShipmentStatus,
+  SupplierInvoice,
+  SupplierInvoiceInput,
+  SupplierPaymentInput,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -233,6 +236,27 @@ const PurchaseShipmentSchema = z.object({
   })),
   allocations: z.array(z.object({
     stockItemId: z.string(), description: z.string(), quantity: z.number().int(), allocatedCents: z.number(),
+  })),
+});
+
+
+const SupplierInvoiceSchema = z.object({
+  id: z.string(), supplierId: z.string(), supplierName: z.string(), purchaseId: z.string(),
+  purchaseReference: z.string(), invoiceNumber: z.string(), invoiceDate: z.string(), dueDate: z.string(),
+  currency: z.literal('ZAR'), subtotalCents: z.number(), taxCents: z.number(), totalCents: z.number(),
+  paidCents: z.number(), balanceCents: z.number(),
+  status: z.enum(['unpaid', 'partially_paid', 'paid', 'voided']), notes: z.string(), voidReason: z.string(),
+  createdAt: z.string(), updatedAt: z.string(),
+  payments: z.array(z.object({
+    id: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), date: z.string(),
+    amountCents: z.number(), method: z.enum(['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other']),
+    reference: z.string(), notes: z.string(), createdAt: z.string(),
+  })),
+  events: z.array(z.object({
+    id: z.string(), supplierInvoiceId: z.string(),
+    fromStatus: z.enum(['unpaid', 'partially_paid', 'paid', 'voided']).nullable(),
+    toStatus: z.enum(['unpaid', 'partially_paid', 'paid', 'voided']),
+    note: z.string(), occurredAt: z.string(),
   })),
 });
 
@@ -624,6 +648,33 @@ export class HttpApi implements ApiClient {
     return this.request('/stock/shipments/' + encodeURIComponent(id) + '/status', {
       method: 'POST', body: JSON.stringify({ status, note }),
     }, PurchaseShipmentSchema);
+  }
+
+
+  async listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]> {
+    return this.request('/stock/suppliers/' + encodeURIComponent(supplierId) + '/invoices', { method: 'GET' }, z.array(SupplierInvoiceSchema));
+  }
+
+  async listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]> {
+    return this.request('/stock/purchases/' + encodeURIComponent(purchaseId) + '/supplier-invoices', { method: 'GET' }, z.array(SupplierInvoiceSchema));
+  }
+
+  async createSupplierInvoice(purchaseId: string, input: SupplierInvoiceInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    return this.request('/stock/purchases/' + encodeURIComponent(purchaseId) + '/supplier-invoices', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, SupplierInvoiceSchema);
+  }
+
+  async addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/payments', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, SupplierInvoiceSchema);
+  }
+
+  async voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice> {
+    return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/void', {
+      method: 'POST', body: JSON.stringify({ reason }),
+    }, SupplierInvoiceSchema);
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

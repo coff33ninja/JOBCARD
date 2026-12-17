@@ -187,3 +187,66 @@ func (s *Server) setPurchaseShipmentStatus(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, value)
 }
+
+func (s *Server) listPurchaseSupplierInvoices(w http.ResponseWriter, r *http.Request) {
+	values, err := s.Svc.ListPurchaseSupplierInvoices(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) createPurchaseSupplierInvoice(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierInvoiceInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.CreateSupplierInvoice(r.PathValue("id"), input, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) listSupplierInvoices(w http.ResponseWriter, r *http.Request) {
+	values, err := s.Svc.ListSupplierInvoices(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) addSupplierInvoicePayment(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierPaymentInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	input.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	value, err := s.Svc.AddSupplierPayment(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) voidSupplierInvoice(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.VoidSupplierInvoice(r.PathValue("id"), input.Reason)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}

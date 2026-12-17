@@ -218,7 +218,7 @@ export const ProcurementAdminView: React.FC = () => {
           <div className="rounded-lg bg-indigo-100 p-2 text-indigo-700">{tab === 'purchases' ? <ShoppingCart className="h-6 w-6" /> : <Truck className="h-6 w-6" />}</div>
           <div>
             <h1 className="text-2xl font-bold text-slate-900">{tab === 'purchases' ? 'Purchase management' : 'Suppliers & couriers'}</h1>
-            <p className="mt-1 text-sm text-slate-500">{tab === 'purchases' ? 'Manage supplier orders, partial receipts, courier waybills and landed stock costs.' : 'Manage supplier records, courier companies and their rate cards. Archived records remain linked to historical purchases.'}</p>
+            <p className="mt-1 text-sm text-slate-500">{tab === 'purchases' ? 'Manage supplier orders, receipts, courier waybills, landed stock costs and supplier payments.' : 'Manage supplier records, courier companies and their rate cards. Archived records remain linked to historical purchases.'}</p>
           </div>
         </div>
         {tab !== 'purchases' && <button type="button" onClick={() => void load()} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><RefreshCw className="h-4 w-4" /> Refresh</button>}

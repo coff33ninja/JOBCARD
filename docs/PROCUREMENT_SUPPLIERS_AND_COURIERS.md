@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Migration v22 adds purchase orders and lines; migration v23 adds partial/complete receipt posting into stock with immutable receipt history; migration v24 adds shipment tracking, immutable status history and transactional value-weighted landed-cost allocation. Supplier, courier and courier-service CRUD/archive/restore routes and the draft/order/cancel/receive purchase-order API are implemented with audit events and tests. The Suppliers & Couriers administration view supports supplier/courier CRUD, archive/restore and rate-card management. InventoryView supports selecting an active supplier for a purchase intake or entering a new supplier name. The Procurement administration now includes a Purchases tab with draft order editing, order lifecycle, partial receiving, courier shipment tracking, status history and landed-cost visibility. Still missing: supplier invoice/payment tracking, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migrations v21-v25 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, value-weighted landed costs, supplier invoices and append-only supplier payments. Supplier, courier, courier-service, purchase, shipment, invoice and payment APIs are implemented with audit/idempotency coverage. The Procurement Purchases tab includes order editing, receiving, courier tracking, invoice creation, partial/final payments, balances and void history. Still missing: invoice/payment file attachments, payment reversals/refunds, credit notes, line-level invoice reconciliation, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -12,10 +12,10 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 
 | Table | Columns that matter here | Limitation |
 |---|---|---|
-| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | Master-data UI/API exist; no supplier invoice/payment ledger |
-| `couriers` | Name, phone, email, account reference, tracking URL, notes, archive timestamps | Master-data UI/API exist; no shipment records or tracking integration |
-| `courier_services` | Pricing model, base/per-kg/per-km/minimum/free-over/fuel surcharge/zone | Rate-card estimates only; not yet used to calculate actual shipment costs |
-| `purchases` / `purchase_lines` | Supplier, PO reference, dates, lifecycle, ordered/received quantities, unit cost and markup | Draft/order/cancel API exists; receiving and shipment linkage remain open |
+| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | Master-data UI/API and migration v25 invoice/payment ledger exist; file attachments and reversal/credit workflows remain open |
+| `couriers` | Name, phone, email, account reference, tracking URL, notes, archive timestamps | Master-data UI/API and purchase shipment records exist; automatic carrier event polling/webhooks are not integrated |
+| `courier_services` | Pricing model, base/per-kg/per-km/minimum/free-over/fuel surcharge/zone | Actual freight is entered per shipment and allocated by value; rate-card estimates do not yet calculate the booked charge |
+| `purchases` / `purchase_lines` | Supplier, PO reference, dates, lifecycle, ordered/received quantities, unit cost and markup | Draft/order/cancel, receiving, shipment and supplier invoice/payment workflows are implemented |
 | `stock_intakes` | `source`, `supplier` text snapshot, nullable `supplier_id`, `couriered`, `courier_cost_cents`, `created_at` | Legacy names backfilled and new purchases linked; one courier charge for the whole intake |
 | `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ10, `courier_allocated_cents` | No serial, no reorder level, no category; supplier is inherited from intake |
 | `stock_allocations` | `item_id`, `client_id`, `quantity`, `courier_cost_cents`, `invoice_id` | No reservation before allocation |
@@ -29,12 +29,12 @@ Relevant code:
 
 Consequences of the current model:
 
-1. Purchases now link to a shared supplier master record and retain the original supplier-name snapshot. There is still no supplier invoice/payment ledger or "last paid" tracking; payment terms are reference data only.
+1. Purchases link to a shared supplier master record and retain the original supplier-name snapshot. Migration v25 adds supplier invoice and append-only payment records with unpaid/partial/paid status, paid totals and outstanding balances. Payment terms provide the default due date; supplier invoice file attachments and payment-proof uploads remain open.
 2. One courier charge covers the whole intake. If half the order is collected and half is delivered, or two couriers are used, the cost cannot be represented.
 3. Courier is always split **pro-rata by item value**. A R899 SSD absorbs 72% of the freight even when the R345 HDD is the heavy item. That distorts margin per part.
 4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
 5. Markup is restricted to 8, 9, or 10 percent by a `CHECK` constraint. A pass-through part at cost, or an accessory at 25%, cannot be recorded.
-6. No purchase order, supplier invoice number, or payment status. You cannot tell whether a supplier has been paid.
+6. Purchase orders and supplier invoice/payment status are now recorded. Remaining gaps are supplier invoice/payment attachments, payment reversals/refunds, credit notes and invoice-line reconciliation.
 7. No returns, credits, damaged stock, or stock counts. A part used for testing stays "available" forever.
 8. No serial numbers, so warranty on a specific SSD or battery cannot be traced.
 
@@ -123,7 +123,7 @@ Two options:
 Recommendation: **B**, then treat `stock_intakes` as the posting record that `purchases` creates. This keeps the existing allocation code untouched and gives room for multi-line, multi-shipment orders.
 
 ```sql
--- Target design excerpt. Migration v22 implements the core fields; receipt/shipment/payment columns are future increments.\nCREATE TABLE IF NOT EXISTS purchases(
+-- Target design excerpt. Migrations v22-v25 implement purchase lines, receipts, shipments, supplier invoices and supplier payments.\nCREATE TABLE IF NOT EXISTS purchases(
   id                     TEXT PRIMARY KEY,
   supplier_id            TEXT REFERENCES suppliers(id),
   reference              TEXT NOT NULL DEFAULT '',   -- your order reference
@@ -504,7 +504,7 @@ Ordered by what I would build first for a one-person repair business. Effort is 
 | Capability | Why it matters | Effort |
 |---|---|---|
 | Supplier and courier records | Stops free-text drift ("Parts Shop" vs "parts shop") and gives purchase history | Low |
-| Supplier invoice number and paid flag | You currently cannot answer "did I pay the SSD supplier?" | Low |
+| Supplier invoice and payment ledger | Track unpaid/partially paid/paid state, paid amount and outstanding balance; attachments and reversals remain open | Implemented in migration v25 |
 | Per-shipment courier cost and basis | Wrong freight allocation silently distorts margin per part | Medium |
 | Pass-through courier | Matches how R75 was actually invoiced on 001 | Low |
 | Markup outside 8ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ10% | Accessories, cables, and at-cost pass-through parts need other rates | Medium (table rebuild) |
@@ -579,7 +579,7 @@ Steps 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å
 | Serial tracking for every item? | Only when a serial exists; never require it |
 | Stock valuation method | Weighted average of landed cost; FIFO only if you start holding real volume |
 | Multi-currency | Store `exchange_rate` now, expose the UI later |
-| Where do supplier invoices live? | `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/`, same storage rules as payment proofs |
+| Where do supplier invoices live? | Invoice/payment metadata is in `supplier_invoices` and `supplier_payments`; planned private files use `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/` with payment-proof storage rules. Uploads are not implemented yet. |
 
 
 ## Stock intake supplier selection: 17 December 2026
@@ -588,7 +588,7 @@ The InventoryView stock-purchase form now loads active supplier master records a
 
 The selected supplier ID is sent with the stock-intake request and persists on the resulting stock item. Browser acceptance against an isolated database selected an existing supplier, recorded a purchase, and verified the stock item retained that exact supplier ID and name. MockApi and real HttpApi contract tests cover explicit supplier-ID linking; mismatch rejection remains covered by the procurement API tests.
 
-Purchase order and line API foundation was added in migration v22. It supports draft creation, sequential PO references, supplier/date/line validation, idempotent create retries, draft metadata and line editing, ordering/cancellation, audit events and filtering. Receiving stock, supplier invoice/payment workflow, shipments, landed-cost allocation, returns/credits, stock adjustments/reservations and serial/warranty tracking remain separate increments.
+Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. The Procurement Purchases tab now integrates order editing, receiving, shipments, supplier invoices, partial/final payments, outstanding balances and void history. Invoice/payment attachments, reversals/refunds, credit notes, invoice-line reconciliation, returns, stock adjustments/reservations and serial/warranty tracking remain separate increments.
 
 ## Shipment tracking and landed-cost posting: 17 December 2026
 
@@ -604,3 +604,22 @@ The actual freight charge is posted when the shipment is marked delivered. In on
 Automated evidence covers the shipment lifecycle, event history, wrong-purchase receipt rejection, duplicate receipt shipment rejection, idempotent retries (including concurrent creation), exact cent allocation, and rollback after an injected audit failure. The backend API, frontend ApiClient/MockApi methods and Procurement Purchases tab are implemented. Tracking links open the courier URL generated from the configured waybill template. Multiple parcels per receipt and non-value allocation bases remain open.
 
 API reference: [shipments.md](api/stock/shipments.md)
+
+## Supplier invoice and payment ledger (migration v25)
+
+Supplier invoices are recorded against an ordered, partially received or fully received purchase. Multiple invoices may be linked to one purchase, while invoice numbers are unique per supplier (case-insensitive). Each invoice records the supplier invoice number, invoice date, due date, subtotal, tax and total in ZAR cents. The invoice total is always subtotal plus tax.
+
+Invoice states are unpaid, partially paid, paid or voided. The API derives paid and outstanding amounts from the immutable supplier payment ledger. Partial payments are supported. A payment cannot exceed the current invoice balance, including under concurrent requests. Payment creation, invoice status transition, status history and audit event commit in one transaction. Matching idempotency-key retries return the original result; changed-payload reuse is rejected.
+
+Supplier payments are append-only and retain date, amount, method, reference and notes. Supported methods are Cash, EFT, Card, SnapScan, Zapper and Other. Only an unpaid invoice with no payments can be voided. A required void reason is retained on the invoice and in its immutable status history; repeating the same void reason is safe, while changing the reason conflicts.
+
+The Procurement Purchases tab can create invoices, display totals/paid/outstanding amounts, record partial or final payments, show payment and status history, and void unpaid invoices. The due date defaults from the supplier's configured payment terms but remains editable.
+
+API routes:
+- GET /api/v1/stock/suppliers/{id}/invoices
+- GET /api/v1/stock/purchases/{id}/supplier-invoices
+- POST /api/v1/stock/purchases/{id}/supplier-invoices
+- POST /api/v1/stock/supplier-invoices/{id}/payments
+- POST /api/v1/stock/supplier-invoices/{id}/void
+
+Not included in this increment: supplier invoice PDF/file attachments, payment-proof uploads, payment reversals/refunds, credit notes, line-level invoice reconciliation, and payments allocated across multiple invoices. These remain separate financial/document workflows; payments and invoices cannot be edited or deleted to conceal history.

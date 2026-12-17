@@ -47,6 +47,9 @@ import {
   PurchaseShipment,
   PurchaseShipmentInput,
   PurchaseShipmentStatus,
+  SupplierInvoice,
+  SupplierInvoiceInput,
+  SupplierPaymentInput,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -147,6 +150,11 @@ export interface ApiClient {
   listPurchaseShipments(id: string): Promise<PurchaseShipment[]>;
   createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment>;
   setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note?: string): Promise<PurchaseShipment>;
+  listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]>;
+  listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]>;
+  createSupplierInvoice(purchaseId: string, input: SupplierInvoiceInput, idempotencyKey: string): Promise<SupplierInvoice>;
+  addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice>;
+  voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice>;
   listServices(includeInactive?: boolean): Promise<CatalogueService[]>;
   listServiceCategories(): Promise<ServiceCategory[]>;
   createService(input: CreateCatalogueServiceInput): Promise<CatalogueService>;

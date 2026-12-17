@@ -49,6 +49,9 @@ import {
   PurchaseShipment,
   PurchaseShipmentInput,
   PurchaseShipmentStatus,
+  SupplierInvoice,
+  SupplierInvoiceInput,
+  SupplierPaymentInput,
   Contract,
   ContractDocument,
   ContractDocumentKind,
@@ -83,6 +86,9 @@ export class MockApi implements ApiClient {
   private readonly purchaseIdempotency = new Map<string, { fingerprint: string; purchaseId: string }>();
   private readonly receiptIdempotency = new Map<string, { fingerprint: string; result: PurchaseReceiptResult }>();
   private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
+  private supplierInvoices: SupplierInvoice[] = [];
+  private readonly supplierInvoiceIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
+  private readonly supplierPaymentIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
@@ -912,6 +918,110 @@ export class MockApi implements ApiClient {
       return JSON.parse(JSON.stringify(shipment));
     }
     throw new ApiError(404, 'NOT_FOUND', 'Shipment not found');
+  }
+
+
+  async listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]> {
+    return JSON.parse(JSON.stringify(this.supplierInvoices.filter((invoice) => invoice.supplierId === supplierId).sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate))));
+  }
+
+  async listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]> {
+    if (!this.purchases.some((purchase) => purchase.id === purchaseId)) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    return JSON.parse(JSON.stringify(this.supplierInvoices.filter((invoice) => invoice.purchaseId === purchaseId).sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate))));
+  }
+
+  async createSupplierInvoice(purchaseId: string, input: SupplierInvoiceInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const fingerprint = JSON.stringify({ purchaseId, input });
+    const previous = this.supplierInvoiceIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This key was used for a different supplier invoice');
+      const existing = this.supplierInvoices.find((invoice) => invoice.id === previous.invoiceId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'Original supplier invoice no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    const purchase = this.purchases.find((item) => item.id === purchaseId);
+    if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    if (!['ordered', 'partially_received', 'received'].includes(purchase.status)) throw new ApiError(409, 'PURCHASE_NOT_INVOICEABLE', 'Purchase must be ordered or received');
+    const supplier = this.suppliers.find((item) => item.id === purchase.supplierId);
+    if (!supplier) throw new ApiError(404, 'NOT_FOUND', 'Supplier not found');
+    const number = input.invoiceNumber.trim();
+    const total = input.subtotalCents + input.taxCents;
+    if (!number || !/^\d{4}-\d{2}-\d{2}$/.test(input.invoiceDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate) ||
+      input.dueDate < input.invoiceDate || !Number.isSafeInteger(input.subtotalCents) || !Number.isSafeInteger(input.taxCents) || input.subtotalCents < 0 || input.taxCents < 0 || !Number.isSafeInteger(total) || total <= 0) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invoice number, dates and a positive total are required');
+    }
+    if (this.supplierInvoices.some((invoice) => invoice.supplierId === supplier.id && invoice.invoiceNumber.toLowerCase() === number.toLowerCase())) {
+      throw new ApiError(409, 'SUPPLIER_INVOICE_NUMBER_EXISTS', 'This supplier invoice number is already recorded');
+    }
+    const now = new Date().toISOString();
+    const id = 'mock-supplier-invoice-' + Date.now() + '-' + this.nextMockId++;
+    const invoice: SupplierInvoice = {
+      id, supplierId: supplier.id, supplierName: supplier.name, purchaseId, purchaseReference: purchase.reference,
+      invoiceNumber: number, invoiceDate: input.invoiceDate, dueDate: input.dueDate, currency: 'ZAR',
+      subtotalCents: input.subtotalCents, taxCents: input.taxCents, totalCents: total, paidCents: 0,
+      balanceCents: total, status: 'unpaid', notes: input.notes.trim(), voidReason: '', createdAt: now, updatedAt: now,
+      payments: [], events: [{ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: id, fromStatus: null, toStatus: 'unpaid', note: 'Invoice recorded', occurredAt: now }],
+    };
+    this.supplierInvoices.push(invoice);
+    this.supplierInvoiceIdempotency.set(key, { fingerprint, invoiceId: id });
+    return JSON.parse(JSON.stringify(invoice));
+  }
+
+  async addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const fingerprint = JSON.stringify({ invoiceId, input });
+    const previous = this.supplierPaymentIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This key was used for a different supplier payment');
+      const existing = this.supplierInvoices.find((invoice) => invoice.id === previous.invoiceId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'Original supplier invoice no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    if (invoice.status === 'voided') throw new ApiError(409, 'SUPPLIER_INVOICE_VOIDED', 'Cannot pay a voided supplier invoice');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || !Number.isInteger(input.amountCents) || input.amountCents <= 0) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid date and positive amount are required');
+    if (!['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other'].includes(input.method)) throw new ApiError(400, 'VALIDATION_FAILED', 'Unsupported supplier payment method');
+    if (input.amountCents > invoice.balanceCents) throw new ApiError(422, 'SUPPLIER_OVERPAYMENT_REJECTED', 'Payment exceeds the outstanding supplier invoice balance');
+    const now = new Date().toISOString();
+    const payment: SupplierInvoice['payments'][number] = {
+      id: 'mock-supplier-payment-' + Date.now() + '-' + this.nextMockId++, supplierInvoiceId: invoice.id,
+      supplierId: invoice.supplierId, date: input.date, amountCents: input.amountCents,
+      method: input.method, reference: input.reference.trim(), notes: input.notes.trim(), createdAt: now,
+    };
+    invoice.payments.push(payment);
+    invoice.paidCents += payment.amountCents;
+    invoice.balanceCents -= payment.amountCents;
+    const fromStatus = invoice.status;
+    invoice.status = invoice.balanceCents === 0 ? 'paid' : 'partially_paid';
+    invoice.updatedAt = now;
+    invoice.events.push({
+      id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id,
+      fromStatus, toStatus: invoice.status, note: invoice.status === 'paid' ? 'Invoice fully paid' : 'Payment recorded', occurredAt: now,
+    });
+    this.supplierPaymentIdempotency.set(key, { fingerprint, invoiceId });
+    return JSON.parse(JSON.stringify(invoice));
+  }
+
+  async voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice> {
+    const invoice = this.supplierInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+    const note = reason.trim();
+    if (!note || note.length > 1000) throw new ApiError(400, 'VALIDATION_FAILED', 'A reason is required');
+    if (invoice.status === 'voided') {
+      if (invoice.voidReason === note) return JSON.parse(JSON.stringify(invoice));
+      throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_VOIDABLE', 'Supplier invoice is already voided for a different reason');
+    }
+    if (invoice.status !== 'unpaid' || invoice.paidCents !== 0) throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_VOIDABLE', 'Only unpaid supplier invoices can be voided');
+    const now = new Date().toISOString();
+    invoice.status = 'voided';
+    invoice.voidReason = note;
+    invoice.updatedAt = now;
+    invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id, fromStatus: 'unpaid', toStatus: 'voided', note, occurredAt: now });
+    return JSON.parse(JSON.stringify(invoice));
   }
 
   async listServices(includeInactive = false): Promise<CatalogueService[]> {

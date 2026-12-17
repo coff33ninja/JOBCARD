@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier,
+  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentMethod,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -27,7 +27,8 @@ function StatusPill({ status }: { status: string }) {
     partially_received: 'bg-amber-50 text-amber-800', received: 'bg-emerald-50 text-emerald-700',
     cancelled: 'bg-rose-50 text-rose-700', booked: 'bg-slate-100 text-slate-700',
     in_transit: 'bg-blue-50 text-blue-700', delivered: 'bg-emerald-50 text-emerald-700',
-    exception: 'bg-amber-50 text-amber-800',
+    exception: 'bg-amber-50 text-amber-800', unpaid: 'bg-amber-50 text-amber-800',
+    partially_paid: 'bg-blue-50 text-blue-700', paid: 'bg-emerald-50 text-emerald-700', voided: 'bg-rose-50 text-rose-700',
   };
   return <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${styles[status] || 'bg-slate-100 text-slate-700'}`}>{status.replaceAll('_', ' ')}</span>;
 }
@@ -35,6 +36,12 @@ function StatusPill({ status }: { status: string }) {
 function dateTime(value: string) {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+function addDays(date: string, days: number) {
+  const parsed = new Date(date + 'T12:00:00');
+  parsed.setDate(parsed.getDate() + Math.max(0, days));
+  return parsed.toISOString().slice(0, 10);
 }
 
 export const PurchasesView: React.FC = () => {
@@ -46,6 +53,13 @@ export const PurchasesView: React.FC = () => {
   const [selected, setSelected] = useState<Purchase | null>(null);
   const [receipts, setReceipts] = useState<PurchaseReceipt[]>([]);
   const [shipments, setShipments] = useState<PurchaseShipment[]>([]);
+  const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>([]);
+  const [invoiceForm, setInvoiceForm] = useState<SupplierInvoiceInput>({ invoiceNumber: '', invoiceDate: getTodayISO(), dueDate: addDays(getTodayISO(), 30), subtotalCents: 0, taxCents: 0, notes: '' });
+  const [invoiceKey, setInvoiceKey] = useState(() => keyFor('supplier-invoice'));
+  const [paymentForm, setPaymentForm] = useState<SupplierPaymentInput>({ date: getTodayISO(), amountCents: 0, method: 'EFT', reference: '', notes: '' });
+  const [paymentAmount, setPaymentAmount] = useState('0.00');
+  const [paymentKey, setPaymentKey] = useState(() => keyFor('supplier-payment'));
+  const [payingInvoiceId, setPayingInvoiceId] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -67,7 +81,7 @@ export const PurchasesView: React.FC = () => {
 
   const loadDetails = useCallback(async (purchase: Purchase | null) => {
     if (!purchase) {
-      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]);
+      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]);
       return;
     }
     setSelected(purchase); setSelectedId(purchase.id);
@@ -76,18 +90,28 @@ export const PurchasesView: React.FC = () => {
       expectedDate: purchase.expectedDate || '',
       notes: purchase.notes,
     });
-    const [receiptRows, shipmentRows] = await Promise.all([
+    const [receiptRows, shipmentRows, invoiceRows] = await Promise.all([
       api.listPurchaseReceipts(purchase.id),
       api.listPurchaseShipments(purchase.id),
+      api.listPurchaseSupplierInvoices(purchase.id),
     ]);
     setReceipts(receiptRows);
     setShipments(shipmentRows);
+    setSupplierInvoices(invoiceRows);
+    const supplier = suppliers.find((item) => item.id === purchase.supplierId);
+    const invoiceDate = getTodayISO();
+    setInvoiceForm({ invoiceNumber: '', invoiceDate, dueDate: addDays(invoiceDate, supplier?.paymentTermsDays ?? 30), subtotalCents: purchase.totalCents, taxCents: 0, notes: '' });
+    setInvoiceKey(keyFor('supplier-invoice'));
+    setPayingInvoiceId('');
+    setPaymentForm({ date: invoiceDate, amountCents: 0, method: 'EFT', reference: '', notes: '' });
+    setPaymentAmount('0.00');
+    setPaymentKey(keyFor('supplier-payment'));
     setReceiveQuantities(Object.fromEntries(purchase.lines.map((line) => [line.id, String(Math.max(0, line.quantityOrdered - line.quantityReceived))])));
     setReceiveKey(keyFor('receipt'));
     setShipmentForm((current) => ({ ...emptyShipment(), courierId: couriers.find((courier) => !courier.archivedAt)?.id || '', receiptId: receiptRows.find((receipt) => !shipmentRows.some((shipment) => shipment.receiptId === receipt.id))?.id || '' }));
     setShipmentCharge('0.00');
     setShipmentKey(keyFor('shipment'));
-  }, [api, couriers]);
+  }, [api, couriers, suppliers]);
 
   const load = useCallback(async (preferredId = selectedId) => {
     setLoading(true); setError('');
@@ -98,6 +122,11 @@ export const PurchasesView: React.FC = () => {
       setPurchases(purchaseRows); setSuppliers(supplierRows); setCouriers(courierRows);
       const next = purchaseRows.find((purchase) => purchase.id === preferredId) || purchaseRows[0] || null;
       await loadDetails(next);
+      if (next) {
+        const supplier = supplierRows.find((item) => item.id === next.supplierId);
+        const invoiceDate = getTodayISO();
+        setInvoiceForm({ invoiceNumber: '', invoiceDate, dueDate: addDays(invoiceDate, supplier?.paymentTermsDays ?? 30), subtotalCents: next.totalCents, taxCents: 0, notes: '' });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load purchase records.');
     } finally { setLoading(false); }
@@ -112,6 +141,8 @@ export const PurchasesView: React.FC = () => {
   ), [purchases, statusFilter, supplierFilter, query]);
 
   const activeCouriers = couriers.filter((courier) => !courier.archivedAt);
+  const selectedSupplier = suppliers.find((supplier) => supplier.id === selected?.supplierId);
+  const invoiceable = !!selected && ['ordered', 'partially_received', 'received'].includes(selected.status);
   const selectedCourier = activeCouriers.find((courier) => courier.id === shipmentForm.courierId);
   const activeServices = selectedCourier?.services.filter((service) => !service.archivedAt) || [];
   const unshippedReceipts = receipts.filter((receipt) => !shipments.some((shipment) => shipment.receiptId === receipt.id));
@@ -261,12 +292,78 @@ export const PurchasesView: React.FC = () => {
     finally { setSaving(false); }
   };
 
+
+  const updateInvoiceForm = (patch: Partial<SupplierInvoiceInput>) => {
+    setInvoiceForm((current) => ({ ...current, ...patch }));
+    setInvoiceKey(keyFor('supplier-invoice'));
+  };
+
+  const createSupplierInvoice = async () => {
+    if (!selected) return;
+    if (!invoiceForm.invoiceNumber.trim()) { setError('Enter the supplier invoice number.'); return; }
+    if (!invoiceForm.invoiceDate || !invoiceForm.dueDate || invoiceForm.dueDate < invoiceForm.invoiceDate) {
+      setError('Check the supplier invoice and due dates.'); return;
+    }
+    if (invoiceForm.subtotalCents < 0 || invoiceForm.taxCents < 0 || invoiceForm.subtotalCents + invoiceForm.taxCents <= 0) {
+      setError('The supplier invoice total must be greater than zero.'); return;
+    }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const created = await api.createSupplierInvoice(selected.id, invoiceForm, invoiceKey);
+      await loadDetails(selected);
+      setNotice(`Supplier invoice ${created.invoiceNumber} recorded. Outstanding balance: ${formatCents(created.balanceCents)}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not record supplier invoice.'); }
+    finally { setSaving(false); }
+  };
+
+  const startSupplierPayment = (invoice: SupplierInvoice) => {
+    setPayingInvoiceId(invoice.id);
+    setPaymentForm({ date: getTodayISO(), amountCents: invoice.balanceCents, method: 'EFT', reference: '', notes: '' });
+    setPaymentAmount((invoice.balanceCents / 100).toFixed(2));
+    setPaymentKey(keyFor('supplier-payment'));
+  };
+
+  const updatePaymentForm = (patch: Partial<SupplierPaymentInput>) => {
+    setPaymentForm((current) => ({ ...current, ...patch }));
+    setPaymentKey(keyFor('supplier-payment'));
+  };
+
+  const recordSupplierPayment = async (invoice: SupplierInvoice) => {
+    const normalizedAmount = paymentAmount.trim().replace(/^R\s*/i, '');
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(normalizedAmount)) {
+      setError('Enter a valid supplier payment amount in rand.'); return;
+    }
+    const amountCents = parseRandsToCents(normalizedAmount);
+    if (amountCents <= 0 || amountCents > invoice.balanceCents) {
+      setError('Payment must be greater than zero and cannot exceed the outstanding balance.'); return;
+    }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const updated = await api.addSupplierPayment(invoice.id, { ...paymentForm, amountCents }, paymentKey);
+      await loadDetails(selected);
+      setNotice(`Payment recorded. Remaining supplier balance: ${formatCents(updated.balanceCents)}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not record supplier payment.'); }
+    finally { setSaving(false); }
+  };
+
+  const voidSupplierInvoice = async (invoice: SupplierInvoice) => {
+    const reason = window.prompt(`Why are you voiding supplier invoice ${invoice.invoiceNumber}?`);
+    if (reason === null) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      await api.voidSupplierInvoice(invoice.id, reason);
+      await loadDetails(selected);
+      setNotice(`Supplier invoice ${invoice.invoiceNumber} voided.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not void supplier invoice.'); }
+    finally { setSaving(false); }
+  };
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
       <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Purchase orders</h2>
-          <p className="mt-1 text-sm text-slate-500">Create supplier orders, receive stock, track courier waybills and post landed freight costs.</p>
+          <p className="mt-1 text-sm text-slate-500">Create supplier orders, receive stock, track courier waybills, record supplier invoices and payments, and post landed freight costs.</p>
         </div>
         <div className="flex gap-2">
           <button type="button" onClick={() => void refresh()} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"><RefreshCw className="h-4 w-4" /> Refresh</button>
@@ -425,6 +522,67 @@ export const PurchasesView: React.FC = () => {
                     {activeCouriers.length > 0 && <div className="mt-3 flex justify-end"><button type="button" onClick={() => void createShipment()} disabled={saving || !unshippedReceipts.length} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save shipment</button></div>}
                   </div>
                 )}
+
+              </section>
+
+              <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div><h3 className="text-sm font-bold">Supplier invoices & payments</h3><p className="mt-1 text-xs text-slate-500">{selectedSupplier ? `Payment terms: ${selectedSupplier.paymentTermsDays} days` : 'Supplier invoice register'}</p></div>
+                  <span className="text-xs text-slate-500">{supplierInvoices.length} invoice(s)</span>
+                </div>
+                {supplierInvoices.length === 0
+                  ? <p className="mb-4 rounded-md bg-slate-50 p-4 text-xs text-slate-500">No supplier invoices recorded against this purchase yet.</p>
+                  : <div className="space-y-3">
+                    {supplierInvoices.map((invoice) => {
+                      const overdue = invoice.balanceCents > 0 && invoice.status !== 'voided' && invoice.dueDate < getTodayISO();
+                      return <div key={invoice.id} className="rounded-md border border-slate-200 p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div><div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{invoice.invoiceNumber}</strong><StatusPill status={invoice.status} />{overdue && <span className="rounded-full bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700">Overdue</span>}</div><p className="mt-1 text-[10px] text-slate-500">Invoice date {invoice.invoiceDate} · Due {invoice.dueDate}</p></div>
+                          <div className="flex gap-2">
+                            {invoice.balanceCents > 0 && invoice.status !== 'voided' && <button type="button" onClick={() => startSupplierPayment(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Record payment</button>}
+                            {invoice.status === 'unpaid' && <button type="button" onClick={() => void voidSupplierInvoice(invoice)} disabled={saving} className="rounded-md border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Void invoice</button>}
+                          </div>
+                        </div>
+                        <div className="mt-3 grid grid-cols-2 gap-2 border-y border-slate-100 py-3 text-xs sm:grid-cols-5">
+                          <div><span className="block text-[10px] text-slate-400">Subtotal</span><strong>{formatCents(invoice.subtotalCents)}</strong></div>
+                          <div><span className="block text-[10px] text-slate-400">Tax</span><strong>{formatCents(invoice.taxCents)}</strong></div>
+                          <div><span className="block text-[10px] text-slate-400">Invoice total</span><strong>{formatCents(invoice.totalCents)}</strong></div>
+                          <div><span className="block text-[10px] text-slate-400">Paid</span><strong className="text-emerald-700">{formatCents(invoice.paidCents)}</strong></div>
+                          <div><span className="block text-[10px] text-slate-400">Outstanding</span><strong className={invoice.balanceCents > 0 ? 'text-amber-700' : 'text-emerald-700'}>{formatCents(invoice.balanceCents)}</strong></div>
+                        </div>
+                        {invoice.notes && <p className="mt-2 text-xs text-slate-500">{invoice.notes}</p>}
+                        {invoice.voidReason && <p className="mt-2 rounded bg-rose-50 px-3 py-2 text-xs text-rose-700">Void reason: {invoice.voidReason}</p>}
+                        {invoice.payments.length > 0 && <div className="mt-3"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Payment history</p><div className="divide-y divide-slate-100">{invoice.payments.map((payment) => <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"><span><strong>{payment.method}</strong>{payment.reference ? ` · ${payment.reference}` : ''}<span className="ml-2 text-[10px] text-slate-400">{payment.date}</span></span><strong className="text-emerald-700">{formatCents(payment.amountCents)}</strong></div>)}</div></div>}
+                        {invoice.events.length > 0 && <div className="mt-3 border-t border-slate-100 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Invoice history</p>{invoice.events.map((event) => <div key={event.id} className="flex flex-wrap justify-between gap-2 py-1 text-[10px] text-slate-500"><span><strong className="text-slate-700">{event.toStatus.replaceAll('_', ' ')}</strong>{event.note ? ` · ${event.note}` : ''}</span><span>{dateTime(event.occurredAt)}</span></div>)}</div>}
+                        {payingInvoiceId === invoice.id && <div className="mt-3 rounded-md bg-slate-50 p-3">
+                          <h4 className="mb-3 text-xs font-bold">Record payment against {invoice.invoiceNumber}</h4>
+                          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            <label><span className={label}>Payment date</span><input type="date" className={field} value={paymentForm.date} onChange={(event) => updatePaymentForm({ date: event.target.value })} /></label>
+                            <label><span className={label}>Amount (R)</span><input inputMode="decimal" className={field} value={paymentAmount} onChange={(event) => { setPaymentAmount(event.target.value); setPaymentKey(keyFor('supplier-payment')); }} /></label>
+                            <label><span className={label}>Method</span><select className={field} value={paymentForm.method} onChange={(event) => updatePaymentForm({ method: event.target.value as SupplierPaymentMethod })}><option value="EFT">EFT</option><option value="Cash">Cash</option><option value="Card">Card</option><option value="SnapScan">SnapScan</option><option value="Zapper">Zapper</option><option value="Other">Other</option></select></label>
+                            <label><span className={label}>Reference</span><input className={field} value={paymentForm.reference} onChange={(event) => updatePaymentForm({ reference: event.target.value })} /></label>
+                            <label className="sm:col-span-2"><span className={label}>Notes</span><input className={field} value={paymentForm.notes} onChange={(event) => updatePaymentForm({ notes: event.target.value })} /></label>
+                          </div>
+                          <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => setPayingInvoiceId('')} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Close</button><button type="button" onClick={() => void recordSupplierPayment(invoice)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save payment</button></div>
+                        </div>}
+                      </div>;
+                    })}
+                  </div>
+                }
+
+                {invoiceable ? <div className="mt-4 border-t border-slate-100 pt-4">
+                  <h4 className="mb-3 text-xs font-bold">Record supplier invoice</h4>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <label><span className={label}>Supplier invoice number *</span><input className={field} value={invoiceForm.invoiceNumber} onChange={(event) => updateInvoiceForm({ invoiceNumber: event.target.value })} /></label>
+                    <label><span className={label}>Invoice date *</span><input type="date" className={field} value={invoiceForm.invoiceDate} onChange={(event) => updateInvoiceForm({ invoiceDate: event.target.value, dueDate: event.target.value > invoiceForm.dueDate ? addDays(event.target.value, selectedSupplier?.paymentTermsDays ?? 30) : invoiceForm.dueDate })} /></label>
+                    <label><span className={label}>Due date *</span><input type="date" min={invoiceForm.invoiceDate} className={field} value={invoiceForm.dueDate} onChange={(event) => updateInvoiceForm({ dueDate: event.target.value })} /></label>
+                    <label><span className={label}>Subtotal (R)</span><input inputMode="decimal" className={field} value={(invoiceForm.subtotalCents / 100).toFixed(2)} onChange={(event) => updateInvoiceForm({ subtotalCents: parseRandsToCents(event.target.value) })} /></label>
+                    <label><span className={label}>Tax / VAT (R)</span><input inputMode="decimal" className={field} value={(invoiceForm.taxCents / 100).toFixed(2)} onChange={(event) => updateInvoiceForm({ taxCents: parseRandsToCents(event.target.value) })} /></label>
+                    <div className="flex items-end justify-between rounded-md bg-slate-50 px-3 py-2"><span className="text-xs text-slate-500">Invoice total</span><strong>{formatCents(invoiceForm.subtotalCents + invoiceForm.taxCents)}</strong></div>
+                    <label className="sm:col-span-2 lg:col-span-3"><span className={label}>Notes</span><input className={field} value={invoiceForm.notes} onChange={(event) => updateInvoiceForm({ notes: event.target.value })} /></label>
+                  </div>
+                  <div className="mt-3 flex justify-end"><button type="button" onClick={() => void createSupplierInvoice()} disabled={saving} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Record supplier invoice</button></div>
+                </div> : <p className="mt-3 text-xs text-slate-500">Supplier invoices can be recorded once the purchase order has been placed.</p>}
               </section>
             </>
           )}

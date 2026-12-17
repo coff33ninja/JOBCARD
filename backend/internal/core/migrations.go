@@ -134,6 +134,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "purchase_shipments_and_landed_cost_allocations",
 		Apply:   migratePurchaseShipmentsAndLandedCostAllocations,
 	},
+	{
+		Version: 25,
+		Name:    "supplier_invoice_and_payment_ledger",
+		Apply:   migrateSupplierInvoiceAndPaymentLedger,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1768,6 +1773,190 @@ BEGIN SELECT RAISE(ABORT,'shipment cost allocations are retained'); END;
 `)
 	if err != nil {
 		return fmt.Errorf("create purchase shipment and landed-cost schema: %w", err)
+	}
+	return nil
+}
+
+func migrateSupplierInvoiceAndPaymentLedger(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS supplier_invoices(
+  id TEXT PRIMARY KEY,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  invoice_number TEXT NOT NULL,
+  invoice_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'ZAR' CHECK(currency='ZAR'),
+  subtotal_cents INTEGER NOT NULL CHECK(subtotal_cents>=0),
+  tax_cents INTEGER NOT NULL CHECK(tax_cents>=0),
+  total_cents INTEGER NOT NULL CHECK(total_cents>0 AND total_cents=subtotal_cents+tax_cents),
+  status TEXT NOT NULL CHECK(status IN ('unpaid','partially_paid','paid','voided')),
+  notes TEXT NOT NULL DEFAULT '',
+  void_reason TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_supplier_invoices_supplier_number
+  ON supplier_invoices(supplier_id,lower(invoice_number));
+CREATE INDEX IF NOT EXISTS idx_supplier_invoices_purchase
+  ON supplier_invoices(purchase_id,invoice_date,created_at);
+CREATE INDEX IF NOT EXISTS idx_supplier_invoices_due
+  ON supplier_invoices(supplier_id,status,due_date);
+
+CREATE TABLE IF NOT EXISTS supplier_payments(
+  id TEXT PRIMARY KEY,
+  supplier_invoice_id TEXT NOT NULL REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  date TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+  method TEXT NOT NULL CHECK(method IN ('Cash','EFT','Card','SnapScan','Zapper','Other')),
+  reference TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_payments_invoice
+  ON supplier_payments(supplier_invoice_id,date,created_at);
+CREATE INDEX IF NOT EXISTS idx_supplier_payments_supplier
+  ON supplier_payments(supplier_id,date,created_at);
+
+CREATE TABLE IF NOT EXISTS supplier_invoice_events(
+  id TEXT PRIMARY KEY,
+  supplier_invoice_id TEXT NOT NULL REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+  from_status TEXT,
+  to_status TEXT NOT NULL CHECK(to_status IN ('unpaid','partially_paid','paid','voided')),
+  note TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_invoice_events_invoice
+  ON supplier_invoice_events(supplier_invoice_id,occurred_at);
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoices_validate_insert
+BEFORE INSERT ON supplier_invoices
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR LENGTH(TRIM(NEW.invoice_number))=0
+ OR LENGTH(NEW.invoice_date)<>10 OR LENGTH(NEW.due_date)<>10
+ OR NEW.due_date<NEW.invoice_date
+ OR NEW.status<>'unpaid'
+ OR NEW.void_reason<>''
+ OR NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NEW.created_at IS NULL OR NEW.updated_at IS NULL
+ OR NOT EXISTS(
+   SELECT 1 FROM purchases p
+   WHERE p.id=NEW.purchase_id AND p.supplier_id=NEW.supplier_id
+     AND p.status IN ('ordered','partially_received','received')
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier invoice or purchase relationship'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoices_validate_update
+BEFORE UPDATE ON supplier_invoices
+WHEN NEW.id<>OLD.id
+ OR NEW.supplier_id<>OLD.supplier_id
+ OR NEW.purchase_id<>OLD.purchase_id
+ OR NEW.invoice_number<>OLD.invoice_number
+ OR NEW.invoice_date<>OLD.invoice_date
+ OR NEW.due_date<>OLD.due_date
+ OR NEW.currency<>OLD.currency
+ OR NEW.subtotal_cents<>OLD.subtotal_cents
+ OR NEW.tax_cents<>OLD.tax_cents
+ OR NEW.total_cents<>OLD.total_cents
+ OR NEW.notes<>OLD.notes
+ OR (NEW.void_reason<>OLD.void_reason AND NOT (OLD.status='unpaid' AND NEW.status='voided' AND OLD.void_reason='' AND LENGTH(TRIM(NEW.void_reason))>0))
+ OR NEW.idempotency_key<>OLD.idempotency_key
+ OR NEW.request_fingerprint<>OLD.request_fingerprint
+ OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status='unpaid' AND NEW.status IN ('partially_paid','paid','voided'))
+   OR (OLD.status='partially_paid' AND NEW.status='paid')
+ )
+ OR (NEW.status='voided' AND LENGTH(TRIM(NEW.void_reason))=0)
+ OR (NEW.status='voided' AND EXISTS(SELECT 1 FROM supplier_payments sp WHERE sp.supplier_invoice_id=OLD.id))
+ OR (NEW.status='paid' AND COALESCE((SELECT SUM(amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=OLD.id),0)<>NEW.total_cents)
+ OR (NEW.status='partially_paid' AND NOT (
+   COALESCE((SELECT SUM(amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=OLD.id),0)>0
+   AND COALESCE((SELECT SUM(amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=OLD.id),0)<NEW.total_cents
+ ))
+BEGIN SELECT RAISE(ABORT,'supplier invoice is immutable or status transition is invalid'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoices_prevent_delete
+BEFORE DELETE ON supplier_invoices
+BEGIN SELECT RAISE(ABORT,'supplier invoice records are retained'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoices_initial_event
+AFTER INSERT ON supplier_invoices
+BEGIN
+  INSERT INTO supplier_invoice_events(id,supplier_invoice_id,from_status,to_status,note,occurred_at)
+  VALUES('siev-'||NEW.id,NEW.id,NULL,'unpaid','Invoice recorded',NEW.created_at);
+END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoices_status_event
+AFTER UPDATE OF status ON supplier_invoices
+WHEN NEW.status<>OLD.status
+BEGIN
+  INSERT INTO supplier_invoice_events(id,supplier_invoice_id,from_status,to_status,note,occurred_at)
+  VALUES('siev-'||lower(hex(randomblob(16))),NEW.id,OLD.status,NEW.status,
+    CASE NEW.status WHEN 'voided' THEN NEW.void_reason WHEN 'paid' THEN 'Invoice fully paid' ELSE 'Payment recorded' END,
+    NEW.updated_at);
+END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payments_validate_insert
+BEFORE INSERT ON supplier_payments
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR LENGTH(NEW.date)<>10
+ OR NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NEW.created_at IS NULL
+ OR NOT EXISTS(
+   SELECT 1 FROM supplier_invoices si
+   WHERE si.id=NEW.supplier_invoice_id AND si.supplier_id=NEW.supplier_id
+     AND si.status IN ('unpaid','partially_paid')
+     AND NEW.amount_cents <= si.total_cents-COALESCE(
+       (SELECT SUM(sp.amount_cents) FROM supplier_payments sp WHERE sp.supplier_invoice_id=si.id),0
+     )
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier payment or invoice balance exceeded'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payments_after_insert
+AFTER INSERT ON supplier_payments
+BEGIN
+  UPDATE supplier_invoices
+  SET status=CASE
+    WHEN (SELECT SUM(amount_cents) FROM supplier_payments WHERE supplier_invoice_id=NEW.supplier_invoice_id)=total_cents THEN 'paid'
+    ELSE 'partially_paid'
+  END,
+  updated_at=NEW.created_at
+  WHERE id=NEW.supplier_invoice_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_payments_prevent_update
+BEFORE UPDATE ON supplier_payments
+BEGIN SELECT RAISE(ABORT,'supplier payment records are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payments_prevent_delete
+BEFORE DELETE ON supplier_payments
+BEGIN SELECT RAISE(ABORT,'supplier payment records are retained'); END;
+
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_events_validate_insert
+BEFORE INSERT ON supplier_invoice_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.note IS NULL OR LENGTH(NEW.note)>1000
+ OR NEW.occurred_at IS NULL
+ OR NOT EXISTS(SELECT 1 FROM supplier_invoices si WHERE si.id=NEW.supplier_invoice_id AND si.status=NEW.to_status)
+ OR (NEW.from_status IS NULL AND NEW.to_status<>'unpaid')
+ OR (NEW.from_status IS NOT NULL AND NEW.from_status=NEW.to_status)
+BEGIN SELECT RAISE(ABORT,'invalid supplier invoice event'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_events_prevent_update
+BEFORE UPDATE ON supplier_invoice_events
+BEGIN SELECT RAISE(ABORT,'supplier invoice history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_invoice_events_prevent_delete
+BEFORE DELETE ON supplier_invoice_events
+BEGIN SELECT RAISE(ABORT,'supplier invoice history is append-only'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create supplier invoice and payment ledger: %w", err)
 	}
 	return nil
 }

@@ -385,6 +385,72 @@ export interface PurchaseShipmentAllocation {
   allocatedCents: Cents;
 }
 
+
+export type SupplierInvoiceStatus = 'unpaid' | 'partially_paid' | 'paid' | 'voided';
+export type SupplierPaymentMethod = 'Cash' | 'EFT' | 'Card' | 'SnapScan' | 'Zapper' | 'Other';
+
+export interface SupplierInvoiceInput {
+  invoiceNumber: string;
+  invoiceDate: ISODate;
+  dueDate: ISODate;
+  subtotalCents: Cents;
+  taxCents: Cents;
+  notes: string;
+}
+
+export interface SupplierPaymentInput {
+  date: ISODate;
+  amountCents: Cents;
+  method: SupplierPaymentMethod;
+  reference: string;
+  notes: string;
+}
+
+export interface SupplierPayment {
+  id: string;
+  supplierInvoiceId: string;
+  supplierId: string;
+  date: ISODate;
+  amountCents: Cents;
+  method: SupplierPaymentMethod;
+  reference: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface SupplierInvoiceEvent {
+  id: string;
+  supplierInvoiceId: string;
+  fromStatus: SupplierInvoiceStatus | null;
+  toStatus: SupplierInvoiceStatus;
+  note: string;
+  occurredAt: string;
+}
+
+export interface SupplierInvoice {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  purchaseId: string;
+  purchaseReference: string;
+  invoiceNumber: string;
+  invoiceDate: ISODate;
+  dueDate: ISODate;
+  currency: 'ZAR';
+  subtotalCents: Cents;
+  taxCents: Cents;
+  totalCents: Cents;
+  paidCents: Cents;
+  balanceCents: Cents;
+  status: SupplierInvoiceStatus;
+  notes: string;
+  voidReason: string;
+  createdAt: string;
+  updatedAt: string;
+  payments: SupplierPayment[];
+  events: SupplierInvoiceEvent[];
+}
+
 export interface PurchaseShipment {
   id: string;
   purchaseId: string;

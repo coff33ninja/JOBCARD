@@ -54,7 +54,7 @@ Create and update operations return the complete purchase object, including `ref
 - Receiving requires an idempotency key, creates one stock intake per receipt, links every stock item to its purchase line, and records an immutable receipt/receipt-line history. Partial receipts are supported; the same line can be received again only up to its outstanding quantity.
 - Creation retries with a matching idempotency key return the original purchase; changed-payload key reuse is rejected.
 - Migration v24 adds shipment records and immutable status/cost-allocation ledgers. One shipment is supported per receipt. The actual courier charge is allocated by received stock value only when delivered; the allocation and audit history are transactional. Active stock allocations must be reversed before shipment creation, and stock linked to a pending shipment cannot be allocated until delivery or cancellation so client pricing cannot miss freight. See [shipment API details](shipments.md).
-- Supplier invoice/payment tracking, multiple parcels per receipt, and alternative freight allocation bases remain open.
+- Supplier invoice and payment tracking is implemented in migration v25 and the Purchases UI. Supplier invoice files/payment proofs, payment reversals/refunds, credit notes, invoice-line reconciliation, multiple parcels per receipt, and alternative freight allocation bases remain open.
 
 ## Example
 

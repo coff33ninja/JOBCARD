@@ -146,3 +146,60 @@ test('MockApi rejects a shipment created after stock has already been allocated'
   }, 'mock-shipment-key-002'), (error: unknown) =>
     error instanceof Error && 'code' in error && error.code === 'SHIPMENT_STOCK_ALREADY_ALLOCATED');
 });
+
+test('MockApi supplier invoice ledger records partial payments and prevents overpayment', async () => {
+  const api = new MockApi();
+  const supplier = await api.createSupplier(supplierInput);
+  const purchase = await api.createPurchase({
+    supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-17',
+    expectedDate: null, notes: '',
+    lines: [{ description: 'SSD', quantity: 2, unitCostCents: 10000, markupPercent: 10, notes: '' }],
+  }, 'mock-supplier-ledger-purchase-001');
+  await api.setPurchaseStatus(purchase.id, 'ordered');
+  const input = {
+    invoiceNumber: 'INV-2026-001', invoiceDate: '2026-12-17', dueDate: '2027-01-16',
+    subtotalCents: 20000, taxCents: 3000, notes: 'Supplier invoice',
+  };
+  const invoice = await api.createSupplierInvoice(purchase.id, input, 'mock-supplier-invoice-001');
+  assert.equal((await api.createSupplierInvoice(purchase.id, input, 'mock-supplier-invoice-001')).id, invoice.id);
+  assert.equal(invoice.totalCents, 23000);
+  assert.equal(invoice.balanceCents, 23000);
+  const partial = await api.addSupplierPayment(invoice.id, {
+    date: '2026-12-18', amountCents: 8000, method: 'EFT', reference: 'EFT-001', notes: '',
+  }, 'mock-supplier-payment-001');
+  assert.equal(partial.status, 'partially_paid');
+  assert.equal(partial.paidCents, 8000);
+  assert.equal(partial.balanceCents, 15000);
+  await assert.rejects(api.addSupplierPayment(invoice.id, {
+    date: '2026-12-18', amountCents: 15001, method: 'EFT', reference: '', notes: '',
+  }, 'mock-supplier-payment-overpay-001'), (error: unknown) =>
+    error instanceof Error && 'code' in error && error.code === 'SUPPLIER_OVERPAYMENT_REJECTED');
+  const paid = await api.addSupplierPayment(invoice.id, {
+    date: '2026-12-19', amountCents: 15000, method: 'Card', reference: 'CARD-001', notes: '',
+  }, 'mock-supplier-payment-002');
+  assert.equal(paid.status, 'paid');
+  assert.equal(paid.balanceCents, 0);
+  assert.equal(paid.payments.length, 2);
+  assert.equal((await api.listPurchaseSupplierInvoices(purchase.id)).length, 1);
+  assert.equal((await api.listSupplierInvoices(supplier.id))[0].paidCents, 23000);
+  await assert.rejects(api.voidSupplierInvoice(invoice.id, 'Mistake'), /Only unpaid supplier invoices can be voided/i);
+});
+
+test('MockApi permits voiding an unpaid supplier invoice and records the event', async () => {
+  const api = new MockApi();
+  const supplier = await api.createSupplier(supplierInput);
+  const purchase = await api.createPurchase({
+    supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-17',
+    expectedDate: null, notes: '',
+    lines: [{ description: 'RAM', quantity: 1, unitCostCents: 5000, markupPercent: 8, notes: '' }],
+  }, 'mock-supplier-ledger-purchase-002');
+  await api.setPurchaseStatus(purchase.id, 'ordered');
+  const invoice = await api.createSupplierInvoice(purchase.id, {
+    invoiceNumber: 'INV-VOID-1', invoiceDate: '2026-12-17', dueDate: '2026-12-17',
+    subtotalCents: 5000, taxCents: 0, notes: '',
+  }, 'mock-supplier-invoice-002');
+  const voided = await api.voidSupplierInvoice(invoice.id, 'Duplicate entry');
+  assert.equal(voided.status, 'voided');
+  assert.equal(voided.voidReason, 'Duplicate entry');
+  assert.equal(voided.events.length, 2);
+});
