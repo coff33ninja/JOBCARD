@@ -119,6 +119,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "supplier_and_courier_master_data",
 		Apply:   migrateSupplierAndCourierMasterData,
 	},
+	{
+		Version: 22,
+		Name:    "purchase_orders_and_lines",
+		Apply:   migratePurchaseOrdersAndLines,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1430,4 +1435,59 @@ END;
 		return fmt.Errorf("backfill supplier records and protect master history: %w", err)
 	}
 	return nil
+}
+
+func migratePurchaseOrdersAndLines(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS purchases(
+  id TEXT PRIMARY KEY,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  reference TEXT NOT NULL UNIQUE,
+  supplier_invoice_number TEXT NOT NULL DEFAULT '',
+  order_date TEXT NOT NULL,
+  expected_date TEXT,
+  status TEXT NOT NULL CHECK(status IN ('draft','ordered','partially_received','received','cancelled')),
+  currency TEXT NOT NULL DEFAULT 'ZAR' CHECK(currency='ZAR'),
+  notes TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT UNIQUE,
+  request_fingerprint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchases_supplier_date ON purchases(supplier_id,order_date);
+CREATE INDEX IF NOT EXISTS idx_purchases_status_date ON purchases(status,order_date);
+CREATE TABLE IF NOT EXISTS purchase_lines(
+  id TEXT PRIMARY KEY,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  description TEXT NOT NULL,
+  quantity_ordered INTEGER NOT NULL CHECK(quantity_ordered BETWEEN 1 AND 1000000),
+  quantity_received INTEGER NOT NULL DEFAULT 0 CHECK(quantity_received BETWEEN 0 AND quantity_ordered),
+  unit_cost_cents INTEGER NOT NULL CHECK(unit_cost_cents >= 0),
+  markup_percent INTEGER NOT NULL DEFAULT 10 CHECK(markup_percent BETWEEN 8 AND 10),
+  notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_lines_purchase ON purchase_lines(purchase_id);
+CREATE TRIGGER IF NOT EXISTS purchases_prevent_delete BEFORE DELETE ON purchases BEGIN SELECT RAISE(ABORT,'purchase orders are retained'); END;
+DROP TRIGGER IF EXISTS purchase_lines_prevent_delete;
+CREATE TRIGGER IF NOT EXISTS purchase_lines_prevent_delete BEFORE DELETE ON purchase_lines WHEN (SELECT status FROM purchases WHERE id=OLD.purchase_id) <> 'draft' BEGIN SELECT RAISE(ABORT,'ordered purchase lines are retained'); END;
+CREATE TRIGGER IF NOT EXISTS purchases_validate_insert BEFORE INSERT ON purchases
+WHEN (SELECT archived_at FROM suppliers WHERE id=NEW.supplier_id) IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'cannot create a purchase for an archived supplier'); END;
+CREATE TRIGGER IF NOT EXISTS purchases_validate_update BEFORE UPDATE ON purchases
+WHEN (OLD.status='received' AND NEW.status<>'received')
+ OR (OLD.status='cancelled' AND NEW.status<>'cancelled')
+ OR (OLD.status='ordered' AND NEW.status NOT IN ('ordered','partially_received','received','cancelled'))
+ OR (OLD.status='partially_received' AND NEW.status NOT IN ('partially_received','received','cancelled'))
+ OR (OLD.status='draft' AND NEW.status NOT IN ('draft','ordered','cancelled'))
+ OR (OLD.status<>'draft' AND (NEW.supplier_id<>OLD.supplier_id OR NEW.reference<>OLD.reference OR NEW.order_date<>OLD.order_date OR NEW.currency<>OLD.currency OR NEW.supplier_invoice_number<>OLD.supplier_invoice_number OR NEW.expected_date IS NOT OLD.expected_date OR NEW.notes<>OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.request_fingerprint IS NOT OLD.request_fingerprint OR NEW.created_at<>OLD.created_at))
+BEGIN SELECT RAISE(ABORT,'invalid purchase order update'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_lines_validate_insert BEFORE INSERT ON purchase_lines
+WHEN (SELECT status FROM purchases WHERE id=NEW.purchase_id) <> 'draft'
+BEGIN SELECT RAISE(ABORT,'purchase lines can only be added to drafts'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_lines_validate_update BEFORE UPDATE ON purchase_lines
+WHEN (SELECT status FROM purchases WHERE id=OLD.purchase_id) <> 'draft'
+ OR NEW.id<>OLD.id OR NEW.purchase_id<>OLD.purchase_id OR NEW.quantity_received<>OLD.quantity_received
+BEGIN SELECT RAISE(ABORT,'ordered purchase lines are immutable'); END;
+`)
+	return err
 }

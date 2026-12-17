@@ -1,0 +1,201 @@
+package core
+
+import (
+	"errors"
+	"sync"
+	"testing"
+)
+
+func TestPurchaseOrderLifecycleAndIdempotency(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Parts Warehouse", PaymentTermsDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", ExpectedDate: ptrString("2026-12-20"), Lines: []PurchaseLineInput{
+		{Description: "1TB SSD", Quantity: 2, UnitCostCents: 89909, MarkupPercent: 10},
+		{Description: "Laptop battery", Quantity: 1, UnitCostCents: 118182, MarkupPercent: 9},
+	}}
+	first, err := s.CreatePurchase(input, "purchase-retry-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Reference != "PO-2026-001" || first.Status != "draft" || first.SupplierName != supplier.Name || len(first.Lines) != 2 || first.TotalCents != 298000 {
+		t.Fatalf("unexpected purchase: %+v", first)
+	}
+	retry, err := s.CreatePurchase(input, "purchase-retry-001")
+	if err != nil || retry.ID != first.ID {
+		t.Fatalf("idempotent retry=%+v err=%v", retry, err)
+	}
+	changed := input
+	changed.Notes = "different payload"
+	if _, err := s.CreatePurchase(changed, "purchase-retry-001"); err == nil {
+		t.Fatal("changed payload reused an idempotency key")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Code != "IDEMPOTENCY_KEY_REUSED" {
+			t.Fatalf("changed retry error=%v", err)
+		}
+	}
+
+	updated, err := s.UpdatePurchase(first.ID, PurchaseUpdateInput{SupplierInvoiceNumber: "SUP-INV-991", ExpectedDate: ptrString("2026-12-22"), Notes: "Awaiting dispatch"})
+	if err != nil || updated.SupplierInvoiceNumber != "SUP-INV-991" || updated.Notes != "Awaiting dispatch" {
+		t.Fatalf("update=%+v err=%v", updated, err)
+	}
+	ordered, err := s.SetPurchaseStatus(first.ID, "ordered")
+	if err != nil || ordered.Status != "ordered" {
+		t.Fatalf("order status=%+v err=%v", ordered, err)
+	}
+	if _, err := s.UpdatePurchase(first.ID, PurchaseUpdateInput{Notes: "not allowed"}); err == nil {
+		t.Fatal("ordered purchase was editable")
+	}
+	cancelled, err := s.SetPurchaseStatus(first.ID, "cancelled")
+	if err != nil || cancelled.Status != "cancelled" {
+		t.Fatalf("cancel=%+v err=%v", cancelled, err)
+	}
+	if _, err := s.SetPurchaseStatus(first.ID, "ordered"); err == nil {
+		t.Fatal("cancelled purchase was reopened")
+	}
+
+	second, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-18", Lines: []PurchaseLineInput{{Description: "USB-C charger", Quantity: 1, UnitCostCents: 5000, MarkupPercent: 8}}}, "")
+	if err != nil || second.Reference != "PO-2026-002" {
+		t.Fatalf("second purchase=%+v err=%v", second, err)
+	}
+	list, err := s.ListPurchases(PurchaseFilter{SupplierID: supplier.ID, Status: "draft", From: "2026-12-18", To: "2026-12-18"})
+	if err != nil || len(list) != 1 || list[0].ID != second.ID {
+		t.Fatalf("filtered purchases=%+v err=%v", list, err)
+	}
+}
+
+func TestPurchaseOrderRejectsInvalidSupplierAndInput(t *testing.T) {
+	s := newTestService(t)
+	valid := PurchaseInput{SupplierID: "missing", OrderDate: "2026-12-17", Lines: []PurchaseLineInput{{Description: "SSD", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 10}}}
+	if _, err := s.CreatePurchase(valid, ""); err == nil {
+		t.Fatal("unknown supplier accepted")
+	}
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Archived supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetSupplierArchived(supplier.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	valid.SupplierID = supplier.ID
+	if _, err := s.CreatePurchase(valid, ""); err == nil {
+		t.Fatal("archived supplier accepted")
+	}
+	valid.SupplierID = "some-id"
+	valid.ExpectedDate = ptrString("2026-12-16")
+	if err := validatePurchaseInput(normalizePurchaseInput(valid)); err == nil {
+		t.Fatal("expected date before order date accepted")
+	}
+	valid.ExpectedDate = nil
+	valid.Lines[0].Quantity = 0
+	if err := validatePurchaseInput(normalizePurchaseInput(valid)); err == nil {
+		t.Fatal("zero quantity accepted")
+	}
+}
+
+func TestPurchaseCreationRollsBackWhenAuditFails(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Audit supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_purchase_audit BEFORE INSERT ON audit_log WHEN NEW.action='purchase_created' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", Lines: []PurchaseLineInput{{Description: "SSD", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 10}}}, "")
+	if err == nil {
+		t.Fatal("injected audit failure did not fail purchase creation")
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchases").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("purchase survived audit rollback: %d", count)
+	}
+
+}
+
+func ptrString(value string) *string { return &value }
+
+func TestPurchaseCreationConcurrentIdempotentRetries(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Concurrent supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", Lines: []PurchaseLineInput{{Description: "SSD", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 10}}}
+	const workers = 12
+	var wg sync.WaitGroup
+	results := make(chan Purchase, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			value, err := s.CreatePurchase(input, "purchase-concurrent-001")
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- value
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent idempotent create: %v", err)
+	}
+	var id string
+	count := 0
+	for value := range results {
+		count++
+		if id == "" {
+			id = value.ID
+		} else if value.ID != id {
+			t.Errorf("retry returned different IDs: %s and %s", id, value.ID)
+		}
+	}
+	if count != workers {
+		t.Fatalf("successful retries=%d, want %d", count, workers)
+	}
+	var stored int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchases").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 1 {
+		t.Fatalf("concurrent requests created %d purchases", stored)
+	}
+}
+
+func TestPurchaseDatabaseGuardsProtectOrderedRecords(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Guarded supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	purchase, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", Lines: []PurchaseLineInput{{Description: "SSD", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 10}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseStatus(purchase.ID, "ordered"); err != nil {
+		t.Fatal(err)
+	}
+	lineID := purchase.Lines[0].ID
+	if _, err := s.DB.Exec("UPDATE purchase_lines SET description='tampered' WHERE id=?", lineID); err == nil {
+		t.Fatal("ordered purchase line update bypassed database guard")
+	}
+	if _, err := s.DB.Exec("DELETE FROM purchase_lines WHERE id=?", lineID); err == nil {
+		t.Fatal("ordered purchase line delete bypassed database guard")
+	}
+	if _, err := s.DB.Exec("INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,unit_cost_cents,markup_percent) VALUES('extra',?,'extra',1,100,10)", purchase.ID); err == nil {
+		t.Fatal("line insert into ordered purchase bypassed database guard")
+	}
+	if _, err := s.DB.Exec("UPDATE purchases SET status='draft' WHERE id=?", purchase.ID); err == nil {
+		t.Fatal("ordered purchase was reopened by direct SQL")
+	}
+}

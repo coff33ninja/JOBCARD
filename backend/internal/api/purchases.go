@@ -1,0 +1,126 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+
+	"jobcard/internal/core"
+	"jobcard/internal/domain"
+)
+
+func (s *Server) listPurchases(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	filter := core.PurchaseFilter{SupplierID: strings.TrimSpace(query.Get("supplierId")), Status: strings.TrimSpace(query.Get("status")), From: strings.TrimSpace(query.Get("from")), To: strings.TrimSpace(query.Get("to"))}
+	if filter.Status != "" && filter.Status != "draft" && filter.Status != "ordered" && filter.Status != "partially_received" && filter.Status != "received" && filter.Status != "cancelled" {
+		writeErr(w, bad("Unsupported purchase status filter"))
+		return
+	}
+	if filter.From != "" && !domain.ValidDate(filter.From) {
+		writeErr(w, bad("from must be YYYY-MM-DD"))
+		return
+	}
+	if filter.To != "" && !domain.ValidDate(filter.To) {
+		writeErr(w, bad("to must be YYYY-MM-DD"))
+		return
+	}
+	if filter.From != "" && filter.To != "" && filter.From > filter.To {
+		writeErr(w, bad("from must be on or before to"))
+		return
+	}
+	values, err := s.Svc.ListPurchases(filter)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) createPurchase(w http.ResponseWriter, r *http.Request) {
+	var input core.PurchaseInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.CreatePurchase(input, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) getPurchase(w http.ResponseWriter, r *http.Request) {
+	value, err := s.Svc.GetPurchase(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) updatePurchase(w http.ResponseWriter, r *http.Request) {
+	var input core.PurchaseUpdateInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.UpdatePurchase(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) setPurchaseStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Status string `json:"status"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.SetPurchaseStatus(r.PathValue("id"), input.Status)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) addPurchaseLine(w http.ResponseWriter, r *http.Request) {
+	var input core.PurchaseLineInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.AddPurchaseLine(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) updatePurchaseLine(w http.ResponseWriter, r *http.Request) {
+	var input core.PurchaseLineInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.UpdatePurchaseLine(r.PathValue("id"), r.PathValue("lineId"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) deletePurchaseLine(w http.ResponseWriter, r *http.Request) {
+	value, err := s.Svc.DeletePurchaseLine(r.PathValue("id"), r.PathValue("lineId"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
