@@ -147,3 +147,43 @@ func (s *Server) listPurchaseReceipts(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, values)
 }
+
+func (s *Server) createPurchaseShipment(w http.ResponseWriter, r *http.Request) {
+	var input core.PurchaseShipmentInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.CreatePurchaseShipment(r.PathValue("id"), input, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) listPurchaseShipments(w http.ResponseWriter, r *http.Request) {
+	values, err := s.Svc.ListPurchaseShipments(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) setPurchaseShipmentStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.SetPurchaseShipmentStatus(r.PathValue("id"), input.Status, input.Note)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}

@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Migration v22 adds purchase orders and lines; migration v23 adds partial/complete receipt posting into stock with immutable receipt history. Supplier, courier and courier-service CRUD/archive/restore routes and the draft/order/cancel/receive purchase-order API are implemented with audit events and tests. The Suppliers & Couriers administration view supports supplier/courier CRUD, archive/restore and rate-card management. InventoryView supports selecting an active supplier for a purchase intake or entering a new supplier name. Still missing: shipment records and landed-cost allocation, supplier invoice/payment tracking, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Migration v22 adds purchase orders and lines; migration v23 adds partial/complete receipt posting into stock with immutable receipt history; migration v24 adds shipment tracking, immutable status history and transactional value-weighted landed-cost allocation. Supplier, courier and courier-service CRUD/archive/restore routes and the draft/order/cancel/receive purchase-order API are implemented with audit events and tests. The Suppliers & Couriers administration view supports supplier/courier CRUD, archive/restore and rate-card management. InventoryView supports selecting an active supplier for a purchase intake or entering a new supplier name. Still missing: purchase-management UI integration for shipments, supplier invoice/payment tracking, alternative allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -589,3 +589,18 @@ The InventoryView stock-purchase form now loads active supplier master records a
 The selected supplier ID is sent with the stock-intake request and persists on the resulting stock item. Browser acceptance against an isolated database selected an existing supplier, recorded a purchase, and verified the stock item retained that exact supplier ID and name. MockApi and real HttpApi contract tests cover explicit supplier-ID linking; mismatch rejection remains covered by the procurement API tests.
 
 Purchase order and line API foundation was added in migration v22. It supports draft creation, sequential PO references, supplier/date/line validation, idempotent create retries, draft metadata and line editing, ordering/cancellation, audit events and filtering. Receiving stock, supplier invoice/payment workflow, shipments, landed-cost allocation, returns/credits, stock adjustments/reservations and serial/warranty tracking remain separate increments.
+
+## Shipment tracking and landed-cost posting: 17 December 2026
+
+Migration v24 adds:
+- `purchase_shipments`, linked to a purchase and a single immutable receipt.
+- `purchase_shipment_events`, an append-only status timeline.
+- `purchase_shipment_cost_allocations`, an append-only per-stock-item record of landed freight.
+
+The API supports idempotent shipment creation, shipment listing per purchase, courier/service selection, waybill and expected/shipped dates, actual charge in ZAR cents, and controlled status transitions. A receipt may have one shipment in this increment. Courier service selection is validated against the selected active courier.
+
+The actual freight charge is posted when the shipment is marked delivered. In one transaction, JobCard updates the intake courier cost, marks it couriered, distributes the charge over the receipt's stock items by received extended cost, records the per-item allocations, appends the status event and writes the audit event. Integer-cent largest-remainder allocation is deterministic. Any database or audit failure rolls back the delivery and all cost changes.
+
+Automated evidence covers the shipment lifecycle, event history, wrong-purchase receipt rejection, duplicate receipt shipment rejection, idempotent retries (including concurrent creation), exact cent allocation, and rollback after an injected audit failure. The backend API is implemented; the purchase-management UI, clickable courier tracking links, multiple parcels per receipt, and non-value allocation bases remain open.
+
+API reference: [shipments.md](api/stock/shipments.md)

@@ -22,6 +22,9 @@ All routes are under `/api/v1/stock/purchases`:
 - `DELETE /stock/purchases/{id}/lines/{lineId}` removes a line from a draft order, provided at least one line remains.
 - `GET /stock/purchases/{id}/receipts` lists immutable receipt history and the purchase-line/stock-item links.
 - `POST /stock/purchases/{id}/receive` posts a partial or complete receipt into stock. Requires an `Idempotency-Key` header and body `{ "lines": [{ "lineId": "...", "quantity": 1 }] }`; returns the receipt ID, updated purchase and new stock items.
+- `GET /stock/purchases/{id}/shipments` lists courier shipments, status history and landed-cost allocations.
+- `POST /stock/purchases/{id}/shipments` creates an idempotent courier shipment for one receipt; include courier, waybill, actual charge in ZAR cents and optional courier service/dates.
+- `POST /stock/shipments/{id}/status` advances the shipment lifecycle; marking it delivered posts freight to the receipt stock in the same transaction.
 
 Line fields are `description`, `quantity`, `unitCostCents`, `markupPercent` (8-10, matching the current stock model); `unitCostCents` must be positive, and optional `notes`.
 
@@ -50,7 +53,8 @@ Create and update operations return the complete purchase object, including `ref
 - Purchase creation, edits, line changes, status transitions and receipts write audit events in the same database transaction.
 - Receiving requires an idempotency key, creates one stock intake per receipt, links every stock item to its purchase line, and records an immutable receipt/receipt-line history. Partial receipts are supported; the same line can be received again only up to its outstanding quantity.
 - Creation retries with a matching idempotency key return the original purchase; changed-payload key reuse is rejected.
-- This increment does not yet create shipment records, allocate landed courier costs or record supplier invoice payments.
+- Migration v24 adds shipment records and immutable status/cost-allocation ledgers. One shipment is supported per receipt. The actual courier charge is allocated by received stock value only when delivered; the allocation and audit history are transactional. See [shipment API details](shipments.md).
+- Supplier invoice/payment tracking, multiple parcels per receipt, alternative freight allocation bases, and purchase-management UI integration remain open.
 
 ## Example
 

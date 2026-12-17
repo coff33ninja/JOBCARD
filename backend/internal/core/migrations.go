@@ -129,6 +129,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "purchase_receiving_and_stock_links",
 		Apply:   migratePurchaseReceivingAndStockLinks,
 	},
+	{
+		Version: 24,
+		Name:    "purchase_shipments_and_landed_cost_allocations",
+		Apply:   migratePurchaseShipmentsAndLandedCostAllocations,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1622,4 +1627,147 @@ WHEN NEW.purchase_line_id IS NOT NULL AND NOT EXISTS(
 BEGIN SELECT RAISE(ABORT,'stock item does not match its purchase line'); END;
 `)
 	return err
+}
+
+func migratePurchaseShipmentsAndLandedCostAllocations(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS purchase_shipments(
+  id TEXT PRIMARY KEY,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  receipt_id TEXT NOT NULL UNIQUE REFERENCES purchase_receipts(id) ON DELETE RESTRICT,
+  courier_id TEXT NOT NULL REFERENCES couriers(id) ON DELETE RESTRICT,
+  courier_service_id TEXT REFERENCES courier_services(id) ON DELETE RESTRICT,
+  waybill TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('booked','in_transit','delivered','exception','cancelled')),
+  shipped_at TEXT,
+  expected_at TEXT,
+  delivered_at TEXT,
+  charge_cents INTEGER NOT NULL CHECK(charge_cents>=0),
+  notes TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipments_purchase ON purchase_shipments(purchase_id,created_at);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipments_courier_waybill ON purchase_shipments(courier_id,waybill);
+CREATE TABLE IF NOT EXISTS purchase_shipment_events(
+  id TEXT PRIMARY KEY,
+  shipment_id TEXT NOT NULL REFERENCES purchase_shipments(id) ON DELETE RESTRICT,
+  from_status TEXT,
+  to_status TEXT NOT NULL CHECK(to_status IN ('booked','in_transit','delivered','exception','cancelled')),
+  note TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_events_shipment ON purchase_shipment_events(shipment_id,occurred_at);
+CREATE TABLE IF NOT EXISTS purchase_shipment_cost_allocations(
+  id TEXT PRIMARY KEY,
+  shipment_id TEXT NOT NULL REFERENCES purchase_shipments(id) ON DELETE RESTRICT,
+  stock_item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE RESTRICT,
+  weight_cents INTEGER NOT NULL CHECK(weight_cents>0),
+  allocated_cents INTEGER NOT NULL CHECK(allocated_cents>=0),
+  created_at TEXT NOT NULL,
+  UNIQUE(shipment_id,stock_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_cost_stock ON purchase_shipment_cost_allocations(stock_item_id);
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipments_validate_insert
+BEFORE INSERT ON purchase_shipments
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.waybill IS NULL OR LENGTH(TRIM(NEW.waybill))=0
+ OR NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NEW.created_at IS NULL OR NEW.updated_at IS NULL
+ OR NEW.status<>'booked' OR NEW.delivered_at IS NOT NULL
+ OR NOT EXISTS(SELECT 1 FROM purchase_receipts r WHERE r.id=NEW.receipt_id AND r.purchase_id=NEW.purchase_id)
+ OR NOT EXISTS(SELECT 1 FROM couriers c WHERE c.id=NEW.courier_id AND c.archived_at IS NULL)
+ OR (NEW.courier_service_id IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM courier_services cs WHERE cs.id=NEW.courier_service_id
+    AND cs.courier_id=NEW.courier_id AND cs.archived_at IS NULL
+ ))
+ OR NOT EXISTS(SELECT 1 FROM purchase_receipt_lines WHERE receipt_id=NEW.receipt_id)
+ OR EXISTS(
+   SELECT 1 FROM purchase_receipt_lines rl
+   JOIN stock_allocations sa ON sa.item_id=rl.stock_item_id
+   LEFT JOIN stock_allocation_reversals sr ON sr.allocation_id=sa.id
+   WHERE rl.receipt_id=NEW.receipt_id AND sr.id IS NULL
+ )
+BEGIN SELECT RAISE(ABORT,'invalid purchase shipment or stock is already allocated'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_allocations_block_pending_purchase_shipment
+BEFORE INSERT ON stock_allocations
+WHEN EXISTS(
+  SELECT 1 FROM purchase_receipt_lines rl
+  JOIN purchase_shipments sh ON sh.receipt_id=rl.receipt_id
+  WHERE rl.stock_item_id=NEW.item_id
+    AND sh.status NOT IN ('delivered','cancelled')
+)
+BEGIN SELECT RAISE(ABORT,'stock allocation is blocked until its purchase shipment is delivered or cancelled'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipments_validate_update
+BEFORE UPDATE ON purchase_shipments
+WHEN NEW.id<>OLD.id
+ OR NEW.purchase_id<>OLD.purchase_id
+ OR NEW.receipt_id<>OLD.receipt_id
+ OR NEW.courier_id<>OLD.courier_id
+ OR NEW.courier_service_id IS NOT OLD.courier_service_id
+ OR NEW.waybill<>OLD.waybill
+ OR NEW.shipped_at IS NOT OLD.shipped_at
+ OR NEW.expected_at IS NOT OLD.expected_at
+ OR NEW.charge_cents<>OLD.charge_cents
+ OR NEW.notes<>OLD.notes
+ OR NEW.idempotency_key<>OLD.idempotency_key
+ OR NEW.request_fingerprint<>OLD.request_fingerprint
+ OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status='booked' AND NEW.status IN ('in_transit','cancelled'))
+   OR (OLD.status='in_transit' AND NEW.status IN ('delivered','exception','cancelled'))
+   OR (OLD.status='exception' AND NEW.status IN ('in_transit','cancelled'))
+ )
+ OR (NEW.status='delivered' AND (NEW.delivered_at IS NULL OR OLD.delivered_at IS NOT NULL))
+ OR (NEW.status<>'delivered' AND NEW.delivered_at IS NOT OLD.delivered_at)
+BEGIN SELECT RAISE(ABORT,'shipment details are immutable or status transition is invalid'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipments_prevent_delete
+BEFORE DELETE ON purchase_shipments
+BEGIN SELECT RAISE(ABORT,'shipment records are retained'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_events_validate_insert
+BEFORE INSERT ON purchase_shipment_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.note IS NULL OR LENGTH(NEW.note)>1000
+ OR NEW.occurred_at IS NULL OR LENGTH(TRIM(NEW.occurred_at))=0
+ OR NOT EXISTS(SELECT 1 FROM purchase_shipments sh WHERE sh.id=NEW.shipment_id AND sh.status=NEW.to_status)
+ OR (NEW.from_status IS NULL AND NEW.to_status<>'booked')
+ OR (NEW.from_status IS NOT NULL AND NEW.from_status=NEW.to_status)
+BEGIN SELECT RAISE(ABORT,'invalid shipment status event'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_events_prevent_update
+BEFORE UPDATE ON purchase_shipment_events
+BEGIN SELECT RAISE(ABORT,'shipment status history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_events_prevent_delete
+BEFORE DELETE ON purchase_shipment_events
+BEGIN SELECT RAISE(ABORT,'shipment status history is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_cost_allocations_validate_insert
+BEFORE INSERT ON purchase_shipment_cost_allocations
+WHEN NEW.id IS NULL OR NEW.weight_cents<=0 OR NEW.allocated_cents<0
+ OR NOT EXISTS(
+   SELECT 1 FROM purchase_shipments sh
+   JOIN purchase_receipts r ON r.id=sh.receipt_id
+   JOIN purchase_receipt_lines rl ON rl.receipt_id=r.id
+   WHERE sh.id=NEW.shipment_id AND sh.status='delivered'
+    AND rl.stock_item_id=NEW.stock_item_id
+ )
+BEGIN SELECT RAISE(ABORT,'invalid shipment landed-cost allocation'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_cost_allocations_prevent_update
+BEFORE UPDATE ON purchase_shipment_cost_allocations
+BEGIN SELECT RAISE(ABORT,'shipment cost allocations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_cost_allocations_prevent_delete
+BEFORE DELETE ON purchase_shipment_cost_allocations
+BEGIN SELECT RAISE(ABORT,'shipment cost allocations are retained'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create purchase shipment and landed-cost schema: %w", err)
+	}
+	return nil
 }

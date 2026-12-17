@@ -246,3 +246,82 @@ func TestPurchaseReceivingHTTPPostsPartialAndCompleteStock(t *testing.T) {
 	}
 	over.Body.Close()
 }
+
+func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1/stock"
+	courierResponse := do(t, http.MethodPost, base+"/couriers", `{"name":"Shipment HTTP Courier","trackingUrl":"https://track.example.test/{waybill}"}`, jsonHdr)
+	if courierResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("courier status=%d", courierResponse.StatusCode)
+	}
+	var courier core.Courier
+	if err := json.NewDecoder(courierResponse.Body).Decode(&courier); err != nil {
+		t.Fatal(err)
+	}
+	courierResponse.Body.Close()
+
+	supplierResponse := do(t, http.MethodPost, base+"/suppliers", `{"name":"Shipment HTTP Supplier"}`, jsonHdr)
+	var supplier core.Supplier
+	if err := json.NewDecoder(supplierResponse.Body).Decode(&supplier); err != nil {
+		t.Fatal(err)
+	}
+	supplierResponse.Body.Close()
+	purchasePayload := `{"supplierId":"` + supplier.ID + `","orderDate":"2026-12-17","lines":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":10},{"description":"Battery","quantity":1,"unitCostCents":20000,"markupPercent":9}]}`
+	purchaseResponse := do(t, http.MethodPost, base+"/purchases", purchasePayload, jsonHdr)
+	var purchase core.Purchase
+	if err := json.NewDecoder(purchaseResponse.Body).Decode(&purchase); err != nil {
+		t.Fatal(err)
+	}
+	purchaseResponse.Body.Close()
+	if purchaseResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("purchase status=%d", purchaseResponse.StatusCode)
+	}
+	ordered := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/status", `{"status":"ordered"}`, jsonHdr)
+	ordered.Body.Close()
+	if ordered.StatusCode != http.StatusOK {
+		t.Fatalf("order status=%d", ordered.StatusCode)
+	}
+	receive := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/receive", `{"lines":[{"lineId":"`+purchase.Lines[0].ID+`","quantity":2},{"lineId":"`+purchase.Lines[1].ID+`","quantity":1}]}`, map[string]string{"Content-Type": "application/json", "Idempotency-Key": "shipment-http-receive-001"})
+	var receipt core.PurchaseReceiptResult
+	if err := json.NewDecoder(receive.Body).Decode(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	receive.Body.Close()
+	if receive.StatusCode != http.StatusCreated {
+		t.Fatalf("receive status=%d", receive.StatusCode)
+	}
+
+	shipmentPayload := `{"receiptId":"` + receipt.ReceiptID + `","courierId":"` + courier.ID + `","waybill":"HTTP-WB-001","chargeCents":101}`
+	shipmentReq, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/shipments", strings.NewReader(shipmentPayload))
+	shipmentReq.Header.Set("Content-Type", "application/json")
+	shipmentReq.Header.Set("Idempotency-Key", "shipment-http-create-001")
+	shipmentResponse, err := http.DefaultClient.Do(shipmentReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shipment core.PurchaseShipment
+	if err := json.NewDecoder(shipmentResponse.Body).Decode(&shipment); err != nil {
+		t.Fatal(err)
+	}
+	shipmentResponse.Body.Close()
+	if shipmentResponse.StatusCode != http.StatusCreated || shipment.Status != "booked" {
+		t.Fatalf("shipment status=%d value=%+v", shipmentResponse.StatusCode, shipment)
+	}
+
+	for _, status := range []string{"in_transit", "delivered"} {
+		response := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"`+status+`"}`, jsonHdr)
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s status=%d", status, response.StatusCode)
+		}
+		response.Body.Close()
+	}
+	listed := do(t, http.MethodGet, base+"/purchases/"+purchase.ID+"/shipments", "", nil)
+	var shipments []core.PurchaseShipment
+	if err := json.NewDecoder(listed.Body).Decode(&shipments); err != nil {
+		t.Fatal(err)
+	}
+	listed.Body.Close()
+	if listed.StatusCode != http.StatusOK || len(shipments) != 1 || shipments[0].Status != "delivered" || len(shipments[0].Allocations) != 2 {
+		t.Fatalf("shipment list response status=%d values=%+v", listed.StatusCode, shipments)
+	}
+}

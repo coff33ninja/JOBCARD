@@ -33,12 +33,14 @@ Optional HTTP header:
 - `400 VALIDATION_FAILED` — invalid quantity or client.
 - `404 NOT_FOUND` — stock item does not exist.
 - `409 INSUFFICIENT_STOCK` — requested quantity exceeds the available quantity.
+- `409 SHIPMENT_NOT_LANDED` — the stock is linked to a shipment that has not been delivered or cancelled; allocate it after freight has been posted.
 - `409 IDEMPOTENCY_KEY_REUSED` — the key was already used for a different item, client, or quantity.
 - `500 INTERNAL_ERROR` — the assignment could not be completed.
 
 ## Rules and side effects
 
 - The client must be active and the requested quantity must be available.
+- Stock linked to a booked, in-transit or exception shipment cannot be allocated until the shipment is delivered and its courier share is posted. A cancelled shipment does not block allocation.
 - Inventory is reduced and the client's stock draft invoice is created or updated in one transaction.
 - Repeated assignments for the same client are added to the same unissued stock draft invoice. A new draft is created once the previous one is issued or archived.
 - The invoice shows the final item price with the 8–10% markup and the allocated courier cost already included; purchase cost and markup are not shown separately.

@@ -456,6 +456,15 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 	if err != nil {
 		return StockAllocationResult{}, err
 	}
+	var pendingShipment int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM purchase_receipt_lines rl
+		JOIN purchase_shipments sh ON sh.receipt_id=rl.receipt_id
+		WHERE rl.stock_item_id=? AND sh.status NOT IN ('delivered','cancelled')`, itemID).Scan(&pendingShipment); err != nil {
+		return StockAllocationResult{}, err
+	}
+	if pendingShipment > 0 {
+		return StockAllocationResult{}, appErr(http.StatusConflict, "SHIPMENT_NOT_LANDED", "Wait for the purchase shipment to be delivered before allocating this stock")
+	}
 	available := item.QuantityReceived - allocatedQuantity
 	if quantity > available {
 		return StockAllocationResult{}, appErr(http.StatusConflict, "INSUFFICIENT_STOCK", "Requested quantity exceeds available stock")
