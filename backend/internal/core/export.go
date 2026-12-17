@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -102,13 +101,9 @@ func (s *Service) ExportDocument(id, format string, tpls export.Templates) (*Exp
 		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not create the client folder")
 	}
 	saved := filepath.Join(folder, fmt.Sprintf("%s_%s_%s.%s", filePrefix[d.Type], *d.Number, strings.ReplaceAll(SafeName(ctx.Client.Name), " ", "_"), format))
-	if err := os.WriteFile(saved, data, 0o600); err != nil {
+	if err := writeFileAtomically(saved, data); err != nil {
 		log.Printf("event=export_save_copy_failed error_type=%T", err)
-		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not save a copy to the client folder")
-	}
-	if err := RestrictFilePermissions(saved); err != nil {
-		log.Printf("event=export_permissions_failed error_type=%T", err)
-		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not secure the saved client document")
+		return nil, appErr(http.StatusInternalServerError, "EXPORT_FAILED", "Could not save a complete, secured copy to the client folder")
 	}
 	return &ExportResult{Data: data, Mime: mime, Filename: *d.Number + "." + format, SavedPath: saved}, nil
 }

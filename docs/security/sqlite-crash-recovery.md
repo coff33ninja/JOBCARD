@@ -25,7 +25,7 @@ The test is implemented in backend/internal/core/sqlite_crash_test.go as TestSQL
 
 This verifies SQLite's recovery behavior after process termination while the operating system remains running. It is not a power-loss test and does not prove behavior under storage-controller failure, torn sectors, filesystem corruption, sudden machine power-off, or cloud-sync rollback. synchronous=FULL requests SQLite's documented synchronization behavior, but actual durability still depends on the operating system, filesystem, storage device and its cache guarantees.
 
-The broader SQLite audit remains open. Legacy schema compatibility, migration atomicity/versioning, database constraints, disk-full handling, backup/restore interaction, and real hardware/power-loss scenarios require separate evidence.
+The broader SQLite audit remained open when this document was first drafted. Subsequent migration v13-v15 work, synthetic legacy-schema tests, disk-full rollback tests and backup/restore acceptance are recorded below and in the migration/backup documents. Actual hardware power-loss, storage-controller cache behavior and a complete installed/production acceptance still require separate evidence.
 
 ## Disk-full transaction rollback
 
@@ -33,3 +33,13 @@ A second isolated integration test, `TestSQLiteFullRollsBackPaymentAndInvoiceUpd
 
 - Focused stability repetition: `go test -count=10 ./internal/core -run '^TestSQLiteFullRollsBackPaymentAndInvoiceUpdateAndRecovers$'` - PASS (10 runs).
 - This tests SQLite transaction rollback under a synthetic page-limit failure. It does not simulate an actual filesystem reaching zero free bytes, filesystem metadata exhaustion, or storage-device failure.
+
+## Transaction-boundary inventory and export recovery
+
+A source-level review of the core write paths was completed on 2026-12-17. Multi-statement business changes use explicit SQLite transactions, including schema migrations, seed loading, approval creation/decision/claim/finish/reconciliation, idempotent client and document creation, issued-quotation revision, document issue/payment/conversion/replacement, stock intake/allocation, service-catalogue import, and service selection. Approval state changes that require an audit event write that event in the same transaction. Single-row settings/client updates and the best-effort general audit append are individual SQL statements; the latter is deliberately non-blocking and must not be confused with approval audit records.
+
+Rollback injection now also covers the idempotency ledgers for client creation, draft creation and quotation revision. TestIdempotentWriteLedgersRollbackWithBusinessWrites forces each ledger insert to fail and verifies that the associated client/document/revision state and retry record are all absent after rollback.
+
+Exported client copies are filesystem writes rather than SQLite transactions. ExportDocument now writes a private temporary file in the destination directory, flushes and closes it, applies file permissions, and only then renames it over the final path. This prevents a failed or interrupted write from truncating the previous complete export. TestWriteFileAtomicallyReplacesExistingFile and TestWriteFileAtomicallyPreservesDestinationWhenReplacementFails verify replacement, destination preservation and temporary-file cleanup on Windows. The temporary file is on the same volume as the destination so the final rename uses the filesystem's same-volume replacement operation. The atomic replacement/failure-preservation tests passed 50 repeated runs on Windows; the idempotency-ledger rollback test passed 20 repeated runs.
+
+These checks strengthen process-crash and ordinary write-failure handling. They do not prove directory-entry persistence after sudden power loss, storage-controller cache behavior, or hardware durability. The transaction audit remains open until the remaining installed-app and production-environment acceptance evidence is collected.

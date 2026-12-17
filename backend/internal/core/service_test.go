@@ -2187,6 +2187,86 @@ func TestUpdateIssuedQuotationIdempotencyReturnsOriginalRevisionResult(t *testin
 	wantStatus(t, err, 400, "VALIDATION_FAILED")
 }
 
+func TestIdempotentWriteLedgersRollbackWithBusinessWrites(t *testing.T) {
+	s := newTestService(t)
+	if _, err := s.DB.Exec("CREATE TRIGGER fail_client_creation_ledger BEFORE INSERT ON client_creation_idempotency BEGIN SELECT RAISE(ABORT,'forced client ledger failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.CreateClient(ClientInput{Name: str("Rollback Client"), IdempotencyKey: "rollback-client-key-001"})
+	if err == nil {
+		t.Fatal("client creation succeeded despite idempotency ledger failure")
+	}
+	var clients, clientKeys int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM clients WHERE name='Rollback Client'").Scan(&clients); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM client_creation_idempotency WHERE idempotency_key='rollback-client-key-001'").Scan(&clientKeys); err != nil {
+		t.Fatal(err)
+	}
+	if clients != 0 || clientKeys != 0 {
+		t.Fatalf("failed client transaction left partial state: clients=%d keys=%d", clients, clientKeys)
+	}
+	if _, err := s.DB.Exec("DROP TRIGGER fail_client_creation_ledger"); err != nil {
+		t.Fatal(err)
+	}
+
+	client := mustClient(t, s)
+	lines := []domain.Line{{Description: "Rollback test", Qty: 1, UnitPriceCents: 1000}}
+	draftInput := DraftInput{Type: str("quotation"), ClientID: str(client.ID), Reference: str("Rollback draft"), Lines: Opt[[]domain.Line]{Set: true, Val: &lines}, IdempotencyKey: "rollback-document-key-001"}
+	if _, err := s.DB.Exec("CREATE TRIGGER fail_document_creation_ledger BEFORE INSERT ON document_creation_idempotency BEGIN SELECT RAISE(ABORT,'forced document ledger failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CreateDraft(draftInput)
+	if err == nil {
+		t.Fatal("draft creation succeeded despite idempotency ledger failure")
+	}
+	var documents, documentKeys int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE reference='Rollback draft'").Scan(&documents); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM document_creation_idempotency WHERE idempotency_key='rollback-document-key-001'").Scan(&documentKeys); err != nil {
+		t.Fatal(err)
+	}
+	if documents != 0 || documentKeys != 0 {
+		t.Fatalf("failed draft transaction left partial state: documents=%d keys=%d", documents, documentKeys)
+	}
+	if _, err := s.DB.Exec("DROP TRIGGER fail_document_creation_ledger"); err != nil {
+		t.Fatal(err)
+	}
+
+	quotation := draft(t, s, "quotation", client.ID, 1000)
+	issued, err := s.IssueDocument(quotation.ID, "2026-11-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetDocument(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("CREATE TRIGGER fail_quotation_revision_ledger BEFORE INSERT ON quotation_revision_idempotency BEGIN SELECT RAISE(ABORT,'forced revision ledger failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.UpdateIssuedQuotation(issued.ID, DraftInput{Notes: str("This revision must roll back"), IdempotencyKey: "rollback-revision-key-001"}, true)
+	if err == nil {
+		t.Fatal("quotation revision succeeded despite idempotency ledger failure")
+	}
+	after, err := s.GetDocument(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revisions, err := s.ListQuotationRevisions(issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revisionKeys int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM quotation_revision_idempotency WHERE idempotency_key='rollback-revision-key-001'").Scan(&revisionKeys); err != nil {
+		t.Fatal(err)
+	}
+	if after.Notes != before.Notes || after.UpdatedAt != before.UpdatedAt || len(revisions) != 0 || revisionKeys != 0 {
+		t.Fatalf("failed revision transaction left partial state: before=%+v after=%+v revisions=%+v keys=%d", before, after, revisions, revisionKeys)
+	}
+}
+
 func TestConcurrentQuotationRevisionRetriesSurviveServiceRestart(t *testing.T) {
 	dataDir := t.TempDir()
 	clientsDir := filepath.Join(dataDir, "Clients")
