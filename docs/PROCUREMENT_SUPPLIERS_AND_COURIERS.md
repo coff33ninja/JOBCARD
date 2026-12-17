@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers — Design and Capability Gaps
 
-Status: design proposal, not implemented. Existing stock intake/allocation/reversal remains available; supplier and courier master data, purchase orders, shipments, supplier payment tracking, returns, stock adjustments, reservations and serial/warranty records have not been implemented. Existing supplier names are still free text on stock intake records.
+Status: partially implemented, API foundation only. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Supplier, courier and courier-service create/list/update/archive/restore routes are implemented with audit events and tests. No supplier/courier administration UI, purchase orders, shipment records, supplier invoice/payment tracking, returns, stock adjustments, reservations or serial/warranty workflows exist yet.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -12,8 +12,11 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 
 | Table | Columns that matter here | Limitation |
 |---|---|---|
-| `stock_intakes` | `source` (`purchase`/`on_hand`), `supplier` TEXT, `couriered` 0/1, `courier_cost_cents`, `created_at` | Supplier is free text; one courier charge for the whole intake |
-| `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8–10, `courier_allocated_cents` | No serial, no reorder level, no category, no supplier link |
+| `suppliers` | Contact details, VAT number, account reference, payment terms, lead time, notes, archive timestamps | API-only master data; no UI, supplier invoices or payment tracking |
+| `couriers` | Name, phone, email, account reference, tracking URL, notes, archive timestamps | API-only master data; no shipment records or tracking integration |
+| `courier_services` | Pricing model, base/per-kg/per-km/minimum/free-over/fuel surcharge/zone | Rate-card estimates only; not yet used to calculate actual shipment costs |
+| `stock_intakes` | `source`, `supplier` text snapshot, nullable `supplier_id`, `couriered`, `courier_cost_cents`, `created_at` | Legacy names backfilled and new purchases linked; one courier charge for the whole intake |
+| `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8–10, `courier_allocated_cents` | No serial, no reorder level, no category; supplier is inherited from intake |
 | `stock_allocations` | `item_id`, `client_id`, `quantity`, `courier_cost_cents`, `invoice_id` | No reservation before allocation |
 | `stock_invoice_links` | `client_id` PK, `invoice_id` | One open draft per client |
 
@@ -25,7 +28,7 @@ Relevant code:
 
 Consequences of the current model:
 
-1. Two purchases from the same shop are unrelated rows. No supplier history, no "last paid", no account terms.
+1. Purchases now link to a shared supplier master record and retain the original supplier-name snapshot. There is still no supplier invoice/payment ledger or "last paid" tracking; payment terms are reference data only.
 2. One courier charge covers the whole intake. If half the order is collected and half is delivered, or two couriers are used, the cost cannot be represented.
 3. Courier is always split **pro-rata by item value**. A R899 SSD absorbs 72% of the freight even when the R345 HDD is the heavy item. That distorts margin per part.
 4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
@@ -36,7 +39,7 @@ Consequences of the current model:
 
 ---
 
-## 2. Proposed entities
+## 2. Implemented master data and planned procurement entities
 
 All new tables are additive. `stock_intakes` and its rows are kept; new columns are nullable so the existing live database migrates in place.
 

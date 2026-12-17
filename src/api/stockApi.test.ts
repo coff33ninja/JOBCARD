@@ -16,6 +16,8 @@ test('MockApi tracks couriered stock and charges allocated items on one draft in
     ],
   });
 
+  assert.ok(items[0].supplierId);
+  assert.equal(items[1].supplierId, items[0].supplierId);
   assert.equal(items[0].courierAllocatedCents, 667);
   assert.equal(items[1].courierAllocatedCents, 333);
   const first = await api.allocateStock(items[0].id, client.id, 1);
@@ -43,6 +45,7 @@ test('MockApi accepts existing stock without courier details and validates marku
     items: [{ description: 'Mouse', quantity: 1, unitCostCents: 1000, markupPercent: 8 }],
   });
   assert.equal(item.source, 'on_hand');
+  assert.equal(item.supplierId, '');
   assert.equal(item.courierAllocatedCents, 0);
 
   await assert.rejects(api.createStockIntake({

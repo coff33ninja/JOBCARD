@@ -168,6 +168,7 @@ export interface StockIntakeLineInput {
 export interface StockIntakeInput {
   source: StockSource;
   supplier: string;
+  supplierId?: string;
   couriered: boolean;
   courierCostCents: Cents;
   items: StockIntakeLineInput[];
@@ -180,6 +181,7 @@ export interface StockItem {
   intakeId: string;
   source: StockSource;
   supplier: string;
+  supplierId: string;
   couriered: boolean;
   courierCostCents: Cents;
   description: string;
@@ -189,6 +191,56 @@ export interface StockItem {
   markupPercent: number;
   courierAllocatedCents: Cents;
   createdAt: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  website: string;
+  accountNumber: string;
+  vatNumber: string;
+  address: string;
+  paymentTermsDays: number;
+  leadTimeDays: number;
+  notes: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CourierService {
+  id: string;
+  courierId: string;
+  name: string;
+  pricingModel: 'flat' | 'per_kg' | 'per_km' | 'zone' | 'percent_value' | 'manual';
+  baseCents: Cents;
+  perKgCents: Cents;
+  perKmCents: Cents;
+  minimumCents: Cents;
+  freeOverCents: Cents | null;
+  fuelSurchargePercent: number;
+  zone: string;
+  notes: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Courier {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  accountNumber: string;
+  trackingUrl: string;
+  notes: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  services: CourierService[];
 }
 
 export interface StockAllocationResult {

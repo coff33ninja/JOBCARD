@@ -28,6 +28,7 @@ type StockIntakeLineInput struct {
 type StockIntakeInput struct {
 	Source           string                 `json:"source"`
 	Supplier         string                 `json:"supplier"`
+	SupplierID       string                 `json:"supplierId"`
 	Couriered        bool                   `json:"couriered"`
 	CourierCostCents int64                  `json:"courierCostCents"`
 	Items            []StockIntakeLineInput `json:"items"`
@@ -40,6 +41,7 @@ type StockItem struct {
 	IntakeID              string `json:"intakeId"`
 	Source                string `json:"source"`
 	Supplier              string `json:"supplier"`
+	SupplierID            string `json:"supplierId"`
 	Couriered             bool   `json:"couriered"`
 	CourierCostCents      int64  `json:"courierCostCents"`
 	Description           string `json:"description"`
@@ -93,17 +95,18 @@ CREATE TABLE IF NOT EXISTS stock_invoice_links(
 func validateStockIntake(in StockIntakeInput) (StockIntakeInput, []int64, error) {
 	in.Source = strings.TrimSpace(in.Source)
 	in.Supplier = strings.TrimSpace(in.Supplier)
+	in.SupplierID = strings.TrimSpace(in.SupplierID)
 	if in.Source != "purchase" && in.Source != "on_hand" {
 		return in, nil, invalid("Source must be purchase or on_hand", map[string]string{"source": "Invalid source"})
 	}
-	if in.Source == "purchase" && in.Supplier == "" {
+	if in.Source == "purchase" && in.Supplier == "" && in.SupplierID == "" {
 		return in, nil, invalid("Supplier is required for purchased stock", map[string]string{"supplier": "Supplier is required"})
 	}
 	if in.CourierCostCents < 0 {
 		return in, nil, invalid("Courier cost cannot be negative", map[string]string{"courierCostCents": "Cannot be negative"})
 	}
-	if in.Source == "on_hand" && (in.Couriered || in.CourierCostCents != 0) {
-		return in, nil, invalid("Existing stock cannot include a courier charge", map[string]string{"couriered": "Not allowed for existing stock"})
+	if in.Source == "on_hand" && (in.Couriered || in.CourierCostCents != 0 || in.SupplierID != "") {
+		return in, nil, invalid("Existing stock cannot include a supplier ID or courier charge", map[string]string{"supplierId": "Not allowed for existing stock"})
 	}
 	if !in.Couriered && in.CourierCostCents != 0 {
 		return in, nil, invalid("Courier cost requires couriered stock", map[string]string{"courierCostCents": "Couriered must be true"})
@@ -186,15 +189,56 @@ func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
 		}
 	}
 
-	intakeID := newID("stock-intake")
 	createdAt := nowISO()
+	var supplierID any
+	if in.Source == "purchase" {
+		var resolvedName string
+		var archived sql.NullString
+		if in.SupplierID != "" {
+			err := tx.QueryRow("SELECT name,archived_at FROM suppliers WHERE id=?", in.SupplierID).Scan(&resolvedName, &archived)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, notFound("Supplier", in.SupplierID)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if archived.Valid {
+				return nil, appErr(http.StatusConflict, "SUPPLIER_ARCHIVED", "Restore the supplier before recording a purchase")
+			}
+			if in.Supplier != "" && !strings.EqualFold(in.Supplier, resolvedName) {
+				return nil, invalid("Supplier name does not match the selected supplier", map[string]string{"supplierId": "Supplier mismatch"})
+			}
+			in.Supplier = resolvedName
+			supplierID = in.SupplierID
+		} else {
+			err := tx.QueryRow("SELECT id,archived_at FROM suppliers WHERE lower(name)=lower(?)", in.Supplier).Scan(&in.SupplierID, &archived)
+			if err == nil && archived.Valid {
+				return nil, appErr(http.StatusConflict, "SUPPLIER_ARCHIVED", "Restore the supplier before recording a purchase")
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				in.SupplierID = newID("supplier")
+				if _, err := tx.Exec("INSERT INTO suppliers(id,name,created_at,updated_at) VALUES(?,?,?,?)", in.SupplierID, in.Supplier, createdAt, createdAt); err != nil {
+					return nil, err
+				}
+				detail, _ := json.Marshal(map[string]string{"source": "stock_intake"})
+				if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", createdAt, "api", "supplier_created_from_stock_intake", in.SupplierID, string(detail)); err != nil {
+					return nil, err
+				}
+			}
+			supplierID = in.SupplierID
+		}
+	}
+	intakeID := newID("stock-intake")
 	var storedKey, storedFingerprint any
 	if key != "" {
 		storedKey = key
 		storedFingerprint = fingerprint
 	}
-	if _, err := tx.Exec(`INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at,idempotency_key,request_fingerprint) VALUES(?,?,?,?,?,?,?,?)`,
-		intakeID, in.Source, in.Supplier, in.Couriered, in.CourierCostCents, createdAt, storedKey, storedFingerprint); err != nil {
+	if _, err := tx.Exec(`INSERT INTO stock_intakes(id,source,supplier,supplier_id,couriered,courier_cost_cents,created_at,idempotency_key,request_fingerprint) VALUES(?,?,?,?,?,?,?,?,?)`,
+		intakeID, in.Source, in.Supplier, supplierID, in.Couriered, in.CourierCostCents, createdAt, storedKey, storedFingerprint); err != nil {
 		return nil, err
 	}
 
@@ -205,6 +249,7 @@ func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
 			IntakeID:              intakeID,
 			Source:                in.Source,
 			Supplier:              in.Supplier,
+			SupplierID:            in.SupplierID,
 			Couriered:             in.Couriered,
 			CourierCostCents:      in.CourierCostCents,
 			Description:           line.Description,
@@ -301,7 +346,7 @@ func (s *Service) ListStockItems() ([]StockItem, error) {
 
 func listStockItems(q queryer) ([]StockItem, error) {
 	rows, err := q.Query(`
-SELECT i.id,i.intake_id,t.source,t.supplier,t.couriered,t.courier_cost_cents,
+SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,
        i.description,i.quantity_received,i.unit_cost_cents,i.markup_percent,
        i.courier_allocated_cents,i.quantity_received-COALESCE(SUM(a.quantity),0),t.created_at
 FROM stock_items i
@@ -320,7 +365,7 @@ ORDER BY i.rowid`)
 		var item StockItem
 		var couriered int
 		if err := rows.Scan(
-			&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &couriered, &item.CourierCostCents,
+			&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &item.SupplierID, &couriered, &item.CourierCostCents,
 			&item.Description, &item.QuantityReceived, &item.UnitCostCents, &item.MarkupPercent,
 			&item.CourierAllocatedCents, &item.QuantityAvailable, &item.CreatedAt,
 		); err != nil {
@@ -509,7 +554,7 @@ func getStockItem(q queryer, id string) (StockItem, int, int64, error) {
 	var couriered, allocatedQuantity int
 	var allocatedCourier int64
 	err := q.QueryRow(`
-SELECT i.id,i.intake_id,t.source,t.supplier,t.couriered,t.courier_cost_cents,
+SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,
        i.description,i.quantity_received,i.unit_cost_cents,i.markup_percent,
        i.courier_allocated_cents,t.created_at,
        COALESCE(SUM(a.quantity),0),COALESCE(SUM(a.courier_cost_cents),0)
@@ -519,7 +564,7 @@ LEFT JOIN stock_allocations a ON a.item_id=i.id
  AND NOT EXISTS (SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)
 WHERE i.id=?
 GROUP BY i.id`, id).Scan(
-		&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &couriered, &item.CourierCostCents,
+		&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &item.SupplierID, &couriered, &item.CourierCostCents,
 		&item.Description, &item.QuantityReceived, &item.UnitCostCents, &item.MarkupPercent,
 		&item.CourierAllocatedCents, &item.CreatedAt, &allocatedQuantity, &allocatedCourier,
 	)

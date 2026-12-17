@@ -16,6 +16,7 @@ Record a purchase or stock that was already on hand.
 {
   "source": "purchase",
   "supplier": "Parts Shop",
+  "supplierId": "supplier-existing-id",
   "couriered": true,
   "courierCostCents": 1000,
   "items": [
@@ -35,7 +36,7 @@ Record a purchase or stock that was already on hand.
 }
 ```
 
-Use `source: "on_hand"` for stock being entered from existing inventory; supplier and courier details are omitted or empty.
+Use `source: "on_hand"` for stock being entered from existing inventory; supplier and courier details are omitted or empty. For purchases, `supplierId` is optional: if omitted, the supplier name is matched case-insensitively or a new supplier master record is created automatically. When `supplierId` is supplied, the server verifies that the selected active supplier matches the supplied name.
 
 Optional header:
 - `Idempotency-Key`: 8-128 ASCII letters, digits, or `._:-` characters. Reuse the same key only when retrying the exact same intake after an uncertain network result. Keys are globally unique across stock intakes.
@@ -47,6 +48,8 @@ Optional header:
 ## Errors
 
 - `400 VALIDATION_FAILED` — invalid source, missing purchase supplier, invalid quantity/cost/markup, courier details inconsistent with the source, or invalid idempotency key.
+- `404 NOT_FOUND` — the selected supplier ID does not exist.
+- `409 SUPPLIER_ARCHIVED` — the selected or name-matched supplier is archived.
 - `409 IDEMPOTENCY_KEY_REUSED` — the key was already used for a different intake payload.
 - `500 INTERNAL_ERROR` — the intake could not be stored.
 

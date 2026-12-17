@@ -20,7 +20,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 20 || name != "contracts_and_private_file_metadata" {
+	if version != 21 || name != "supplier_and_courier_master_data" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
 	}
 	var creationTable, creationIndex int
@@ -108,7 +108,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 20 || clients != 1 {
+	if ledgerRows != 21 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -523,7 +523,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'append_only_record_guards','2026-12-16T00:00:00Z'),(17,'settings_and_migration_ledger_guards','2026-12-16T00:00:00Z'),(18,'stock_allocation_reversals_and_audit','2026-12-16T00:00:00Z'),(19,'service_usage_tracking','2026-12-16T00:00:00Z'),(21,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'append_only_record_guards','2026-12-16T00:00:00Z'),(17,'settings_and_migration_ledger_guards','2026-12-16T00:00:00Z'),(18,'stock_allocation_reversals_and_audit','2026-12-16T00:00:00Z'),(19,'service_usage_tracking','2026-12-16T00:00:00Z'),(20,'contracts_and_private_file_metadata','2026-12-16T00:00:00Z'),(22,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -745,7 +745,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 20 {
+	if migrationCount != 21 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }
@@ -855,5 +855,73 @@ func TestQuotationConversionMigrationPreservesLegacyDuplicateLinks(t *testing.T)
 	}
 	if _, err := db.Exec("INSERT INTO documents(id,type,quotation_id) VALUES('new-duplicate','invoice','legacy-quotation')"); err == nil {
 		t.Fatal("migration did not prevent a new invoice from joining a legacy duplicate conversion")
+	}
+}
+
+func TestSupplierCourierMigrationBackfillsLegacyStockSuppliers(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := migrateBaselineSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, intake := range []struct{ id, supplier string }{
+		{"legacy-purchase-1", "Parts Shop"},
+		{"legacy-purchase-2", " parts shop "},
+		{"legacy-purchase-3", "Different Supplier"},
+	} {
+		if _, err := db.Exec(`INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES(?,'purchase',?,0,0,'2026-12-17T00:00:00Z')`, intake.id, intake.supplier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrateDatabase(db); err != nil {
+		t.Fatalf("apply supplier/courier migration: %v", err)
+	}
+	var supplierCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM suppliers").Scan(&supplierCount); err != nil {
+		t.Fatal(err)
+	}
+	if supplierCount != 2 {
+		t.Fatalf("backfilled supplier count = %d, want 2", supplierCount)
+	}
+	var firstID, secondID, thirdID, firstName, secondName string
+	for _, item := range []struct {
+		id       string
+		idDest   *string
+		nameDest *string
+	}{
+		{"legacy-purchase-1", &firstID, &firstName},
+		{"legacy-purchase-2", &secondID, &secondName},
+		{"legacy-purchase-3", &thirdID, nil},
+	} {
+		var supplierID sql.NullString
+		var supplierName string
+		if err := db.QueryRow("SELECT supplier_id,supplier FROM stock_intakes WHERE id=?", item.id).Scan(&supplierID, &supplierName); err != nil {
+			t.Fatal(err)
+		}
+		if !supplierID.Valid || supplierID.String == "" {
+			t.Fatalf("legacy intake %s was not linked to a supplier", item.id)
+		}
+		*item.idDest = supplierID.String
+		if item.nameDest != nil {
+			*item.nameDest = supplierName
+		}
+	}
+	if firstID != secondID || firstID == thirdID || firstName != "Parts Shop" || secondName != " parts shop " {
+		t.Fatalf("supplier backfill/legacy text preservation failed: ids=%q/%q/%q names=%q/%q", firstID, secondID, thirdID, firstName, secondName)
+	}
+	if _, err := db.Exec("DELETE FROM suppliers WHERE id=?", firstID); err == nil {
+		t.Fatal("supplier hard delete was accepted")
+	}
+	var courierTables int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('couriers','courier_services')").Scan(&courierTables); err != nil {
+		t.Fatal(err)
+	}
+	if courierTables != 2 {
+		t.Fatalf("courier tables created = %d, want 2", courierTables)
+	}
+	if _, err := db.Exec(`INSERT INTO stock_intakes(id,source,supplier,couriered,courier_cost_cents,created_at) VALUES('missing-supplier-link','purchase','Unlinked Supplier',0,0,'2026-12-17T00:00:00Z')`); err == nil {
+		t.Fatal("new purchase without supplier_id was accepted")
+	}
+	if _, err := db.Exec(`INSERT INTO stock_intakes(id,source,supplier,supplier_id,couriered,courier_cost_cents,created_at) VALUES('mismatched-supplier-link','purchase','Wrong Name',? ,0,0,'2026-12-17T00:00:00Z')`, firstID); err == nil {
+		t.Fatal("purchase with mismatched supplier name/id was accepted")
 	}
 }

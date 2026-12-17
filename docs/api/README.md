@@ -33,11 +33,28 @@ Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<
 
 These routes currently provide contract metadata CRUD/status only. Contract file upload/download, payment proofs and a Contracts UI are not implemented yet.
 
-### Documents
+### Inventory, Suppliers & Couriers
 
+- [GET /stock/suppliers](stock/suppliers-list.md) — List suppliers
+- [POST /stock/suppliers](stock/suppliers-create.md) — Create a supplier
+- [PUT /stock/suppliers/{id}](stock/suppliers-update.md) — Update a supplier
+- [POST /stock/suppliers/{id}/archive](stock/suppliers-archive.md) — Archive a supplier
+- [POST /stock/suppliers/{id}/restore](stock/suppliers-restore.md) — Restore a supplier
+- [GET /stock/couriers](stock/couriers-list.md) — List couriers and rate cards
+- [POST /stock/couriers](stock/couriers-create.md) — Create a courier
+- [PUT /stock/couriers/{id}](stock/couriers-update.md) — Update a courier
+- [POST /stock/couriers/{id}/archive](stock/couriers-archive.md) — Archive a courier
+- [POST /stock/couriers/{id}/restore](stock/couriers-restore.md) — Restore a courier
+- [GET /stock/couriers/{id}/services](stock/courier-services-list.md) — List courier rate cards
+- [POST /stock/couriers/{id}/services](stock/courier-services-create.md) — Add a courier rate card
+- [PUT /stock/courier-services/{id}](stock/courier-services-update.md) — Update a courier rate card
+- [POST /stock/courier-services/{id}/archive](stock/courier-services-archive.md) — Archive a courier rate card
+- [POST /stock/courier-services/{id}/restore](stock/courier-services-restore.md) — Restore a courier rate card
 - [GET /stock](stock/list.md) — List stock intake entries and available quantities
 - [POST /stock/intakes](stock/intakes.md) — Record purchased stock or stock already on hand
 - [POST /stock/items/{id}/assign](stock/assign.md) — Assign stock to a client and add it to their draft invoice
+### Documents
+
 - [GET /documents](documents/list.md) — List and filter document register
 - [GET /documents/archived](documents/archived.md) — List archived drafts
 - [GET /documents/{id}](documents/get.md) — Get document by ID

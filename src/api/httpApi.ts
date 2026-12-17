@@ -133,6 +133,7 @@ const StockItemSchema = z.object({
   intakeId: z.string(),
   source: z.enum(['purchase', 'on_hand']),
   supplier: z.string(),
+  supplierId: z.string(),
   couriered: z.boolean(),
   courierCostCents: z.number(),
   description: z.string(),

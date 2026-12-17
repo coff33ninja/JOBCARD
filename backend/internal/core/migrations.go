@@ -114,6 +114,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "contracts_and_private_file_metadata",
 		Apply:   migrateContractsAndPrivateFileMetadata,
 	},
+	{
+		Version: 21,
+		Name:    "supplier_and_courier_master_data",
+		Apply:   migrateSupplierAndCourierMasterData,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -1287,6 +1292,142 @@ BEFORE DELETE ON payment_proofs BEGIN SELECT RAISE(ABORT,'payment proof metadata
 `)
 	if err != nil {
 		return fmt.Errorf("create contracts and private file metadata: %w", err)
+	}
+	return nil
+}
+
+func migrateSupplierAndCourierMasterData(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS suppliers(
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ contact_person TEXT NOT NULL DEFAULT '',
+ phone TEXT NOT NULL DEFAULT '',
+ email TEXT NOT NULL DEFAULT '',
+ website TEXT NOT NULL DEFAULT '',
+ account_number TEXT NOT NULL DEFAULT '',
+ vat_number TEXT NOT NULL DEFAULT '',
+ address TEXT NOT NULL DEFAULT '',
+ payment_terms_days INTEGER NOT NULL DEFAULT 0 CHECK(payment_terms_days BETWEEN 0 AND 365),
+ lead_time_days INTEGER NOT NULL DEFAULT 0 CHECK(lead_time_days BETWEEN 0 AND 365),
+ notes TEXT NOT NULL DEFAULT '',
+ archived_at TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_suppliers_name ON suppliers(lower(name));
+CREATE INDEX IF NOT EXISTS idx_suppliers_archived_name ON suppliers(archived_at,name);
+
+CREATE TABLE IF NOT EXISTS couriers(
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ phone TEXT NOT NULL DEFAULT '',
+ email TEXT NOT NULL DEFAULT '',
+ account_number TEXT NOT NULL DEFAULT '',
+ tracking_url TEXT NOT NULL DEFAULT '',
+ notes TEXT NOT NULL DEFAULT '',
+ archived_at TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_couriers_name ON couriers(lower(name));
+
+CREATE TABLE IF NOT EXISTS courier_services(
+ id TEXT PRIMARY KEY,
+ courier_id TEXT NOT NULL REFERENCES couriers(id) ON DELETE RESTRICT,
+ name TEXT NOT NULL,
+ pricing_model TEXT NOT NULL CHECK(pricing_model IN ('flat','per_kg','per_km','zone','percent_value','manual')),
+ base_cents INTEGER NOT NULL DEFAULT 0 CHECK(base_cents>=0),
+ per_kg_cents INTEGER NOT NULL DEFAULT 0 CHECK(per_kg_cents>=0),
+ per_km_cents INTEGER NOT NULL DEFAULT 0 CHECK(per_km_cents>=0),
+ minimum_cents INTEGER NOT NULL DEFAULT 0 CHECK(minimum_cents>=0),
+ free_over_cents INTEGER CHECK(free_over_cents IS NULL OR free_over_cents>=0),
+ fuel_surcharge_percent REAL NOT NULL DEFAULT 0 CHECK(fuel_surcharge_percent BETWEEN 0 AND 100),
+ zone TEXT NOT NULL DEFAULT '',
+ notes TEXT NOT NULL DEFAULT '',
+ archived_at TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_courier_services_name ON courier_services(courier_id,lower(name));
+CREATE INDEX IF NOT EXISTS idx_courier_services_active ON courier_services(courier_id,archived_at,name);
+`)
+	if err != nil {
+		return fmt.Errorf("create supplier and courier master tables: %w", err)
+	}
+
+	hasSupplierID := false
+	rows, err := q.Query("PRAGMA table_info(stock_intakes)")
+	if err != nil {
+		return fmt.Errorf("inspect stock intake supplier column: %w", err)
+	}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notnull, &defaultValue, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("read stock intake schema: %w", err)
+		}
+		if name == "supplier_id" {
+			hasSupplierID = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate stock intake schema: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close stock intake schema: %w", err)
+	}
+	if !hasSupplierID {
+		if _, err := q.Exec("ALTER TABLE stock_intakes ADD COLUMN supplier_id TEXT REFERENCES suppliers(id) ON DELETE RESTRICT"); err != nil {
+			return fmt.Errorf("add stock intake supplier relationship: %w", err)
+		}
+	}
+
+	if _, err := q.Exec(`
+INSERT OR IGNORE INTO suppliers(id,name,created_at,updated_at)
+SELECT 'supplier-legacy-' || lower(hex(randomblob(12))), MIN(TRIM(supplier)), MIN(created_at), MIN(created_at)
+FROM stock_intakes
+WHERE TRIM(supplier)<>''
+GROUP BY lower(TRIM(supplier));
+
+UPDATE stock_intakes
+SET supplier_id=(SELECT id FROM suppliers WHERE lower(name)=lower(trim(stock_intakes.supplier)))
+WHERE supplier_id IS NULL AND TRIM(supplier)<>'';
+
+CREATE TRIGGER IF NOT EXISTS stock_intakes_supplier_validate_insert
+BEFORE INSERT ON stock_intakes
+WHEN (NEW.source='purchase' AND NEW.supplier_id IS NULL)
+ OR (NEW.supplier_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM suppliers s WHERE s.id=NEW.supplier_id AND lower(s.name)=lower(trim(NEW.supplier))))
+BEGIN
+ SELECT RAISE(ABORT,'stock intake supplier does not match supplier record');
+END;
+CREATE TRIGGER IF NOT EXISTS stock_intakes_supplier_validate_update
+BEFORE UPDATE OF source,supplier,supplier_id ON stock_intakes
+WHEN (NEW.source='purchase' AND NEW.supplier_id IS NULL)
+ OR (NEW.supplier_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM suppliers s WHERE s.id=NEW.supplier_id AND lower(s.name)=lower(trim(NEW.supplier))))
+BEGIN
+ SELECT RAISE(ABORT,'stock intake supplier does not match supplier record');
+END;
+CREATE TRIGGER IF NOT EXISTS suppliers_prevent_delete
+BEFORE DELETE ON suppliers
+BEGIN
+ SELECT RAISE(ABORT,'supplier records must be archived');
+END;
+CREATE TRIGGER IF NOT EXISTS couriers_prevent_delete
+BEFORE DELETE ON couriers
+BEGIN
+ SELECT RAISE(ABORT,'courier records must be archived');
+END;
+CREATE TRIGGER IF NOT EXISTS courier_services_prevent_delete
+BEFORE DELETE ON courier_services
+BEGIN
+ SELECT RAISE(ABORT,'courier service records must be archived');
+END;
+`); err != nil {
+		return fmt.Errorf("backfill supplier records and protect master history: %w", err)
 	}
 	return nil
 }

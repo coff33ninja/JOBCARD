@@ -45,6 +45,7 @@ export class MockApi implements ApiClient {
   private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
   private stockItems: StockItem[] = [];
+  private readonly supplierIds = new Map<string, string>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
@@ -170,7 +171,7 @@ export class MockApi implements ApiClient {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Supplier is required for purchased stock');
     }
     if (!Number.isSafeInteger(input.courierCostCents) || input.courierCostCents < 0 ||
-      (input.source === 'on_hand' && (input.couriered || input.courierCostCents !== 0)) ||
+      (input.source === 'on_hand' && (input.couriered || input.courierCostCents !== 0 || Boolean(input.supplierId))) ||
       (!input.couriered && input.courierCostCents !== 0)) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Courier details are invalid for this stock intake');
     }
@@ -196,9 +197,14 @@ export class MockApi implements ApiClient {
 
     const normalizedItems = input.items.map((line) => ({ ...line, description: line.description.trim() }));
     const normalizedSupplier = supplier;
+    const supplierKey = normalizedSupplier.toLocaleLowerCase();
+    const supplierId = input.source === 'purchase'
+      ? (input.supplierId || this.supplierIds.get(supplierKey) || `mock-supplier-${supplierKey.replace(/[^a-z0-9]+/g, '-')}`)
+      : '';
     const fingerprint = JSON.stringify({
       source: input.source,
       supplier: normalizedSupplier,
+      supplierId,
       couriered: input.couriered,
       courierCostCents: input.courierCostCents,
       items: normalizedItems,
@@ -236,6 +242,7 @@ export class MockApi implements ApiClient {
       }
     }
 
+    if (input.source === 'purchase') this.supplierIds.set(supplierKey, supplierId);
     const intakeId = `stock-intake-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const createdAt = new Date().toISOString();
     const created = normalizedItems.map((line, index): StockItem => ({
@@ -243,6 +250,7 @@ export class MockApi implements ApiClient {
       intakeId,
       source: input.source,
       supplier,
+      supplierId,
       couriered: input.couriered,
       courierCostCents: input.courierCostCents,
       description: line.description.trim(),
