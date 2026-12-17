@@ -45,5 +45,5 @@ The backup creator includes all regular files beneath DataDir and records size a
 
 ## Remaining
 
-- Use the authenticated read-only attachment diagnostics endpoint to identify orphaned files and metadata rows whose files are missing; no automatic deletion or repair is performed.
+- Add a guided operator repair workflow only after read-only diagnostics findings have been reviewed against verified backup/restore cases; no automatic deletion or repair is performed.
 - Payment-proof deletion is intentionally not exposed; records remain append-only.

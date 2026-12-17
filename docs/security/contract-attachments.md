@@ -36,7 +36,7 @@ The backup creator already walks the complete DataDir and records size and SHA-2
 
 ## Validation evidence
 
-Go API tests cover contract and payment-proof upload/list/download, private-path omission from JSON, correct bytes and response headers, spoofed content, unsupported extensions, empty files, the 10 MiB limit, traversal filenames, unknown contract/payment/document IDs, stored-byte corruption and same-proof retry idempotency. Backup restore tests cover both attachment paths and content. Frontend contract tests pass against MockApi and the real isolated HTTP server. Headless Edge exercised valid-PDF upload, failure/retry, preview and download at desktop and a forced 390px mobile viewport; both layouts had no horizontal overflow. The existing security middleware remains in force.
+Go API tests cover contract and payment-proof upload/list/download, private-path omission from JSON, correct bytes and response headers, spoofed content, unsupported extensions, empty files, the 10 MiB limit, traversal filenames, unknown contract/payment/document IDs, stored-byte corruption and same-proof retry idempotency. Backup restore tests cover both attachment paths and content. Frontend contract tests pass against MockApi and the real isolated HTTP server. Headless Edge exercised valid-PDF upload, failure/retry and preview at desktop and a forced 390px mobile viewport; both layouts had no horizontal overflow. The Save file link rendered and API bytes passed, but Edge canceled the automated file-save click; confirm in a normal interactive browser during Stage 3. The existing security middleware remains in force.
 
 ## Diagnostics and maintenance
 
