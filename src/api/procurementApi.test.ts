@@ -24,6 +24,15 @@ test('MockApi supplier lifecycle and purchase intake linkage', async () => {
     items: [{ description: 'SSD', quantity: 1, unitCostCents: 10000, markupPercent: 9 }],
   });
   assert.equal(intake[0].supplierId, supplier.id);
+  const selectedIntake = await api.createStockIntake({
+    source: 'purchase', supplier: 'Parts House', supplierId: supplier.id, couriered: false, courierCostCents: 0,
+    items: [{ description: 'RAM', quantity: 1, unitCostCents: 5000, markupPercent: 9 }],
+  });
+  assert.equal(selectedIntake[0].supplierId, supplier.id);
+  await assert.rejects(api.createStockIntake({
+    source: 'purchase', supplier: 'Wrong Supplier', supplierId: supplier.id, couriered: false, courierCostCents: 0,
+    items: [{ description: 'HDD', quantity: 1, unitCostCents: 4000, markupPercent: 9 }],
+  }), /does not match/i);
   assert.equal((await api.listSuppliers()).length, 1);
 
   await api.setSupplierArchived(supplier.id, true);

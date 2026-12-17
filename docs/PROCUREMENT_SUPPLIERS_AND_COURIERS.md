@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers — Design and Capability Gaps
 
-Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Supplier, courier and courier-service create/list/update/archive/restore routes are implemented with audit events and tests. The Suppliers & Couriers administration view now supports supplier/courier CRUD, archive/restore and rate-card management. Still missing: supplier selection in stock intake, purchase orders, shipment records, supplier invoice/payment tracking, actual shipment costing/tracking, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migration v21 creates supplier and courier master records/rate cards and links existing/new purchased stock intakes to suppliers. Supplier, courier and courier-service create/list/update/archive/restore routes are implemented with audit events and tests. The Suppliers & Couriers administration view now supports supplier/courier CRUD, archive/restore and rate-card management. InventoryView now supports selecting an active supplier for a purchase intake or entering a new supplier name. Still missing: purchase orders, shipment records, supplier invoice/payment tracking, actual shipment costing/tracking, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -600,3 +600,12 @@ Steps 1–4 do not change any issued document or existing stock row.
 | Stock valuation method | Weighted average of landed cost; FIFO only if you start holding real volume |
 | Multi-currency | Store `exchange_rate` now, expose the UI later |
 | Where do supplier invoices live? | `attachments/suppliers/<supplier-id>/purchases/<purchase-id>/`, same storage rules as payment proofs |
+
+
+## Stock intake supplier selection: 17 December 2026
+
+The InventoryView stock-purchase form now loads active supplier master records and allows the operator to select an existing supplier by ID. The selected supplier's name is displayed read-only to prevent an ID/name mismatch. If no existing supplier is selected, the operator can type a new supplier name and the existing backend matching/creation behavior remains in force. Switching the intake source to stock already on hand clears the supplier selection.
+
+The selected supplier ID is sent with the stock-intake request and persists on the resulting stock item. Browser acceptance against an isolated database selected an existing supplier, recorded a purchase, and verified the stock item retained that exact supplier ID and name. MockApi and real HttpApi contract tests cover explicit supplier-ID linking; mismatch rejection remains covered by the procurement API tests.
+
+Remaining procurement work is purchase orders, supplier invoice/payment tracking, shipment records, courier allocation by shipment/weight/zone, returns/credits, stock adjustments/reservations and serial/warranty tracking.

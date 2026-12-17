@@ -328,6 +328,24 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     await assert.rejects(() => api.getPaymentProofFile('missing-payment-proof'));
   });
 
+
+  test(`[${name}] stock intake links an explicitly selected supplier`, async () => {
+    const api = createClient();
+    const supplier = await api.createSupplier({
+      name: 'Stock intake supplier ' + Date.now(), contactPerson: '', phone: '', email: '',
+      website: '', accountNumber: '', vatNumber: '', address: '', paymentTermsDays: 0,
+      leadTimeDays: 0, notes: '',
+    });
+    const items = await api.createStockIntake({
+      source: 'purchase', supplier: supplier.name, supplierId: supplier.id, couriered: false,
+      courierCostCents: 0, idempotencyKey: 'supplier-link-' + Date.now(),
+      items: [{ description: 'Selected supplier SSD', quantity: 1, unitCostCents: 10000, markupPercent: 9 }],
+    });
+    assert.equal(items.length, 1);
+    assert.equal(items[0].supplierId, supplier.id);
+    assert.equal(items[0].supplier, supplier.name);
+  });
+
   test(`[${name}] Client creation idempotency prevents duplicate retries and rejects key reuse`, async () => {
     const api = createClient();
     const input = {

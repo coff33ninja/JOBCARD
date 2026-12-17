@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { Client, StockItem, StockSource, StockAllocation } from '../api/types.ts';
+import { Client, StockItem, StockSource, StockAllocation, Supplier } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
 interface IntakeRow {
@@ -35,8 +35,10 @@ export const InventoryView: React.FC = () => {
   const [allocations, setAllocations] = useState<StockAllocation[]>([]);
   const [reversalReasons, setReversalReasons] = useState<Record<string, string>>({});
   const [clients, setClients] = useState<Client[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [source, setSource] = useState<StockSource>('purchase');
   const [supplier, setSupplier] = useState('');
+  const [supplierId, setSupplierId] = useState('');
   const [couriered, setCouriered] = useState(false);
   const [courierCost, setCourierCost] = useState('');
   const [rows, setRows] = useState<IntakeRow[]>([newIntakeRow()]);
@@ -52,10 +54,11 @@ export const InventoryView: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [stockItems, activeClients, stockAllocations] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations()]);
+      const [stockItems, activeClients, stockAllocations, activeSuppliers] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listSuppliers()]);
       setItems(stockItems);
       setClients(activeClients);
       setAllocations(stockAllocations);
+      setSuppliers(activeSuppliers);
       setError('');
     } catch (loadError) {
       setError(messageFromError(loadError));
@@ -112,6 +115,7 @@ export const InventoryView: React.FC = () => {
     const intakePayload = {
       source,
       supplier: supplier.trim(),
+      supplierId: source === 'purchase' ? supplierId : '',
       couriered: source === 'purchase' && couriered,
       courierCostCents: source === 'purchase' ? courierCostCents : 0,
       items: intakeItems,
@@ -128,6 +132,7 @@ export const InventoryView: React.FC = () => {
       setIntakeRetry(null);
       setRows([newIntakeRow()]);
       setSupplier('');
+      setSupplierId('');
       setCouriered(false);
       setCourierCost('');
       setNotice(`Recorded ${created.length} stock item${created.length === 1 ? '' : 's'}.`);
@@ -258,6 +263,8 @@ export const InventoryView: React.FC = () => {
                   const nextSource = event.target.value as StockSource;
                   setSource(nextSource);
                   if (nextSource === 'on_hand') {
+                    setSupplier('');
+                    setSupplierId('');
                     setCouriered(false);
                     setCourierCost('');
                   }
@@ -268,13 +275,33 @@ export const InventoryView: React.FC = () => {
                 <option value="on_hand">Stock already on hand</option>
               </select>
             </label>
+            {source === 'purchase' && (
+              <label className="block text-sm font-medium text-slate-700">
+                Existing supplier
+                <select
+                  value={supplierId}
+                  onChange={(event) => {
+                    const nextId = event.target.value;
+                    setSupplierId(nextId);
+                    setSupplier(suppliers.find((item) => item.id === nextId)?.name || '');
+                  }}
+                  disabled={saving}
+                  className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="">New supplier (enter name below)</option>
+                  {suppliers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+                <span className="mt-1 block text-xs font-normal text-slate-500">Choose an active supplier to link this purchase, or enter a new supplier name below.</span>
+              </label>
+            )}
             <label className="block text-sm font-medium text-slate-700">
               Supplier or shop {source === 'purchase' ? <span className="text-red-600">*</span> : <span className="text-slate-400">(optional)</span>}
               <input
                 value={supplier}
-                onChange={(event) => setSupplier(event.target.value)}
+                onChange={(event) => { setSupplier(event.target.value); setSupplierId(''); }}
                 required={source === 'purchase'}
-                className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                disabled={source === 'purchase' && Boolean(supplierId)}
+                className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-500"
                 placeholder="Where the stock was bought"
               />
             </label>
