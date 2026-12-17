@@ -28,6 +28,8 @@ import {
   ServiceCategory,
   ServiceSelection,
   ServiceUsage,
+  UpdateCatalogueServiceInput,
+  ServicePriceHistory,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import rawCatalogue from '../../seed/service-catalogue.json';
@@ -48,6 +50,7 @@ export class MockApi implements ApiClient {
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
   private readonly services: CatalogueService[] = this.serviceCatalogue.services;
   private readonly serviceCategories: ServiceCategory[] = this.serviceCatalogue.categories;
+  private readonly servicePriceHistory = new Map<string, ServicePriceHistory[]>();
   private readonly stockInvoiceIds = new Map<string, string>();
   private readonly allocatedCourierCents = new Map<string, number>();
   private quotationRevisions: DocumentRevision[] = [];
@@ -351,8 +354,8 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify({ item, document, quantityAssigned: quantity }));
   }
 
-  async listServices(): Promise<CatalogueService[]> {
-    return JSON.parse(JSON.stringify(this.services.filter((service) => service.active)));
+  async listServices(includeInactive = false): Promise<CatalogueService[]> {
+    return JSON.parse(JSON.stringify(includeInactive ? this.services : this.services.filter((service) => service.active)));
   }
 
   async listServiceCategories(): Promise<ServiceCategory[]> {
@@ -369,6 +372,35 @@ export class MockApi implements ApiClient {
       counts.set(line.serviceId, current);
     }
     return this.services.filter((service) => counts.has(service.id)).map((service) => ({ serviceId: service.id, ...counts.get(service.id)! })).sort((a, b) => b.count - a.count || b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, 8);
+  }
+
+  async updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService> {
+    const index = this.services.findIndex((service) => service.id === id);
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Service not found');
+    if (!input.name.trim() || !this.serviceCategories.some((category) => category.key === input.category)) throw new ApiError(400, 'VALIDATION_FAILED', 'Service name and category are required');
+    if ((input.priceBasis === 'custom' && input.priceCents !== null) || (input.priceBasis !== 'custom' && (input.priceCents === null || input.priceCents < 0))) throw new ApiError(400, 'VALIDATION_FAILED', 'Price does not match the selected price basis');
+    const previous = this.services[index];
+    const changedAt = new Date().toISOString();
+    if (previous.priceBasis !== input.priceBasis || previous.priceCents !== input.priceCents) {
+      const history = this.servicePriceHistory.get(id) || [];
+      history.unshift({ id: `mock-price-history-${Date.now()}`, priceBasis: input.priceBasis, priceCents: input.priceCents, changedAt, note: 'manual catalogue edit' });
+      this.servicePriceHistory.set(id, history);
+    }
+    const updated = { ...previous, ...input, updatedAt: changedAt };
+    this.services[index] = updated;
+    return JSON.parse(JSON.stringify(updated));
+  }
+
+  async listServicePriceHistory(id: string): Promise<ServicePriceHistory[]> {
+    return JSON.parse(JSON.stringify(this.servicePriceHistory.get(id) || []));
+  }
+
+  async setServiceActive(id: string, active: boolean): Promise<CatalogueService> {
+    const service = this.services.find((entry) => entry.id === id);
+    if (!service) throw new ApiError(404, 'NOT_FOUND', 'Service not found');
+    service.active = active;
+    service.updatedAt = new Date().toISOString();
+    return JSON.parse(JSON.stringify(service));
   }
 
   async addServices(documentId: string, services: ServiceSelection[]): Promise<Doc> {

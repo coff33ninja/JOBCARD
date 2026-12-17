@@ -28,6 +28,8 @@ import {
   ServiceCategory,
   ServiceSelection,
   ServiceUsage,
+  UpdateCatalogueServiceInput,
+  ServicePriceHistory,
 } from './types.ts';
 
 // Zod schemas for runtime response validation
@@ -165,6 +167,7 @@ const ServiceCategorySchema = z.object({
 });
 
 const ServiceUsageSchema = z.object({ serviceId: z.string(), count: z.number().int(), lastUsedAt: z.string() });
+const ServicePriceHistorySchema = z.object({ id: z.string(), priceBasis: z.enum(['fixed','from','custom','per_unit']), priceCents: z.number().nullable(), changedAt: z.string(), note: z.string() });
 
 const CatalogueServiceSchema = z.object({
   id: z.string(),
@@ -363,8 +366,8 @@ export class HttpApi implements ApiClient {
     }, StockAllocationResultSchema);
   }
 
-  async listServices(): Promise<CatalogueService[]> {
-    return this.request('/services', { method: 'GET' }, z.array(CatalogueServiceSchema));
+  async listServices(includeInactive = false): Promise<CatalogueService[]> {
+    return this.request(`/services${includeInactive ? '?includeInactive=true' : ''}`, { method: 'GET' }, z.array(CatalogueServiceSchema));
   }
 
   async listServiceCategories(): Promise<ServiceCategory[]> {
@@ -373,6 +376,19 @@ export class HttpApi implements ApiClient {
 
   async listServiceUsage(): Promise<ServiceUsage[]> {
     return this.request('/services/usage', { method: 'GET' }, z.array(ServiceUsageSchema));
+  }
+
+  async updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService> {
+    return this.request(`/services/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }, CatalogueServiceSchema);
+  }
+
+  async listServicePriceHistory(id: string): Promise<ServicePriceHistory[]> {
+    return this.request(`/services/${encodeURIComponent(id)}/price-history`, { method: 'GET' }, z.array(ServicePriceHistorySchema));
+  }
+
+  async setServiceActive(id: string, active: boolean): Promise<CatalogueService> {
+    const action = active ? 'restore' : 'archive';
+    return this.request(`/services/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, CatalogueServiceSchema);
   }
 
   async addServices(documentId: string, services: ServiceSelection[]): Promise<Doc> {

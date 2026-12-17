@@ -547,6 +547,19 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
         assert.equal(err.code, 'SERVICE_NOT_QUOTABLE');
         return true;
       });
+
+      const revisedPrice = (fixed.priceCents || 0) + 100;
+      const { id: _fixedId, ...editable } = fixed;
+      const revised = await api.updateService(fixed.id, { ...editable, priceCents: revisedPrice });
+      assert.equal(revised.priceCents, revisedPrice);
+      const history = await api.listServicePriceHistory(fixed.id);
+      assert.ok(history.length >= 1);
+      assert.equal(history[0].priceCents, revisedPrice);
+      const archived = await api.setServiceActive(fixed.id, false);
+      assert.equal(archived.active, false);
+      assert.equal((await api.listServices()).some((service) => service.id === fixed.id), false);
+      const restored = await api.setServiceActive(fixed.id, true);
+      assert.equal(restored.active, true);
     } finally {
       if (quoteId) await api.deleteDraft(quoteId, true);
       if (invoiceId) await api.deleteDraft(invoiceId, true);

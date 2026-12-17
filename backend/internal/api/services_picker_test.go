@@ -98,26 +98,86 @@ func TestAddServicesEndpoint(t *testing.T) {
 	}
 }
 
-
 func TestServiceUsageEndpointReflectsDraftSelections(t *testing.T) {
 	api := pickerServer(t)
 	var client struct{ ID string }
 	decodeBody(t, do(t, "POST", api+"/clients", `{"name":"Usage Client"}`, jsonHdr), &client)
 	var quote struct{ ID string }
 	decodeBody(t, do(t, "POST", api+"/documents", fmt.Sprintf(`{"type":"quotation","clientId":%q,"reference":"Usage"}`, client.ID), jsonHdr), &quote)
-	var services []struct{ ID string; Code string }
+	var services []struct {
+		ID   string
+		Code string
+	}
 	decodeBody(t, do(t, "GET", api+"/services?q=REM-01", "", nil), &services)
-	if len(services) == 0 { t.Fatal("service missing") }
-	for _, qty := range []int{2,1} {
+	if len(services) == 0 {
+		t.Fatal("service missing")
+	}
+	for _, qty := range []int{2, 1} {
 		res := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf(`{"services":[{"serviceId":%q,"qty":%d}]}`, services[0].ID, qty), jsonHdr)
-		if res.StatusCode != http.StatusOK { t.Fatalf("add service status=%d",res.StatusCode) }
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("add service status=%d", res.StatusCode)
+		}
 		res.Body.Close()
 	}
 	usageResponse := do(t, "GET", api+"/services/usage", "", nil)
-	if usageResponse.StatusCode != http.StatusOK { t.Fatalf("usage status=%d",usageResponse.StatusCode) }
+	if usageResponse.StatusCode != http.StatusOK {
+		t.Fatalf("usage status=%d", usageResponse.StatusCode)
+	}
 	var usage []core.ServiceUsage
 	decodeBody(t, usageResponse, &usage)
 	if len(usage) == 0 || usage[0].ServiceID != services[0].ID || usage[0].Count != 2 {
 		t.Fatalf("unexpected usage ranking: %+v", usage)
+	}
+}
+
+func TestCatalogueAdministrationHTTPUpdateArchiveAndRestore(t *testing.T) {
+	api := pickerServer(t)
+	var services []core.CatalogueService
+	decodeBody(t, do(t, "GET", api+"/services?q=REM-01", "", nil), &services)
+	if len(services) == 0 {
+		t.Fatal("service not found")
+	}
+	service := services[0]
+	newPrice := *service.PriceCents + 2500
+	input := core.ServiceUpdateInput{
+		Name: service.Name, Category: service.Category, DeliveryMode: service.DeliveryMode,
+		PriceBasis: service.PriceBasis, PriceCents: &newPrice, PriceUnit: service.PriceUnit,
+		DurationText: service.DurationText, Description: service.Description, Outcome: service.Outcome,
+		Exclusions: service.Exclusions, Notes: service.Notes, QuoteRequired: service.QuoteRequired,
+		BookingAction: service.BookingAction, SortOrder: service.SortOrder,
+	}
+	body, _ := json.Marshal(input)
+	updatedResponse := do(t, "PUT", api+"/services/"+service.ID, string(body), jsonHdr)
+	if updatedResponse.StatusCode != http.StatusOK {
+		t.Fatalf("update status=%d", updatedResponse.StatusCode)
+	}
+	var updated core.CatalogueService
+	decodeBody(t, updatedResponse, &updated)
+	if updated.PriceCents == nil || *updated.PriceCents != newPrice {
+		t.Fatalf("updated price not returned: %+v", updated)
+	}
+	var priceHistory []core.ServicePriceHistory
+	decodeBody(t, do(t, "GET", api+"/services/"+service.ID+"/price-history", "", nil), &priceHistory)
+	if len(priceHistory) != 2 || priceHistory[0].PriceCents == nil || *priceHistory[0].PriceCents != newPrice {
+		t.Fatalf("price history not persisted: %+v", priceHistory)
+	}
+	archivedResponse := do(t, "POST", api+"/services/"+service.ID+"/archive", "", nil)
+	var archived core.CatalogueService
+	decodeBody(t, archivedResponse, &archived)
+	if archivedResponse.StatusCode != http.StatusOK || archived.Active {
+		t.Fatalf("archive response: status=%d service=%+v", archivedResponse.StatusCode, archived)
+	}
+	var active []core.CatalogueService
+	decodeBody(t, do(t, "GET", api+"/services", "", nil), &active)
+	for _, row := range active {
+		if row.ID == service.ID {
+			t.Fatal("archived service returned by active list")
+		}
+	}
+	restoredResponse := do(t, "POST", api+"/services/"+service.ID+"/restore", "", nil)
+	var restored core.CatalogueService
+	decodeBody(t, restoredResponse, &restored)
+	if restoredResponse.StatusCode != http.StatusOK || !restored.Active {
+		t.Fatalf("restore response: status=%d service=%+v", restoredResponse.StatusCode, restored)
 	}
 }

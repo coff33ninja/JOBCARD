@@ -335,3 +335,86 @@ func TestServiceUsageTrackingRanksSelectionsAndIsAppendOnly(t *testing.T) {
 		t.Fatal("service usage event deletion was accepted")
 	}
 }
+
+func TestCatalogueAdministrationPreservesSnapshotsAndAuditsPriceChanges(t *testing.T) {
+	s := newTestService(t)
+	catalogue := importCatalogue(t, s)
+	client := mustClient(t, s)
+	service := catalogue["REM-01"]
+	quote := emptyDraft(t, s, "quotation", client.ID)
+	original, err := s.AddServicesToDocument(quote.ID, []ServiceSelection{pick("REM-01", 1, catalogue)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPrice := original.Lines[0].UnitPriceCents
+
+	newPrice := *service.PriceCents + 5000
+	input := ServiceUpdateInput{
+		Name: service.Name, Category: service.Category, DeliveryMode: service.DeliveryMode,
+		PriceBasis: service.PriceBasis, PriceCents: &newPrice, PriceUnit: service.PriceUnit,
+		DurationText: service.DurationText, Description: service.Description, Outcome: service.Outcome,
+		Exclusions: service.Exclusions, Notes: service.Notes, QuoteRequired: service.QuoteRequired,
+		BookingAction: service.BookingAction, SortOrder: service.SortOrder,
+	}
+	updated, err := s.UpdateCatalogueService(service.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.PriceCents == nil || *updated.PriceCents != newPrice {
+		t.Fatalf("price not updated: %+v", updated)
+	}
+	stored, err := s.GetDocument(quote.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Lines[0].UnitPriceCents != oldPrice {
+		t.Fatalf("existing document snapshot changed from %d to %d", oldPrice, stored.Lines[0].UnitPriceCents)
+	}
+	var history, audits int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM service_price_history WHERE service_id=? AND price_cents=?", service.ID, newPrice).Scan(&history); err != nil {
+		t.Fatal(err)
+	}
+	if history != 1 {
+		t.Fatalf("price history rows=%d, want 1", history)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='service_catalogue_updated'", service.ID).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 {
+		t.Fatalf("service update audit rows=%d, want 1", audits)
+	}
+
+	archived, err := s.SetCatalogueServiceActive(service.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if archived.Active {
+		t.Fatal("service remained active after archive")
+	}
+	if _, err := s.SetCatalogueServiceActive(service.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	var archiveAudits int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='service_archived'", service.ID).Scan(&archiveAudits); err != nil {
+		t.Fatal(err)
+	}
+	if archiveAudits != 1 {
+		t.Fatalf("repeated archive wrote %d audit events", archiveAudits)
+	}
+	activeRows, err := s.ListServices(ServiceFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range activeRows {
+		if row.ID == service.ID {
+			t.Fatal("archived service still appears in active picker list")
+		}
+	}
+	restored, err := s.SetCatalogueServiceActive(service.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.Active {
+		t.Fatal("service was not restored")
+	}
+}

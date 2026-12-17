@@ -436,3 +436,153 @@ LIMIT ?`, limit)
 	}
 	return out, rows.Err()
 }
+
+// ServiceUpdateInput contains editable catalogue fields. Service codes remain stable identifiers.
+type ServiceUpdateInput struct {
+	Name          string `json:"name"`
+	Category      string `json:"category"`
+	DeliveryMode  string `json:"deliveryMode"`
+	PriceBasis    string `json:"priceBasis"`
+	PriceCents    *int64 `json:"priceCents"`
+	PriceUnit     string `json:"priceUnit"`
+	DurationText  string `json:"durationText"`
+	Description   string `json:"description"`
+	Outcome       string `json:"outcome"`
+	Exclusions    string `json:"exclusions"`
+	Notes         string `json:"notes"`
+	QuoteRequired bool   `json:"quoteRequired"`
+	BookingAction string `json:"bookingAction"`
+	SortOrder     int    `json:"sortOrder"`
+}
+
+// UpdateCatalogueService edits one service and preserves every actual price/basis change.
+func (s *Service) UpdateCatalogueService(id string, in ServiceUpdateInput) (CatalogueService, error) {
+	id = strings.TrimSpace(id)
+	in.Name = strings.TrimSpace(in.Name)
+	in.Category = strings.TrimSpace(in.Category)
+	in.DeliveryMode = strings.TrimSpace(in.DeliveryMode)
+	in.PriceBasis = strings.TrimSpace(in.PriceBasis)
+	in.PriceUnit = strings.TrimSpace(in.PriceUnit)
+	in.BookingAction = strings.TrimSpace(in.BookingAction)
+	if in.PriceUnit == "" {
+		in.PriceUnit = "service"
+	}
+	if in.BookingAction == "" {
+		in.BookingAction = "book"
+	}
+	if in.Name == "" || len(in.Name) > 160 || !validDeliveryModes[in.DeliveryMode] || !validPriceBases[in.PriceBasis] || !validPriceUnits[in.PriceUnit] || !validBookingAction[in.BookingAction] {
+		return CatalogueService{}, invalid("Invalid service catalogue fields", map[string]string{"name": "Required (maximum 160 characters)", "deliveryMode": "Choose a supported delivery mode", "priceBasis": "Choose a supported price basis"})
+	}
+	if (in.PriceBasis == "custom" && in.PriceCents != nil) || (in.PriceBasis != "custom" && (in.PriceCents == nil || *in.PriceCents < 0)) {
+		return CatalogueService{}, invalid("Price does not match the selected price basis", map[string]string{"priceCents": "Custom services must not have a price; other services require a non-negative price"})
+	}
+	if len(in.Description) > 4000 || len(in.Outcome) > 2000 || len(in.Exclusions) > 2000 || len(in.Notes) > 2000 || len(in.DurationText) > 120 {
+		return CatalogueService{}, invalid("Service text is too long", map[string]string{"description": "Description/outcome/exclusions/notes/duration exceed the allowed length"})
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return CatalogueService{}, err
+	}
+	defer tx.Rollback()
+	old, err := getServiceQ(tx, id)
+	if err != nil {
+		return CatalogueService{}, err
+	}
+	var categoryExists int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM service_categories WHERE key=?", in.Category).Scan(&categoryExists); err != nil {
+		return CatalogueService{}, err
+	}
+	if categoryExists == 0 {
+		return CatalogueService{}, invalid("Unknown service category", map[string]string{"category": "Choose a valid category"})
+	}
+	priceChanged := old.PriceBasis != in.PriceBasis || (old.PriceCents == nil) != (in.PriceCents == nil) || (old.PriceCents != nil && in.PriceCents != nil && *old.PriceCents != *in.PriceCents)
+	now := nowISO()
+	_, err = tx.Exec(`UPDATE services SET name=?,category=?,delivery_mode=?,price_basis=?,price_cents=?,price_unit=?,duration_text=?,description=?,outcome=?,exclusions=?,notes=?,quote_required=?,booking_action=?,sort_order=?,updated_at=? WHERE id=?`,
+		in.Name, in.Category, in.DeliveryMode, in.PriceBasis, in.PriceCents, in.PriceUnit, in.DurationText, in.Description, in.Outcome, in.Exclusions, in.Notes, boolInt(in.QuoteRequired), in.BookingAction, in.SortOrder, now, id)
+	if err != nil {
+		return CatalogueService{}, err
+	}
+	if priceChanged {
+		if err := insertServicePriceHistory(tx, id, in.PriceBasis, in.PriceCents, now, "manual catalogue edit"); err != nil {
+			return CatalogueService{}, err
+		}
+	}
+	detail, _ := json.Marshal(map[string]any{"priceChanged": priceChanged, "priceBasis": in.PriceBasis})
+	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "service_catalogue_updated", id, string(detail)); err != nil {
+		return CatalogueService{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CatalogueService{}, err
+	}
+	return s.GetService(id)
+}
+
+// SetCatalogueServiceActive archives or restores a service without deleting history.
+func (s *Service) SetCatalogueServiceActive(id string, active bool) (CatalogueService, error) {
+	id = strings.TrimSpace(id)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return CatalogueService{}, err
+	}
+	defer tx.Rollback()
+	current, err := getServiceQ(tx, id)
+	if err != nil {
+		return CatalogueService{}, err
+	}
+	if current.Active == active {
+		if err := tx.Commit(); err != nil {
+			return CatalogueService{}, err
+		}
+		return current, nil
+	}
+	now := nowISO()
+	_, err = tx.Exec("UPDATE services SET active=?,updated_at=? WHERE id=?", boolInt(active), now, id)
+	if err != nil {
+		return CatalogueService{}, err
+	}
+	action := "service_archived"
+	if active {
+		action = "service_restored"
+	}
+	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", action, id, `{}`); err != nil {
+		return CatalogueService{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CatalogueService{}, err
+	}
+	return s.GetService(id)
+}
+
+// ServicePriceHistory records catalogue price-basis and price changes.
+type ServicePriceHistory struct {
+	ID         string `json:"id"`
+	PriceBasis string `json:"priceBasis"`
+	PriceCents *int64 `json:"priceCents"`
+	ChangedAt  string `json:"changedAt"`
+	Note       string `json:"note"`
+}
+
+func (s *Service) ListServicePriceHistory(serviceID string) ([]ServicePriceHistory, error) {
+	if _, err := s.GetService(serviceID); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query("SELECT id,price_basis,price_cents,changed_at,note FROM service_price_history WHERE service_id=? ORDER BY rowid DESC", serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ServicePriceHistory{}
+	for rows.Next() {
+		var row ServicePriceHistory
+		var price sql.NullInt64
+		if err := rows.Scan(&row.ID, &row.PriceBasis, &price, &row.ChangedAt, &row.Note); err != nil {
+			return nil, err
+		}
+		if price.Valid {
+			v := price.Int64
+			row.PriceCents = &v
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}

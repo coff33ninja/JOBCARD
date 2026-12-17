@@ -26,6 +26,8 @@ import {
   ServiceCategory,
   ServiceSelection,
   ServiceUsage,
+  UpdateCatalogueServiceInput,
+  ServicePriceHistory,
 } from './types.ts';
 
 export interface DocumentFilters {
@@ -89,9 +91,12 @@ export interface ApiClient {
   reverseStockAllocation(allocationId: string, reason: string, idempotencyKey: string): Promise<StockAllocationReversalResult>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;
   allocateStock(itemId: string, clientId: string, quantity: number, idempotencyKey?: string): Promise<StockAllocationResult>;
-  listServices(): Promise<CatalogueService[]>;
+  listServices(includeInactive?: boolean): Promise<CatalogueService[]>;
   listServiceCategories(): Promise<ServiceCategory[]>;
   listServiceUsage(): Promise<ServiceUsage[]>;
+  updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService>;
+  listServicePriceHistory(id: string): Promise<ServicePriceHistory[]>;
+  setServiceActive(id: string, active: boolean): Promise<CatalogueService>;
   addServices(documentId: string, services: ServiceSelection[]): Promise<Doc>;
   listArchivedClients(): Promise<Client[]>;
   findPotentialDuplicateClients(input: CreateClientInput): Promise<ClientDuplicateMatch[]>;

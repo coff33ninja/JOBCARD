@@ -48,6 +48,18 @@ export interface ServiceUsage {
   lastUsedAt: string;
 }
 
+export interface ServicePriceHistory {
+  id: string;
+  priceBasis: PriceBasis;
+  priceCents: Cents | null;
+  changedAt: string;
+  note: string;
+}
+
+export type UpdateCatalogueServiceInput = Pick<CatalogueService,
+  'name' | 'category' | 'deliveryMode' | 'priceBasis' | 'priceCents' | 'priceUnit' | 'durationText' |
+  'description' | 'outcome' | 'exclusions' | 'notes' | 'quoteRequired' | 'bookingAction' | 'sortOrder'>;
+
 export interface CatalogueService {
   id: string;
   code: string;

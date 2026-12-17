@@ -20,6 +20,7 @@ const DocumentEditorView = lazy(() => import('./views/DocumentEditorView.tsx').t
 const DocumentDetailView = lazy(() => import('./views/DocumentDetailView.tsx').then((m) => ({ default: m.DocumentDetailView })));
 const ClientsView = lazy(() => import('./views/ClientsView.tsx').then((m) => ({ default: m.ClientsView })));
 const InventoryView = lazy(() => import('./views/InventoryView.tsx').then((m) => ({ default: m.InventoryView })));
+const CatalogueAdminView = lazy(() => import('./views/CatalogueAdminView.tsx').then((m) => ({ default: m.CatalogueAdminView })));
 const SettingsView = lazy(() => import('./views/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
 const ApprovalQueueView = lazy(() => import('./views/ApprovalQueueView.tsx').then((m) => ({ default: m.ApprovalQueueView })));
 
@@ -152,6 +153,7 @@ export default function App() {
           )}
 
           {route.activeTab === 'inventory' && <InventoryView />}
+          {route.activeTab === 'catalogue' && <CatalogueAdminView />}
           {route.activeTab === 'approvals' && <ApprovalQueueView />}
           {route.activeTab === 'settings' && <SettingsView />}
 
