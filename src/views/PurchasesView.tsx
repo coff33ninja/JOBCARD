@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput,
+  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput, SupplierPaymentBatch, SupplierPaymentBatchInput,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -65,6 +65,12 @@ export const PurchasesView: React.FC = () => {
   const [receipts, setReceipts] = useState<PurchaseReceipt[]>([]);
   const [shipments, setShipments] = useState<PurchaseShipment[]>([]);
   const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>([]);
+  const [supplierWideInvoices, setSupplierWideInvoices] = useState<SupplierInvoice[]>([]);
+  const [supplierPaymentBatches, setSupplierPaymentBatches] = useState<SupplierPaymentBatch[]>([]);
+  const [showBatchPayment, setShowBatchPayment] = useState(false);
+  const [batchPaymentForm, setBatchPaymentForm] = useState<Omit<SupplierPaymentBatchInput, 'allocations'>>({ date: getTodayISO(), method: 'EFT', reference: '', notes: '' });
+  const [batchPaymentAmounts, setBatchPaymentAmounts] = useState<Record<string, string>>({});
+  const [batchPaymentKey, setBatchPaymentKey] = useState(() => keyFor('supplier-payment-batch'));
   const [invoiceReconciliations, setInvoiceReconciliations] = useState<Record<string, SupplierInvoiceReconciliation>>({});
   const [reconcilingInvoiceId, setReconcilingInvoiceId] = useState('');
   const [reconciliationLines, setReconciliationLines] = useState<SupplierInvoiceReconciliationLineInput[]>([]);
@@ -99,7 +105,7 @@ export const PurchasesView: React.FC = () => {
 
   const loadDetails = useCallback(async (purchase: Purchase | null) => {
     if (!purchase) {
-      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]); setInvoiceReconciliations({}); setReconcilingInvoiceId(''); setReconciliationLines([]); setInvoiceDocuments({}); setPaymentProofs({});
+      setSelected(null); setSelectedId(''); setReceipts([]); setShipments([]); setSupplierInvoices([]); setSupplierWideInvoices([]); setSupplierPaymentBatches([]); setShowBatchPayment(false); setBatchPaymentAmounts({}); setBatchPaymentForm({ date: getTodayISO(), method: 'EFT', reference: '', notes: '' }); setBatchPaymentKey(keyFor('supplier-payment-batch')); setInvoiceReconciliations({}); setReconcilingInvoiceId(''); setReconciliationLines([]); setInvoiceDocuments({}); setPaymentProofs({});
       return;
     }
     setSelected(purchase); setSelectedId(purchase.id);
@@ -108,14 +114,20 @@ export const PurchasesView: React.FC = () => {
       expectedDate: purchase.expectedDate || '',
       notes: purchase.notes,
     });
-    const [receiptRows, shipmentRows, invoiceRows] = await Promise.all([
+    const [receiptRows, shipmentRows, invoiceRows, supplierInvoiceRows, paymentBatchRows] = await Promise.all([
       api.listPurchaseReceipts(purchase.id),
       api.listPurchaseShipments(purchase.id),
       api.listPurchaseSupplierInvoices(purchase.id),
+      api.listSupplierInvoices(purchase.supplierId),
+      api.listSupplierPaymentBatches(purchase.supplierId),
     ]);
     setReceipts(receiptRows);
     setShipments(shipmentRows);
     setSupplierInvoices(invoiceRows);
+    setSupplierWideInvoices(supplierInvoiceRows);
+    setSupplierPaymentBatches(paymentBatchRows);
+    setShowBatchPayment(false);
+    setBatchPaymentAmounts({});
     const reconciliationEntries = await Promise.all(invoiceRows.map(async (invoice) => {
       try { return [invoice.id, await api.getSupplierInvoiceReconciliation(invoice.id)] as const; }
       catch (err) { if (err instanceof Error && /404|not found/i.test(err.message)) return null; throw err; }
@@ -135,6 +147,8 @@ export const PurchasesView: React.FC = () => {
     setPaymentForm({ date: invoiceDate, amountCents: 0, method: 'EFT', reference: '', notes: '' });
     setPaymentAmount('0.00');
     setPaymentKey(keyFor('supplier-payment'));
+    setBatchPaymentForm({ date: invoiceDate, method: 'EFT', reference: '', notes: '' });
+    setBatchPaymentKey(keyFor('supplier-payment-batch'));
     setReceiveQuantities(Object.fromEntries(purchase.lines.map((line) => [line.id, String(Math.max(0, line.quantityOrdered - line.quantityReceived))])));
     setReceiveKey(keyFor('receipt'));
     setShipmentForm((current) => ({ ...emptyShipment(), courierId: couriers.find((courier) => !courier.archivedAt)?.id || '', receiptId: receiptRows.find((receipt) => !shipmentRows.some((shipment) => shipment.receiptId === receipt.id))?.id || '' }));
@@ -379,6 +393,7 @@ export const PurchasesView: React.FC = () => {
   };
 
   const startSupplierPayment = (invoice: SupplierInvoice) => {
+    setShowBatchPayment(false);
     setPayingInvoiceId(invoice.id);
     setPaymentForm({ date: getTodayISO(), amountCents: invoice.balanceCents, method: 'EFT', reference: '', notes: '' });
     setPaymentAmount((invoice.balanceCents / 100).toFixed(2));
@@ -388,6 +403,59 @@ export const PurchasesView: React.FC = () => {
   const updatePaymentForm = (patch: Partial<SupplierPaymentInput>) => {
     setPaymentForm((current) => ({ ...current, ...patch }));
     setPaymentKey(keyFor('supplier-payment'));
+  };
+
+  const startBatchPayment = async () => {
+    if (!selected) return;
+    setPayingInvoiceId('');
+    setSaving(true); setError('');
+    try {
+      const invoices = await api.listSupplierInvoices(selected.supplierId);
+      const open = invoices.filter((invoice) => invoice.balanceCents > 0 && (invoice.status === 'unpaid' || invoice.status === 'partially_paid'));
+      setSupplierWideInvoices(invoices);
+      if (open.length < 2) { setError('This supplier needs at least two outstanding invoices for a combined payment.'); return; }
+      setBatchPaymentAmounts(Object.fromEntries(open.map((invoice) => [invoice.id, '0.00'])));
+      setBatchPaymentForm({ date: getTodayISO(), method: 'EFT', reference: '', notes: '' });
+      setBatchPaymentKey(keyFor('supplier-payment-batch'));
+      setShowBatchPayment(true);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this supplier’s outstanding invoices.'); }
+    finally { setSaving(false); }
+  };
+
+  const updateBatchPaymentForm = (patch: Partial<Omit<SupplierPaymentBatchInput, 'allocations'>>) => {
+    setBatchPaymentForm((current) => ({ ...current, ...patch }));
+    setBatchPaymentKey(keyFor('supplier-payment-batch'));
+  };
+
+  const updateBatchPaymentAmount = (invoiceId: string, amount: string) => {
+    setBatchPaymentAmounts((current) => ({ ...current, [invoiceId]: amount }));
+    setBatchPaymentKey(keyFor('supplier-payment-batch'));
+  };
+
+  const saveBatchPayment = async () => {
+    if (!selected) return;
+    const allocations: SupplierPaymentBatchInput['allocations'] = [];
+    for (const invoice of supplierWideInvoices) {
+      const raw = (batchPaymentAmounts[invoice.id] || '0').trim().replace(/^R\s*/i, '');
+      if (!raw) continue;
+      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)) { setError(`Enter a valid amount for invoice ${invoice.invoiceNumber}.`); return; }
+      const amountCents = parseRandsToCents(raw);
+      if (amountCents === 0) continue;
+      if (!Number.isSafeInteger(amountCents) || amountCents < 0 || amountCents > invoice.balanceCents) { setError(`Allocation to ${invoice.invoiceNumber} must be positive and no greater than its outstanding balance.`); return; }
+      allocations.push({ supplierInvoiceId: invoice.id, amountCents });
+    }
+    if (allocations.length < 2) { setError('Allocate the transfer to at least two outstanding invoices.'); return; }
+    const total = allocations.reduce((sum, allocation) => sum + allocation.amountCents, 0);
+    if (!Number.isSafeInteger(total) || total <= 0) { setError('The combined payment total is invalid.'); return; }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const input: SupplierPaymentBatchInput = { ...batchPaymentForm, allocations };
+      const batch = await api.createSupplierPaymentBatch(selected.supplierId, input, batchPaymentKey);
+      await loadDetails(selected);
+      setNotice(`Supplier remittance ${batch.reference || batch.id.slice(-8)} recorded: ${formatCents(batch.totalAmountCents)} across ${batch.allocations.length} invoices.`);
+      setBatchPaymentKey(keyFor('supplier-payment-batch'));
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not record the supplier remittance.'); }
+    finally { setSaving(false); }
   };
 
   const recordSupplierPayment = async (invoice: SupplierInvoice) => {
@@ -691,8 +759,39 @@ export const PurchasesView: React.FC = () => {
               <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div><h3 className="text-sm font-bold">Supplier invoices & payments</h3><p className="mt-1 text-xs text-slate-500">{selectedSupplier ? `Payment terms: ${selectedSupplier.paymentTermsDays} days` : 'Supplier invoice register'}</p></div>
-                  <span className="text-xs text-slate-500">{supplierInvoices.length} invoice(s)</span>
+                  <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-slate-500">{supplierInvoices.length} invoice(s) on this purchase</span>{supplierWideInvoices.filter((invoice) => invoice.balanceCents > 0 && (invoice.status === 'unpaid' || invoice.status === 'partially_paid')).length >= 2 && <button type="button" onClick={() => void startBatchPayment()} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50">Record combined payment</button>}</div>
                 </div>
+                {showBatchPayment && <div className="mb-4 rounded-lg border border-indigo-200 bg-indigo-50/40 p-4">
+                  <div className="mb-3 flex flex-wrap items-start justify-between gap-2"><div><h4 className="text-sm font-bold text-slate-800">Allocate one supplier remittance</h4><p className="mt-1 text-xs text-slate-500">Enter the amount from this single bank transfer to apply to each invoice. At least two invoices must receive an allocation.</p></div><button type="button" onClick={() => setShowBatchPayment(false)} className="text-xs font-semibold text-slate-600 hover:underline">Close</button></div>
+                  <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    <label><span className={label}>Payment date</span><input type="date" className={field} value={batchPaymentForm.date} onChange={(event) => updateBatchPaymentForm({ date: event.target.value })} /></label>
+                    <label><span className={label}>Method</span><select className={field} value={batchPaymentForm.method} onChange={(event) => updateBatchPaymentForm({ method: event.target.value as SupplierPaymentMethod })}><option value="EFT">EFT</option><option value="Cash">Cash</option><option value="Card">Card</option><option value="SnapScan">SnapScan</option><option value="Zapper">Zapper</option><option value="Other">Other</option></select></label>
+                    <label><span className={label}>Bank reference</span><input className={field} value={batchPaymentForm.reference} onChange={(event) => updateBatchPaymentForm({ reference: event.target.value })} /></label>
+                    <label><span className={label}>Notes</span><input className={field} value={batchPaymentForm.notes} onChange={(event) => updateBatchPaymentForm({ notes: event.target.value })} /></label>
+                  </div>
+                  <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+                    <table className="w-full min-w-[620px] text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-3 py-2">Invoice</th><th className="px-3 py-2">Purchase</th><th className="px-3 py-2 text-right">Outstanding</th><th className="w-40 px-3 py-2">Allocate (R)</th></tr></thead>
+                      <tbody>{supplierWideInvoices.filter((invoice) => invoice.balanceCents > 0 && (invoice.status === 'unpaid' || invoice.status === 'partially_paid')).map((invoice) => <tr key={invoice.id} className="border-b border-slate-100 last:border-0">
+                        <td className="px-3 py-2"><strong>{invoice.invoiceNumber}</strong><span className="ml-2 text-[10px] text-slate-400">{invoice.dueDate}</span></td>
+                        <td className="px-3 py-2 text-slate-600">{invoice.purchaseReference}</td>
+                        <td className="px-3 py-2 text-right font-semibold">{formatCents(invoice.balanceCents)}</td>
+                        <td className="px-3 py-2"><input aria-label={`Payment allocation for invoice ${invoice.invoiceNumber}`} inputMode="decimal" className={field} value={batchPaymentAmounts[invoice.id] ?? '0.00'} onChange={(event) => updateBatchPaymentAmount(invoice.id, event.target.value)} /></td>
+                      </tr>)}</tbody>
+                    </table>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                    <div><p className="text-[10px] text-slate-500">Remittance total</p><strong className="text-lg text-slate-900">{formatCents(supplierWideInvoices.reduce((sum, invoice) => sum + parseRandsToCents((batchPaymentAmounts[invoice.id] || '0').trim().replace(/^R\s*/i, '')), 0))}</strong></div>
+                    <div className="flex gap-2"><button type="button" onClick={() => setShowBatchPayment(false)} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button><button type="button" onClick={() => void saveBatchPayment()} disabled={saving} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Post remittance & allocations</button></div>
+                  </div>
+                </div>}
+                {supplierPaymentBatches.length > 0 && <div className="mb-4 rounded-md border border-slate-200 p-3">
+                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">Recent supplier remittances</p>
+                  <div className="space-y-2">{supplierPaymentBatches.slice(0, 5).map((batch) => <div key={batch.id} className="border-t border-slate-100 pt-2 first:border-0 first:pt-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span><strong>{batch.reference || batch.id.slice(-8)}</strong><span className="ml-2 text-[10px] text-slate-500">{batch.date} · {batch.method} · {batch.allocations.length} invoices</span></span><strong>{formatCents(batch.totalAmountCents)}</strong></div>
+                    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">{batch.allocations.map((allocation) => <span key={allocation.id}>{allocation.invoiceNumber}: {formatCents(allocation.amountCents)}</span>)}</div>
+                  </div>)}</div>
+                </div>}
                 {supplierInvoices.length === 0
                   ? <p className="mb-4 rounded-md bg-slate-50 p-4 text-xs text-slate-500">No supplier invoices recorded against this purchase yet.</p>
                   : <div className="space-y-3">
@@ -752,7 +851,7 @@ export const PurchasesView: React.FC = () => {
                           {(invoiceDocuments[invoice.id] || []).length === 0 ? <p className="text-[10px] text-slate-400">No invoice file attached.</p> : <div className="space-y-1">{(invoiceDocuments[invoice.id] || []).map((doc) => <div key={doc.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1.5 text-xs"><span>{doc.originalFilename} <span className="text-[10px] text-slate-400">· {(doc.sizeBytes / 1024).toFixed(1)} KB</span></span><button type="button" onClick={() => void downloadInvoiceFile(doc)} className="font-semibold text-indigo-700 hover:underline">Download</button></div>)}</div>}
                         </div>
                         {invoice.payments.length > 0 && <div className="mt-3"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Payment history</p><div className="divide-y divide-slate-100">{invoice.payments.map((payment) => <div key={payment.id} className="py-2 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2"><span><strong>{payment.method}</strong>{payment.reference ? ` · ${payment.reference}` : ''}<span className="ml-2 text-[10px] text-slate-400">{payment.date}</span></span><strong className="text-emerald-700">{formatCents(payment.amountCents)}</strong></div>
+                          <div className="flex flex-wrap items-center justify-between gap-2"><span><strong>{payment.method}</strong>{payment.reference ? ` · ${payment.reference}` : ''}{payment.paymentBatchId && <span className="ml-2 text-[10px] font-semibold text-indigo-700">Shared remittance {payment.paymentBatchReference || payment.paymentBatchId.slice(-8)}</span>}<span className="ml-2 text-[10px] text-slate-400">{payment.date}</span></span><strong className="text-emerald-700">{formatCents(payment.amountCents)}</strong></div>
                           {payment.reversedCents > 0 && <p className="mt-1 text-[10px] font-semibold text-rose-700">Reversed {formatCents(payment.reversedCents)} · Net payment {formatCents(payment.amountCents - payment.reversedCents)}</p>}
                           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap gap-2">{(paymentProofs[payment.id] || []).map((proof) => <button key={proof.id} type="button" onClick={() => void downloadPaymentProofFile(proof)} className="text-[10px] font-semibold text-indigo-700 hover:underline">{proof.originalFilename} · Download</button>)}</div>

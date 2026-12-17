@@ -479,8 +479,45 @@ export interface SupplierPayment {
   reference: string;
   notes: string;
   createdAt: string;
+  paymentBatchId?: string;
+  paymentBatchReference?: string;
   reversedCents: Cents;
   reversals: SupplierPaymentReversal[];
+}
+
+export interface SupplierPaymentBatchAllocationInput {
+  supplierInvoiceId: string;
+  amountCents: Cents;
+}
+export interface SupplierPaymentBatchInput {
+  date: ISODate;
+  method: SupplierPaymentMethod;
+  reference: string;
+  notes: string;
+  allocations: SupplierPaymentBatchAllocationInput[];
+}
+export interface SupplierPaymentBatchAllocation {
+  id: string;
+  paymentBatchId: string;
+  supplierPaymentId: string;
+  supplierInvoiceId: string;
+  invoiceNumber: string;
+  purchaseReference: string;
+  amountCents: Cents;
+  createdAt: string;
+}
+export interface SupplierPaymentBatch {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  date: ISODate;
+  totalAmountCents: Cents;
+  method: SupplierPaymentMethod;
+  reference: string;
+  notes: string;
+  status: 'posted';
+  createdAt: string;
+  allocations: SupplierPaymentBatchAllocation[];
 }
 
 export interface SupplierInvoiceEvent {

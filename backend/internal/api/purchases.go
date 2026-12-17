@@ -303,3 +303,27 @@ func (s *Server) reconcileSupplierInvoice(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusCreated, value)
 }
+
+func (s *Server) listSupplierPaymentBatches(w http.ResponseWriter, r *http.Request) {
+	values, err := s.Svc.ListSupplierPaymentBatches(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) createSupplierPaymentBatch(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierPaymentBatchInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	input.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	value, err := s.Svc.CreateSupplierPaymentBatch(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}

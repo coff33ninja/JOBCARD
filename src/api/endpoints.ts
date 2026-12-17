@@ -194,6 +194,22 @@ export const ENDPOINTS: EndpointDefinition[] = [
   },
   {
     method: 'GET',
+    path: '/stock/suppliers/:id/payment-batches',
+    clientMethod: 'listSupplierPaymentBatches',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-payment-batches-list.md',
+    summary: 'List supplier remittances and their immutable invoice allocations',
+  },
+  {
+    method: 'POST',
+    path: '/stock/suppliers/:id/payment-batches',
+    clientMethod: 'createSupplierPaymentBatch',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-payment-batch-create.md',
+    summary: 'Record one supplier remittance allocated across multiple invoices',
+  },
+  {
+    method: 'GET',
     path: '/stock/purchases/:id/supplier-invoices',
     clientMethod: 'listPurchaseSupplierInvoices',
     mcpTool: 'not_exposed',

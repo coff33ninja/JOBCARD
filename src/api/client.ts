@@ -51,6 +51,8 @@ import {
   SupplierInvoiceInput,
   SupplierInvoiceReconciliation,
   SupplierInvoiceReconciliationInput,
+  SupplierPaymentBatch,
+  SupplierPaymentBatchInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
@@ -157,6 +159,8 @@ export interface ApiClient {
   createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment>;
   setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note?: string): Promise<PurchaseShipment>;
   listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]>;
+  listSupplierPaymentBatches(supplierId: string): Promise<SupplierPaymentBatch[]>;
+  createSupplierPaymentBatch(supplierId: string, input: SupplierPaymentBatchInput, idempotencyKey: string): Promise<SupplierPaymentBatch>;
   listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]>;
   createSupplierInvoice(purchaseId: string, input: SupplierInvoiceInput, idempotencyKey: string): Promise<SupplierInvoice>;
   getSupplierInvoiceReconciliation(invoiceId: string): Promise<SupplierInvoiceReconciliation>;

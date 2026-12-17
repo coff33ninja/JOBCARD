@@ -53,6 +53,8 @@ import {
   SupplierInvoiceInput,
   SupplierInvoiceReconciliation,
   SupplierInvoiceReconciliationInput,
+  SupplierPaymentBatch,
+  SupplierPaymentBatchInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierPaymentReversal,
@@ -96,6 +98,8 @@ export class MockApi implements ApiClient {
   private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
   private supplierInvoices: SupplierInvoice[] = [];
   private readonly supplierInvoiceReconciliations = new Map<string, SupplierInvoiceReconciliation>();
+  private supplierPaymentBatches: SupplierPaymentBatch[] = [];
+  private readonly supplierPaymentBatchIdempotency = new Map<string, { fingerprint: string; batchId: string }>();
   private supplierInvoiceDocuments: SupplierInvoiceDocument[] = [];
   private supplierPaymentProofs: SupplierPaymentProof[] = [];
   private readonly supplierAttachmentFiles = new Map<string, Blob>();
@@ -937,6 +941,75 @@ export class MockApi implements ApiClient {
 
   async listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]> {
     return JSON.parse(JSON.stringify(this.supplierInvoices.filter((invoice) => invoice.supplierId === supplierId).sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate))));
+  }
+
+  async listSupplierPaymentBatches(supplierId: string): Promise<SupplierPaymentBatch[]> {
+    return JSON.parse(JSON.stringify(this.supplierPaymentBatches.filter((batch) => batch.supplierId === supplierId).sort((a, b) => b.date.localeCompare(a.date))));
+  }
+
+  async createSupplierPaymentBatch(supplierId: string, input: SupplierPaymentBatchInput, idempotencyKey: string): Promise<SupplierPaymentBatch> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const normalized = { ...input, date: input.date.trim(), method: input.method, reference: input.reference.trim(), notes: input.notes.trim(),
+      allocations: input.allocations.map((item) => ({ supplierInvoiceId: item.supplierInvoiceId.trim(), amountCents: item.amountCents })) };
+    const fingerprint = JSON.stringify({ supplierId, input: normalized });
+    const previous = this.supplierPaymentBatchIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This key was used for a different supplier payment batch');
+      const existing = this.supplierPaymentBatches.find((batch) => batch.id === previous.batchId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'Original supplier payment batch no longer exists');
+      return JSON.parse(JSON.stringify(existing));
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized.date) || !['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other'].includes(normalized.method)) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'A valid date and payment method are required');
+    }
+    if (normalized.allocations.length < 2 || normalized.allocations.length > 100) throw new ApiError(422, 'VALIDATION_FAILED', 'Choose at least two invoices (maximum 100)');
+    const seen = new Set<string>();
+    const resolved = normalized.allocations.map((allocation) => {
+      if (seen.has(allocation.supplierInvoiceId)) throw new ApiError(422, 'VALIDATION_FAILED', 'Each supplier invoice may appear only once');
+      seen.add(allocation.supplierInvoiceId);
+      if (!Number.isSafeInteger(allocation.amountCents) || allocation.amountCents <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Every allocation must be a positive amount');
+      const invoice = this.supplierInvoices.find((item) => item.id === allocation.supplierInvoiceId);
+      if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Supplier invoice not found');
+      if (invoice.supplierId !== supplierId) throw new ApiError(409, 'SUPPLIER_PAYMENT_INVOICE_MISMATCH', 'Every invoice must belong to the selected supplier');
+      if ((invoice.status !== 'unpaid' && invoice.status !== 'partially_paid') || invoice.balanceCents <= 0) throw new ApiError(409, 'SUPPLIER_INVOICE_NOT_ALLOCATABLE', 'Voided or settled invoices cannot receive another payment allocation');
+      if (allocation.amountCents > invoice.balanceCents) throw new ApiError(422, 'SUPPLIER_OVERPAYMENT_REJECTED', 'Allocation exceeds the invoice outstanding balance');
+      return { allocation, invoice };
+    });
+    const totalAmountCents = normalized.allocations.reduce((sum, allocation) => sum + allocation.amountCents, 0);
+    if (!Number.isSafeInteger(totalAmountCents) || totalAmountCents <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Supplier payment batch total is invalid');
+    const now = new Date().toISOString();
+    const batchId = 'mock-supplier-payment-batch-' + this.nextMockId++;
+    const allocations: SupplierPaymentBatch['allocations'] = [];
+    for (const { allocation, invoice } of resolved) {
+      const paymentId = 'mock-supplier-payment-' + this.nextMockId++;
+      const payment: SupplierInvoice['payments'][number] = {
+        id: paymentId, supplierInvoiceId: invoice.id, supplierId, date: normalized.date, amountCents: allocation.amountCents,
+        method: normalized.method, reference: normalized.reference, notes: normalized.notes, createdAt: now,
+        paymentBatchId: batchId, paymentBatchReference: normalized.reference, reversedCents: 0, reversals: [],
+      };
+      invoice.payments.push(payment);
+      invoice.paidCents += allocation.amountCents;
+      invoice.balanceCents -= allocation.amountCents;
+      const fromStatus = invoice.status;
+      invoice.status = invoice.balanceCents === 0 ? 'paid' : 'partially_paid';
+      invoice.updatedAt = now;
+      invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id,
+        fromStatus, toStatus: invoice.status, note: invoice.status === 'paid' ? 'Invoice fully paid' : 'Payment recorded', occurredAt: now });
+      allocations.push({
+        id: 'mock-supplier-payment-allocation-' + this.nextMockId++, paymentBatchId: batchId, supplierPaymentId: paymentId,
+        supplierInvoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, purchaseReference: invoice.purchaseReference,
+        amountCents: allocation.amountCents, createdAt: now,
+      });
+    }
+    const batch: SupplierPaymentBatch = {
+      id: batchId, supplierId, supplierName: resolved[0].invoice.supplierName, date: normalized.date,
+      totalAmountCents, method: normalized.method, reference: normalized.reference, notes: normalized.notes,
+      status: 'posted', createdAt: now, allocations,
+    };
+    this.supplierPaymentBatches.push(batch);
+    this.supplierPaymentBatchIdempotency.set(key, { fingerprint, batchId });
+    return JSON.parse(JSON.stringify(batch));
   }
 
   async listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]> {

@@ -159,6 +159,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "supplier_invoice_line_reconciliation",
 		Apply:   migrateSupplierInvoiceLineReconciliation,
 	},
+	{
+		Version: 30,
+		Name:    "supplier_payment_batches_and_allocations",
+		Apply:   migrateSupplierPaymentBatches,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -2480,6 +2485,132 @@ BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliation lines are immutable');
 CREATE TRIGGER IF NOT EXISTS supplier_invoice_reconciliation_lines_prevent_delete
 BEFORE DELETE ON supplier_invoice_reconciliation_lines
 BEGIN SELECT RAISE(ABORT,'supplier invoice reconciliation lines are immutable'); END;
+`)
+	return err
+}
+
+func migrateSupplierPaymentBatches(q queryer) error {
+	if _, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS supplier_payment_batches(
+ id TEXT PRIMARY KEY,
+ supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+ date TEXT NOT NULL,
+ total_amount_cents INTEGER NOT NULL CHECK(total_amount_cents > 0),
+ method TEXT NOT NULL CHECK(method IN ('Cash','EFT','Card','SnapScan','Zapper','Other')),
+ reference TEXT NOT NULL DEFAULT '',
+ notes TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL CHECK(status IN ('pending','posted')),
+ idempotency_key TEXT NOT NULL UNIQUE,
+ request_fingerprint TEXT NOT NULL CHECK(length(request_fingerprint)=64),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_payment_batches_supplier
+ ON supplier_payment_batches(supplier_id,date,created_at);
+`); err != nil {
+		return err
+	}
+	rows, err := q.Query("PRAGMA table_info(supplier_payments)")
+	if err != nil {
+		return err
+	}
+	hasBatchColumn := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "payment_batch_id" {
+			hasBatchColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasBatchColumn {
+		if _, err := q.Exec("ALTER TABLE supplier_payments ADD COLUMN payment_batch_id TEXT REFERENCES supplier_payment_batches(id) ON DELETE RESTRICT"); err != nil {
+			return fmt.Errorf("add supplier payment batch relationship: %w", err)
+		}
+	}
+	_, err = q.Exec(`
+CREATE TABLE IF NOT EXISTS supplier_payment_allocations(
+ id TEXT PRIMARY KEY,
+ payment_batch_id TEXT NOT NULL REFERENCES supplier_payment_batches(id) ON DELETE RESTRICT,
+ supplier_payment_id TEXT NOT NULL UNIQUE REFERENCES supplier_payments(id) ON DELETE RESTRICT,
+ supplier_invoice_id TEXT NOT NULL REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+ amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+ created_at TEXT NOT NULL,
+ UNIQUE(payment_batch_id,supplier_invoice_id)
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_payment_allocations_invoice
+ ON supplier_payment_allocations(supplier_invoice_id,created_at);
+CREATE TRIGGER IF NOT EXISTS supplier_payment_batches_validate_insert
+BEFORE INSERT ON supplier_payment_batches
+WHEN NEW.id IS NULL OR length(trim(NEW.id))=0
+ OR NEW.date IS NULL OR length(NEW.date)<>10
+ OR NEW.total_amount_cents<=0
+ OR NEW.status<>'pending'
+ OR NEW.idempotency_key IS NULL OR length(trim(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR length(NEW.request_fingerprint)<>64
+ OR NEW.created_at IS NULL
+ OR NOT EXISTS(SELECT 1 FROM suppliers WHERE id=NEW.supplier_id)
+BEGIN SELECT RAISE(ABORT,'invalid supplier payment batch'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_batches_validate_update
+BEFORE UPDATE ON supplier_payment_batches
+WHEN NEW.id<>OLD.id
+ OR NEW.supplier_id<>OLD.supplier_id
+ OR NEW.date<>OLD.date
+ OR NEW.total_amount_cents<>OLD.total_amount_cents
+ OR NEW.method<>OLD.method
+ OR NEW.reference<>OLD.reference
+ OR NEW.notes<>OLD.notes
+ OR NEW.idempotency_key<>OLD.idempotency_key
+ OR NEW.request_fingerprint<>OLD.request_fingerprint
+ OR NEW.created_at<>OLD.created_at
+ OR OLD.status<>'pending'
+ OR NEW.status<>'posted'
+ OR (SELECT COUNT(*) FROM supplier_payment_allocations WHERE payment_batch_id=OLD.id)<2
+ OR (SELECT COALESCE(SUM(amount_cents),0) FROM supplier_payment_allocations WHERE payment_batch_id=OLD.id)<>NEW.total_amount_cents
+ OR (SELECT COUNT(*) FROM supplier_payments WHERE payment_batch_id=OLD.id)
+    <>(SELECT COUNT(*) FROM supplier_payment_allocations WHERE payment_batch_id=OLD.id)
+BEGIN SELECT RAISE(ABORT,'supplier payment batch is incomplete or immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_batches_prevent_delete
+BEFORE DELETE ON supplier_payment_batches
+BEGIN SELECT RAISE(ABORT,'supplier payment batches are retained'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payments_batch_validate_insert
+BEFORE INSERT ON supplier_payments
+WHEN NEW.payment_batch_id IS NOT NULL
+ AND NOT EXISTS(
+   SELECT 1 FROM supplier_payment_batches b
+   WHERE b.id=NEW.payment_batch_id AND b.status='pending' AND b.supplier_id=NEW.supplier_id
+ )
+BEGIN SELECT RAISE(ABORT,'supplier payment batch must be pending and match the payment supplier'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_allocations_validate_insert
+BEFORE INSERT ON supplier_payment_allocations
+WHEN NOT EXISTS(
+ SELECT 1 FROM supplier_payment_batches b
+ JOIN supplier_payments sp ON sp.id=NEW.supplier_payment_id
+ JOIN supplier_invoices si ON si.id=NEW.supplier_invoice_id
+ WHERE b.id=NEW.payment_batch_id AND b.status='pending'
+ AND b.supplier_id=si.supplier_id AND sp.supplier_id=b.supplier_id
+ AND sp.payment_batch_id=b.id AND sp.supplier_invoice_id=si.id
+ AND sp.date=b.date AND sp.method=b.method AND sp.reference=b.reference AND sp.notes=b.notes
+ AND sp.amount_cents=NEW.amount_cents AND NEW.amount_cents>0
+ AND (SELECT COALESCE(SUM(a.amount_cents),0) FROM supplier_payment_allocations a WHERE a.payment_batch_id=b.id)+NEW.amount_cents<=b.total_amount_cents
+)
+BEGIN SELECT RAISE(ABORT,'supplier payment allocation must match its batch, invoice and payment'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_allocations_prevent_update
+BEFORE UPDATE ON supplier_payment_allocations
+BEGIN SELECT RAISE(ABORT,'supplier payment allocations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS supplier_payment_allocations_prevent_delete
+BEFORE DELETE ON supplier_payment_allocations
+BEGIN SELECT RAISE(ABORT,'supplier payment allocations are retained'); END;
 `)
 	return err
 }

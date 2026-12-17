@@ -293,3 +293,40 @@ test('MockApi supplier invoice line reconciliation snapshots price and receipt v
   await assert.rejects(api.reconcileSupplierInvoice(secondInvoice.id, { lines: [{ ...input.lines[0], quantity: 1, subtotalCents: 10000, taxCents: 1500 }] }), /remaining after earlier/i);
   await assert.rejects(api.getSupplierInvoiceReconciliation('missing-invoice'), /not found/i);
 });
+
+test('MockApi supplier payment batches allocate one remittance across multiple invoices', async () => {
+  const api = new MockApi();
+  const supplier = await api.createSupplier(supplierInput);
+  const purchase = await api.createPurchase({
+    supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-18', expectedDate: null, notes: '',
+    lines: [{ description: 'SSD', quantity: 2, unitCostCents: 10000, markupPercent: 10, notes: '' }],
+  }, 'mock-batch-purchase-001');
+  await api.setPurchaseStatus(purchase.id, 'ordered');
+  const createInvoice = (invoiceNumber: string, idempotencyKey: string) => api.createSupplierInvoice(purchase.id, {
+    invoiceNumber, invoiceDate: '2026-12-18', dueDate: '2027-01-17',
+    subtotalCents: 20000, taxCents: 3000, notes: '',
+  }, idempotencyKey);
+  const first = await createInvoice('MOCK-BATCH-001', 'mock-batch-invoice-001');
+  const second = await createInvoice('MOCK-BATCH-002', 'mock-batch-invoice-002');
+  const input = {
+    date: '2026-12-18' as const, method: 'EFT' as const, reference: 'BANK-MOCK-001', notes: 'One transfer',
+    allocations: [{ supplierInvoiceId: first.id, amountCents: 12500 }, { supplierInvoiceId: second.id, amountCents: 22500 }],
+  };
+  const batch = await api.createSupplierPaymentBatch(supplier.id, input, 'mock-batch-create-001');
+  assert.equal(batch.totalAmountCents, 35000);
+  assert.equal(batch.allocations.length, 2);
+  assert.equal((await api.listSupplierPaymentBatches(supplier.id))[0].id, batch.id);
+  const invoices = await api.listSupplierInvoices(supplier.id);
+  assert.equal(invoices.find((invoice) => invoice.id === first.id)?.paidCents, 12500);
+  assert.equal(invoices.find((invoice) => invoice.id === second.id)?.paidCents, 22500);
+  for (const invoice of invoices) {
+    assert.equal(invoice.payments[0].paymentBatchId, batch.id);
+    assert.equal(invoice.payments[0].paymentBatchReference, 'BANK-MOCK-001');
+  }
+  const retry = await api.createSupplierPaymentBatch(supplier.id, input, 'mock-batch-create-001');
+  assert.equal(retry.id, batch.id);
+  await assert.rejects(api.createSupplierPaymentBatch(supplier.id, { ...input, reference: 'CHANGED' }, 'mock-batch-create-001'), /different supplier payment batch/i);
+  await assert.rejects(api.createSupplierPaymentBatch(supplier.id, {
+    ...input, allocations: [{ supplierInvoiceId: first.id, amountCents: 1 }, { supplierInvoiceId: first.id, amountCents: 1 }],
+  }, 'mock-batch-create-002'), /only once/i);
+});

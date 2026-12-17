@@ -41,17 +41,19 @@ type SupplierInvoice struct {
 }
 
 type SupplierPayment struct {
-	ID                string                    `json:"id"`
-	SupplierInvoiceID string                    `json:"supplierInvoiceId"`
-	SupplierID        string                    `json:"supplierId"`
-	Date              string                    `json:"date"`
-	AmountCents       int64                     `json:"amountCents"`
-	Method            string                    `json:"method"`
-	Reference         string                    `json:"reference"`
-	Notes             string                    `json:"notes"`
-	CreatedAt         string                    `json:"createdAt"`
-	ReversedCents     int64                     `json:"reversedCents"`
-	Reversals         []SupplierPaymentReversal `json:"reversals"`
+	ID                    string                    `json:"id"`
+	SupplierInvoiceID     string                    `json:"supplierInvoiceId"`
+	SupplierID            string                    `json:"supplierId"`
+	Date                  string                    `json:"date"`
+	AmountCents           int64                     `json:"amountCents"`
+	Method                string                    `json:"method"`
+	Reference             string                    `json:"reference"`
+	Notes                 string                    `json:"notes"`
+	CreatedAt             string                    `json:"createdAt"`
+	PaymentBatchID        string                    `json:"paymentBatchId,omitempty"`
+	PaymentBatchReference string                    `json:"paymentBatchReference,omitempty"`
+	ReversedCents         int64                     `json:"reversedCents"`
+	Reversals             []SupplierPaymentReversal `json:"reversals"`
 }
 
 type SupplierPaymentReversal struct {
@@ -655,15 +657,17 @@ func getSupplierInvoice(q queryer, id string) (SupplierInvoice, error) {
 	value.BalanceCents = value.TotalCents - value.PaidCents - value.CreditedCents
 	value.Payments = make([]SupplierPayment, 0)
 	paymentRows, err := q.Query(`SELECT sp.id,sp.supplier_invoice_id,sp.supplier_id,sp.date,sp.amount_cents,sp.method,sp.reference,sp.notes,sp.created_at,
+		COALESCE(sp.payment_batch_id,''),COALESCE(b.reference,''),
 		COALESCE((SELECT SUM(sr.amount_cents) FROM supplier_payment_reversals sr WHERE sr.supplier_payment_id=sp.id),0)
-		FROM supplier_payments sp WHERE sp.supplier_invoice_id=? ORDER BY sp.rowid`, id)
+		FROM supplier_payments sp LEFT JOIN supplier_payment_batches b ON b.id=sp.payment_batch_id
+		WHERE sp.supplier_invoice_id=? ORDER BY sp.rowid`, id)
 	if err != nil {
 		return SupplierInvoice{}, err
 	}
 	for paymentRows.Next() {
 		var payment SupplierPayment
 		if err := paymentRows.Scan(&payment.ID, &payment.SupplierInvoiceID, &payment.SupplierID, &payment.Date,
-			&payment.AmountCents, &payment.Method, &payment.Reference, &payment.Notes, &payment.CreatedAt, &payment.ReversedCents); err != nil {
+			&payment.AmountCents, &payment.Method, &payment.Reference, &payment.Notes, &payment.CreatedAt, &payment.PaymentBatchID, &payment.PaymentBatchReference, &payment.ReversedCents); err != nil {
 			paymentRows.Close()
 			return SupplierInvoice{}, err
 		}

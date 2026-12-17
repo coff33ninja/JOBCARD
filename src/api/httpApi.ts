@@ -53,6 +53,8 @@ import {
   SupplierInvoiceInput,
   SupplierInvoiceReconciliation,
   SupplierInvoiceReconciliationInput,
+  SupplierPaymentBatch,
+  SupplierPaymentBatchInput,
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
@@ -256,7 +258,7 @@ const SupplierInvoiceSchema = z.object({
   payments: z.array(z.object({
     id: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(), date: z.string(),
     amountCents: z.number(), method: z.enum(['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other']),
-    reference: z.string(), notes: z.string(), createdAt: z.string(), reversedCents: z.number(),
+    reference: z.string(), notes: z.string(), createdAt: z.string(), paymentBatchId: z.string().optional(), paymentBatchReference: z.string().optional(), reversedCents: z.number(),
     reversals: z.array(z.object({
       id: z.string(), supplierPaymentId: z.string(), supplierInvoiceId: z.string(), supplierId: z.string(),
       date: z.string(), amountCents: z.number(), reason: z.string(), createdAt: z.string(),
@@ -275,6 +277,16 @@ const SupplierInvoiceSchema = z.object({
   })),
 });
 
+
+const SupplierPaymentBatchSchema = z.object({
+  id: z.string(), supplierId: z.string(), supplierName: z.string(), date: z.string(),
+  totalAmountCents: z.number(), method: z.enum(['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other']),
+  reference: z.string(), notes: z.string(), status: z.literal('posted'), createdAt: z.string(),
+  allocations: z.array(z.object({
+    id: z.string(), paymentBatchId: z.string(), supplierPaymentId: z.string(), supplierInvoiceId: z.string(),
+    invoiceNumber: z.string(), purchaseReference: z.string(), amountCents: z.number(), createdAt: z.string(),
+  })),
+});
 
 const SupplierInvoiceReconciliationSchema = z.object({
   id: z.string(), supplierInvoiceId: z.string(), reconciledAt: z.string(),
@@ -718,6 +730,16 @@ export class HttpApi implements ApiClient {
 
   async listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]> {
     return this.request('/stock/suppliers/' + encodeURIComponent(supplierId) + '/invoices', { method: 'GET' }, z.array(SupplierInvoiceSchema));
+  }
+
+  async listSupplierPaymentBatches(supplierId: string): Promise<SupplierPaymentBatch[]> {
+    return this.request('/stock/suppliers/' + encodeURIComponent(supplierId) + '/payment-batches', { method: 'GET' }, z.array(SupplierPaymentBatchSchema));
+  }
+
+  async createSupplierPaymentBatch(supplierId: string, input: SupplierPaymentBatchInput, idempotencyKey: string): Promise<SupplierPaymentBatch> {
+    return this.request('/stock/suppliers/' + encodeURIComponent(supplierId) + '/payment-batches', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, SupplierPaymentBatchSchema);
   }
 
   async listPurchaseSupplierInvoices(purchaseId: string): Promise<SupplierInvoice[]> {
