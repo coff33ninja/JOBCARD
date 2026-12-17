@@ -976,6 +976,9 @@ export class MockApi implements ApiClient {
     const rawIdempotencyKey = input.idempotencyKey || '';
     const idempotencyKey = rawIdempotencyKey.trim();
     const method = input.method?.trim() || 'EFT';
+    if (!['Cash', 'EFT', 'Card', 'SnapScan', 'Zapper', 'Other'].includes(method)) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Unsupported payment method');
+    }
     const reference = input.reference || '';
     const fingerprint = JSON.stringify({ date: input.date, amountCents: input.amountCents, method, reference });
     if (rawIdempotencyKey && (rawIdempotencyKey !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey))) {

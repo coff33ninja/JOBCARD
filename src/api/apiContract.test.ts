@@ -222,6 +222,11 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
       }
     );
 
+    await assert.rejects(
+      () => api.addPayment(issued.id, { date: '2026-11-08', amountCents: 1000, method: 'Bitcoin', reference: 'INVALID' }),
+      (err: unknown) => err instanceof ApiError && err.status === 400 && err.code === 'VALIDATION_FAILED'
+    );
+
     // Final payment of remaining 60000 marks status paid
     const fullPaid = await api.addPayment(issued.id, {
       date: '2026-11-08',

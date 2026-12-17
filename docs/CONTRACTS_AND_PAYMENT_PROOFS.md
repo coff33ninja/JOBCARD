@@ -1,6 +1,6 @@
 # Business Records Database Design — Contracts, Payment Proofs & Payment Methods
 
-Status: design proposal  
+Status: partially implemented, acceptance incomplete
 Scope: database, API and UI for client contracts, proof-of-payment uploads, and Cash/EFT payment markings.  
 Does not cover stock: parts already use `stock_intakes`, `stock_items`, `stock_allocations` and `stock_invoice_links`.  
 See [PROCUREMENT_SUPPLIERS_AND_COURIERS.md](PROCUREMENT_SUPPLIERS_AND_COURIERS.md) for supplier, courier and landed-cost design.
@@ -9,15 +9,15 @@ See [PROCUREMENT_SUPPLIERS_AND_COURIERS.md](PROCUREMENT_SUPPLIERS_AND_COURIERS.m
 
 ## 1. What exists today
 
-| Area | Table | Notes |
+| Area | Tables | Current implementation |
 |---|---|---|
-| Clients | `clients` | Active/archived clients, no contract data |
-| Documents | `documents` | Job cards, quotations, invoices; issued rows are immutable |
-| Payments | `payments` | `date`, `amount_cents`, `method` (free text), `reference` |
-| Stock | `stock_*` | Purchase cost, markup, allocation to draft invoices |
-| Settings | `settings` | Single JSON row |
+| Contracts | `contracts`, `contract_documents` | Migration v20 creates the tables; core create/list/get/update/status methods and HTTP CRUD/status routes are implemented. Contract documents are metadata-only; upload and download routes are not implemented. |
+| Payment proofs | `payment_proofs` | Migration v20 creates the metadata table and core metadata methods. No multipart upload, file streaming, payment payload integration or proof UI exists yet. |
+| Payments | `payments` | Existing method values are retained; backend and MockApi now reject unsupported methods and preserve Cash, EFT, Card, SnapScan, Zapper and Other. |
+| Stock | `stock_*` | Purchase cost, markup, allocation, immutable reversal history and audit trail are implemented. Supplier/courier master data and purchase/shipment workflows remain proposals. |
+| Settings | `settings` | Single JSON row. |
 
-`payments.method` is already written by the UI (EFT, Cash, Card, SnapScan, Zapper, Other) and defaults to `EFT` when blank. There is no contract table and no file attachment table. The backend has no general upload endpoint; only logo/signature images are accepted as base64 data URLs.
+The contract schema and core/API CRUD layer are partial foundations, not a finished contract feature. Migration v20 is additive and preserves existing records. File attachment storage, content sniffing, private file delivery, backup/restore of attachments, UI, and end-to-end acceptance remain unimplemented.
 
 ---
 

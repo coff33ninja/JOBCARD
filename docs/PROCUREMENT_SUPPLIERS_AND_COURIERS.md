@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers — Design and Capability Gaps
 
-Status: design proposal, not implemented
+Status: design proposal, not implemented. Existing stock intake/allocation/reversal remains available; supplier and courier master data, purchase orders, shipments, supplier payment tracking, returns, stock adjustments, reservations and serial/warranty records have not been implemented. Existing supplier names are still free text on stock intake records.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 

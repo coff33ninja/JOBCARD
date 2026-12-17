@@ -2430,3 +2430,52 @@ func TestConcurrentQuotationRevisionRetriesSurviveServiceRestart(t *testing.T) {
 		t.Fatalf("restart retry produced revision history %v, err=%v; want exactly one", revisions, err)
 	}
 }
+
+func TestPaymentMethodValidationAcceptsCanonicalAndLegacyMethods(t *testing.T) {
+	for _, method := range []string{"Cash", "EFT", "Card", "SnapScan", "Zapper", "Other"} {
+		t.Run(method, func(t *testing.T) {
+			s := newTestService(t)
+			client := mustClient(t, s)
+			draft := emptyDraft(t, s, "invoice", client.ID)
+			draft.Lines = []domain.Line{{Description: "Test", Qty: 1, UnitPriceCents: 10000, TotalCents: 10000}}
+			draft.SubtotalCents = 10000
+			draft.TotalCents = 10000
+			if err := updateDoc(s.DB, &draft); err != nil {
+				t.Fatal(err)
+			}
+			issued, err := s.IssueDocument(draft.ID, "2026-12-17")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.AddPayment(issued.ID, PaymentInput{Date: "2026-12-17", AmountCents: 10000, Method: method})
+			if err != nil {
+				t.Fatalf("method %q rejected: %v", method, err)
+			}
+		})
+	}
+	t.Run("unknown method rejected without mutation", func(t *testing.T) {
+		s := newTestService(t)
+		client := mustClient(t, s)
+		draft := emptyDraft(t, s, "invoice", client.ID)
+		draft.Lines = []domain.Line{{Description: "Test", Qty: 1, UnitPriceCents: 10000, TotalCents: 10000}}
+		draft.SubtotalCents = 10000
+		draft.TotalCents = 10000
+		if err := updateDoc(s.DB, &draft); err != nil {
+			t.Fatal(err)
+		}
+		issued, err := s.IssueDocument(draft.ID, "2026-12-17")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddPayment(issued.ID, PaymentInput{Date: "2026-12-17", AmountCents: 10000, Method: "Bitcoin"}); err == nil {
+			t.Fatal("unsupported payment method accepted")
+		}
+		var count int
+		if err := s.DB.QueryRow("SELECT COUNT(*) FROM payments WHERE document_id=?", issued.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("invalid method persisted %d payments", count)
+		}
+	})
+}

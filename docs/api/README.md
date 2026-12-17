@@ -23,6 +23,16 @@ Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<
 - [DELETE /clients/{id}](clients/archive.md) — Archive a client while preserving documents
 - [POST /clients/{id}/restore](clients/restore.md) — Restore an archived client
 
+### Contracts
+
+- [GET /contracts](contracts/list.md) — List contracts with optional status and client filters
+- [POST /contracts](contracts/create.md) — Create a contract for an active client
+- [GET /contracts/{id}](contracts/get.md) — Read contract details
+- [PUT /contracts/{id}](contracts/update.md) — Update a non-terminal contract
+- [POST /contracts/{id}/status](contracts/status.md) — Change contract lifecycle status
+
+These routes currently provide contract metadata CRUD/status only. Contract file upload/download, payment proofs and a Contracts UI are not implemented yet.
+
 ### Documents
 
 - [GET /stock](stock/list.md) — List stock intake entries and available quantities

@@ -1806,6 +1806,11 @@ func (s *Service) AddPayment(id string, in PaymentInput) (domain.Doc, error) {
 	if method == "" {
 		method = "EFT"
 	}
+	switch method {
+	case "Cash", "EFT", "Card", "SnapScan", "Zapper", "Other":
+	default:
+		return domain.Doc{}, invalid("Unsupported payment method", map[string]string{"method": "Choose Cash, EFT, Card, SnapScan, Zapper or Other"})
+	}
 	if key != "" {
 		var existingDocumentID, existingDate, existingMethod, existingReference string
 		var existingAmount int64

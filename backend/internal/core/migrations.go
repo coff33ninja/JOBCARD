@@ -109,6 +109,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "service_usage_tracking",
 		Apply:   migrateServiceUsageTracking,
 	},
+	{
+		Version: 20,
+		Name:    "contracts_and_private_file_metadata",
+		Apply:   migrateContractsAndPrivateFileMetadata,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -138,13 +143,13 @@ func migrateDatabase(db *sql.DB) error {
 			rows.Close()
 			return fmt.Errorf("read schema migration version: %w", err)
 		}
-		if version != currentVersion+1 {
-			rows.Close()
-			return fmt.Errorf("schema migration ledger is not contiguous: expected version %d, found %d", currentVersion+1, version)
-		}
 		if version > len(schemaMigrations) {
 			rows.Close()
 			return fmt.Errorf("database schema version %d is newer than this application supports (latest %d)", version, len(schemaMigrations))
+		}
+		if version != currentVersion+1 {
+			rows.Close()
+			return fmt.Errorf("schema migration ledger is not contiguous: expected version %d, found %d", currentVersion+1, version)
 		}
 		if name != schemaMigrations[version-1].Name {
 			rows.Close()
@@ -1222,6 +1227,66 @@ END;
 `)
 	if err != nil {
 		return fmt.Errorf("create service usage tracking: %w", err)
+	}
+	return nil
+}
+
+func migrateContractsAndPrivateFileMetadata(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS contracts(
+ id TEXT PRIMARY KEY,
+ client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
+ title TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('draft','active','paused','ended','cancelled')),
+ start_date TEXT NOT NULL,
+ end_date TEXT,
+ billing_cycle TEXT NOT NULL CHECK(billing_cycle IN ('weekly','monthly','quarterly','annual','once_off')),
+ billing_day INTEGER CHECK(billing_day IS NULL OR billing_day BETWEEN 1 AND 31),
+ amount_cents INTEGER NOT NULL CHECK(amount_cents>=0),
+ description TEXT NOT NULL DEFAULT '',
+ notes TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contracts_client_status ON contracts(client_id,status);
+CREATE INDEX IF NOT EXISTS idx_contracts_status_date ON contracts(status,start_date);
+
+CREATE TABLE IF NOT EXISTS contract_documents(
+ id TEXT PRIMARY KEY,
+ contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE RESTRICT,
+ kind TEXT NOT NULL CHECK(kind IN ('signed_contract','addendum','acceptance','other')),
+ original_filename TEXT NOT NULL,
+ storage_path TEXT NOT NULL UNIQUE,
+ mime_type TEXT NOT NULL CHECK(mime_type IN ('application/pdf','image/png','image/jpeg','image/webp')),
+ size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 10485760),
+ sha256 TEXT NOT NULL CHECK(LENGTH(sha256)=64),
+ uploaded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contract_documents_contract ON contract_documents(contract_id,uploaded_at);
+
+CREATE TABLE IF NOT EXISTS payment_proofs(
+ id TEXT PRIMARY KEY,
+ payment_id TEXT NOT NULL REFERENCES payments(id) ON DELETE RESTRICT,
+ original_filename TEXT NOT NULL,
+ storage_path TEXT NOT NULL UNIQUE,
+ mime_type TEXT NOT NULL CHECK(mime_type IN ('application/pdf','image/png','image/jpeg','image/webp')),
+ size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 10485760),
+ sha256 TEXT NOT NULL CHECK(LENGTH(sha256)=64),
+ uploaded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payment_proofs_payment ON payment_proofs(payment_id,uploaded_at);
+
+CREATE TRIGGER IF NOT EXISTS contract_documents_prevent_update
+BEFORE UPDATE ON contract_documents BEGIN SELECT RAISE(ABORT,'contract document metadata is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS contract_documents_prevent_delete
+BEFORE DELETE ON contract_documents BEGIN SELECT RAISE(ABORT,'contract document metadata is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS payment_proofs_prevent_update
+BEFORE UPDATE ON payment_proofs BEGIN SELECT RAISE(ABORT,'payment proof metadata is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS payment_proofs_prevent_delete
+BEFORE DELETE ON payment_proofs BEGIN SELECT RAISE(ABORT,'payment proof metadata is immutable'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create contracts and private file metadata: %w", err)
 	}
 	return nil
 }
