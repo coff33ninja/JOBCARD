@@ -236,7 +236,7 @@ func renderPart(name, x string, c Ctx, vals map[string]string, unknown map[strin
 			case strings.Contains(p, "{{related}}"):
 				rel := c.Related
 				if len(rel) == 0 {
-					rel = []string{"-"}
+					rel = []string{"No linked documents."}
 				}
 				var b strings.Builder
 				for _, r := range rel {

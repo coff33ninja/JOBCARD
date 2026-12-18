@@ -357,3 +357,25 @@ The actual invoice UI then downloaded both formats from the updated preview:
 - PDF: 222,638 bytes, valid %PDF-1.7 signature, SHA-256 1E02A8325FB8809264A25A8EF2523AA7D4826F2FDD20EAF53EFCBF8263501C86.
 
 Both downloaded files matched their client-folder copies byte-for-byte. The two rendered PDF pages were visually inspected: the intake, work and notes sections now display readable text, with no placeholder dashes. The financial table, totals, payment details, diagnostics and sign-off remain legible. Screenshot and hash evidence: C:\\Temp\\JOBCARD-E2E-20261218-1745\\Evidence\\pdf-empty-fallback-visual-acceptance.json, pdf-fix-visual-page1.png and pdf-fix-visual-page2.png. DOCX visual review remains open.
+
+### EGO Browser DOCX export inspection and empty linked-document fallback (2026-12-18)
+
+Used the existing EGO TaskSpace and its existing local JobCard page at `http://127.0.0.1:8080`; the app was confirmed to use the isolated `JobCard-Experiments` Data, Clients and Templates directories. Opened the synthetic closed job card `JC-2026-001` and downloaded `JC-2026-001.docx` through its actual **Download DOCX** action. EGO reported a completed download with no failure; the saved DOCX was 2,751 bytes. Word opened the downloaded DOCX in the logged-in interactive session and exported a one-page PDF (196,401 bytes). PDF text extraction confirmed the client/job details, intake inventory, work log, diagnostic result and both sign-offs.
+
+This inspection found that an empty **LINKED DOCUMENTS** section rendered a bullet followed by a bare dash. The renderer's empty `Related` fallback was explicitly `-`. Changed it to `No linked documents.` and added `TestEmptyJobCardSectionsUseReadableFallbacks`, covering empty work items, intake, linked documents and notes. The focused export tests passed, followed by the complete `go test ./...` suite and `go vet ./...`; `git diff --check` also passed.
+
+The PDF viewer in EGO displayed a blank page when opening the local PDF file, so this run is not counted as final visual sign-off. The Word-generated PDF's extracted text corroborates the document content but does not replace visual inspection. The configured process on port 8080 was not stopped or rebuilt, and the new fallback has not yet been verified through a rebuilt interactive application. Keep the DOCX visual-review checklist open until a rebuilt isolated preview is exported and visually inspected. No production database, production client/template directory, Cloudflare configuration or live application process was changed.
+
+Artifacts kept on E: for this inspection: `E:\Temp\JOBCARD-EGO-JC-2026-001.docx`, `E:\Temp\JOBCARD-EGO-JC-2026-001-review.pdf` and `E:\Temp\JOBCARD-EGO-JC-2026-001-review.png` (the last is the blank EGO PDF-viewer capture, not acceptance evidence).
+
+### EGO local application navigation and Register filter acceptance (2026-12-18)
+
+Using the existing EGO TaskSpace and the already-open local page, navigated Dashboard, Clients, Inventory, Catalogue, Suppliers, Contracts, Approvals, Settings and Register. Each route loaded and returned a non-empty semantic page snapshot; no new browser tab, profile or TaskSpace was created. The page was returned to Register after the walkthrough.
+
+Read-only Register checks against the five isolated documents:
+- Search `JC-2026-001` returned exactly 1 of 5, the closed synthetic job card.
+- Keeping that search and selecting status `Closed` retained exactly the same one result.
+- Replacing the search with `NO-MATCH-20261218` returned 0 of 5 and the explicit **No matching documents found** state.
+- **Reset filters** restored the unfiltered 5 of 5 records.
+
+No business record was created, edited, issued, archived or deleted during this walkthrough. The local application continued on port 8080 with the isolated `JobCard-Experiments` directories; production data and Cloudflare configuration were not touched.

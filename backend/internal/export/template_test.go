@@ -288,3 +288,33 @@ func TestEmptyInvoiceSectionsUseReadableFallbacks(t *testing.T) {
 		t.Error("empty work items must not render a bullet followed by a dash")
 	}
 }
+
+func TestEmptyJobCardSectionsUseReadableFallbacks(t *testing.T) {
+	tpl, err := DefaultTemplate("jobcard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := sample("jobcard")
+	ctx.Related = nil
+	ctx.Doc.WorkItems = nil
+	ctx.Doc.IntakeItems = nil
+	ctx.Doc.Notes = "  \n  "
+	out, warnings, err := Render(tpl, ctx)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("render empty job-card sections: %v %v", err, warnings)
+	}
+	x := part(t, out, "word/document.xml")
+	for _, want := range []string{
+		"No completed work items recorded.",
+		"Intake: No details recorded.",
+		"No linked documents.",
+		"No additional notes recorded.",
+	} {
+		if !strings.Contains(x, want) {
+			t.Errorf("empty job-card section is missing readable fallback %q", want)
+		}
+	}
+	if strings.Contains(x, "\u2022 -") {
+		t.Error("empty linked documents must not render a bullet followed by a dash")
+	}
+}
