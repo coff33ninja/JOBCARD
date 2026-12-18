@@ -76,3 +76,16 @@ A source-level contrast improvement was applied after the browser pass. All 86 o
 ## Interrupted document editing recovery
 
 The document editor now writes a local recovery snapshot while editing a new or existing document. On reopening the same editor context, an available snapshot is presented with explicit **Restore edits** and **Discard recovery** actions. The snapshot includes document type, client, reference/scope, linked IDs, work/intake/diagnostic items, authorization, line items, deposit, discounts, terms, exclusions, turnaround and notes. It is keyed separately for a new draft and each existing document. Successful save, quotation revision and issue clear the recovery copy. Discard removes the copy and suppresses autosaving for the remainder of that editor session, preventing an immediately recreated recovery prompt. Storage quota/private-mode errors and malformed JSON are handled without blocking editing. The server remains authoritative; recovery is a browser-local convenience copy and is not a substitute for saving. TypeScript lint, all 100 frontend tests, desktop frontend build and `git diff --check` passed. Automated component testing and a real browser crash/reopen walkthrough remain outstanding.
+
+## Native-dialog replacement follow-up
+
+The frontend TSX source no longer contains calls to `window.confirm`, `window.prompt` or `window.alert`. Inventory, client archive, contract cancellation, catalogue service/category actions, supplier/courier/rate-card archive actions, purchase-order lifecycle, purchase-line removal and parcel delivery/status changes now use the shared accessible confirmation dialog. Category rename, supplier credit-note entry, supplier-payment reversal and supplier-invoice voiding now use the shared accessible multi-field prompt form. Both dialog patterns use the shared focus-management utility for initial focus, keyboard containment, Escape handling and focus restoration. The multi-field form uses native required-field validation and retains domain-level amount, length and balance validation in the action handlers.
+
+Verification on 2026-12-18:
+- `rg -n 'window\\.(confirm|alert|prompt)' src --glob '*.tsx'`: no matches.
+- TypeScript lint: passed.
+- Frontend tests: 100/100 passed.
+- Desktop frontend build: passed.
+- `git diff --check`: passed.
+
+This source and automated-test evidence does not replace a real browser walkthrough of every confirmation and financial form, including cancellation paths and assistive-technology announcements.
