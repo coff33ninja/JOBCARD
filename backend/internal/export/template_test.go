@@ -260,3 +260,31 @@ func TestEnsureNeverOverwrites(t *testing.T) {
 		t.Fatal("existing template was overwritten")
 	}
 }
+
+func TestEmptyInvoiceSectionsUseReadableFallbacks(t *testing.T) {
+	tpl, err := DefaultTemplate("invoice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := sample("invoice")
+	ctx.Doc.WorkItems = nil
+	ctx.Doc.IntakeItems = nil
+	ctx.Doc.Notes = "  \n  "
+	out, warnings, err := Render(tpl, ctx)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("render empty invoice sections: %v %v", err, warnings)
+	}
+	x := part(t, out, "word/document.xml")
+	for _, want := range []string{
+		"• No completed work items recorded.",
+		"• Intake: No details recorded.",
+		"No additional notes recorded.",
+	} {
+		if !strings.Contains(x, want) {
+			t.Errorf("empty invoice section is missing readable fallback %q", want)
+		}
+	}
+	if strings.Contains(x, "• -") {
+		t.Error("empty work items must not render a bullet followed by a dash")
+	}
+}

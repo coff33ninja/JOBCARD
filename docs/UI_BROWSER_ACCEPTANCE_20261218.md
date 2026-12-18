@@ -341,3 +341,19 @@ Read-only filter combinations were exercised in the isolated Windows preview on 
 - Client-directory search was not counted as passed in the continued dataset because its isolated Clients folder was empty. Contracts also had no records in this fixture, so contract-filter acceptance remains open.
 
 All filter actions were read-only; no records were created, edited, archived or deleted. The Purchases split-view retained the previously selected PO-2026-005 in its detail pane while the register filter showed PO-2026-003, and still retained it when the register returned zero rows. The detail pane identifies its selected order; confirm during human visual review whether retaining an out-of-filter selection is the intended UX. Evidence: C:\\Temp\\JOBCARD-E2E-CONTINUED-20261218\\Evidence\\multi-screen-filter-acceptance.json. The isolated preview and Edge session were stopped after this test; the configured port 8080 was not used.
+
+
+### Empty invoice-section fallbacks and PDF visual review (2026-12-18)
+
+The first visual PDF review found that empty work-item and notes fields rendered as bare dashes, including a bullet followed by a dash. The renderer now uses readable fallback text:
+- Empty work items: “No completed work items recorded.”
+- Empty intake: “Intake: No details recorded.”
+- Blank notes: “No additional notes recorded.”
+
+Added regression test TestEmptyInvoiceSectionsUseReadableFallbacks. The test passed; full Go tests and go vet passed, and the rebuilt isolated preview executable was C:\\Temp\\jobcard-preview-pdf-fix.exe (SHA-256 7FBBBA7D0DB1B3A5C5A14C599B5A4782EA5003A4CC212C2101970ED3A9064048).
+
+The actual invoice UI then downloaded both formats from the updated preview:
+- DOCX: 3,427 bytes, SHA-256 15D3D5269FC0D3B13FA2F4A18DEEAC69EC7FF34AFF6B93A9F1A98D5E078E17A5.
+- PDF: 222,638 bytes, valid %PDF-1.7 signature, SHA-256 1E02A8325FB8809264A25A8EF2523AA7D4826F2FDD20EAF53EFCBF8263501C86.
+
+Both downloaded files matched their client-folder copies byte-for-byte. The two rendered PDF pages were visually inspected: the intake, work and notes sections now display readable text, with no placeholder dashes. The financial table, totals, payment details, diagnostics and sign-off remain legible. Screenshot and hash evidence: C:\\Temp\\JOBCARD-E2E-20261218-1745\\Evidence\\pdf-empty-fallback-visual-acceptance.json, pdf-fix-visual-page1.png and pdf-fix-visual-page2.png. DOCX visual review remains open.

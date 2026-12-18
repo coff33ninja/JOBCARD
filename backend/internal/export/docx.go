@@ -155,6 +155,13 @@ func dash(s string) string {
 	return s
 }
 
+func notesText(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "No additional notes recorded."
+	}
+	return s
+}
+
 func money(c int64) string { return strings.TrimPrefix(domain.FormatCents(c), "R") }
 
 func trimFloat(f float64) string {
@@ -257,7 +264,7 @@ func (c Ctx) Values() map[string]string {
 		"doc.number": num, "doc.issue_date": longDate(d.IssueDate), "doc.due_date": longDate(d.DueDate), "doc.valid_until": longDate(d.ValidUntil),
 		"doc.valid_for": validFor, "doc.reference": dash(d.Reference), "doc.reference_full": dash(ref), "doc.scope": dash(d.Scope),
 		"doc.status": d.Status, "doc.terms": dash(d.Terms), "doc.exclusions": dash(d.Exclusions), "doc.turnaround": dash(d.Turnaround),
-		"doc.notes": dash(d.Notes), "doc.related_quotation": rq, "doc.job_card": dash(c.JobCardNumber),
+		"doc.notes": notesText(d.Notes), "doc.related_quotation": rq, "doc.job_card": dash(c.JobCardNumber),
 		"client.name": dash(cl.Name), "client.contact": dash(cl.Contact), "client.phone": dash(cl.Phone), "client.email": dash(cl.Email), "client.address": dash(cl.Address),
 		"authorization.technician_signature":       signatureLine(d.Authorization.TechnicianSignature),
 		"authorization.technician_date":            signOffDate(d.Authorization.TechnicianDate),

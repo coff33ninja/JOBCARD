@@ -200,7 +200,7 @@ func renderPart(name, x string, c Ctx, vals map[string]string, unknown map[strin
 			case strings.Contains(p, "{{item."):
 				items := c.Doc.WorkItems
 				if len(items) == 0 {
-					return fillAll(p, map[string]string{"item.text": "-", "item.title": "-", "item.detail": ""}, ignore)
+					return fillAll(p, map[string]string{"item.text": "No completed work items recorded.", "item.title": "No completed work items recorded.", "item.detail": ""}, ignore)
 				}
 				var b strings.Builder
 				for _, w := range items {
@@ -211,8 +211,8 @@ func renderPart(name, x string, c Ctx, vals map[string]string, unknown map[strin
 				items := c.Doc.IntakeItems
 				if len(items) == 0 {
 					return fillAll(p, map[string]string{
-						"intake_item.label": "No intake details recorded",
-						"intake_item.value": "",
+						"intake_item.label": "Intake",
+						"intake_item.value": "No details recorded.",
 					}, ignore)
 				}
 				var b strings.Builder
