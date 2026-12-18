@@ -128,3 +128,8 @@ Verified through the real HTTP-backed UI:
 - Stopped the isolated preview executable and Edge debugging session. Ran the executable's read-only integrity scan against the isolated Data directory: **0 findings**.
 
 Evidence files are in `C:\Temp\JOBCARD-E2E-20261218-1745\Evidence`, including `new-document-menu-desktop.json`, `create-multi-payment-invoice.json`, `issue-multi-payment-invoice.json`, `payment-partial-400.json`, `payment-final-800.json` and `payment-form-inspection.json`. No production database, Cloudflare setting, DNS record or tunnel configuration was used or changed. The configured application process was not stopped or reconfigured.
+
+
+### Procurement reference-label clarification (2026-12-18)
+
+Source inspection confirmed the purchase-order header's optional `supplierInvoiceNumber` field is separate from the formal supplier invoice ledger. The Purchases UI previously called both concepts “Supplier invoice”, which made an empty order-header reference look like a missing ledger invoice. The create/edit form now labels this field **Supplier reference (optional)** and the issued-order summary calls it **Order reference**, with “Not supplied” as the empty value. The separately recorded supplier invoice ledger remains displayed in its own section. The rebuilt desktop bundle and preview executable compiled successfully; headless Edge confirmed the new create-form label. The broader supplier invoice/payment-batch workflow is still open for full browser acceptance.

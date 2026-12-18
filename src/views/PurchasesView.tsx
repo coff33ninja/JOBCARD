@@ -766,7 +766,7 @@ export const PurchasesView: React.FC = () => {
             <label><span className={label}>Supplier *</span><select className={field} value={createForm.supplierId} onChange={(event) => updateCreateForm({ supplierId: event.target.value })}><option value="">Select supplier…</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label>
             <label><span className={label}>Order date *</span><input type="date" className={field} value={createForm.orderDate} onChange={(event) => updateCreateForm({ orderDate: event.target.value })} /></label>
             <label><span className={label}>Expected date</span><input type="date" className={field} min={createForm.orderDate} value={createForm.expectedDate || ''} onChange={(event) => updateCreateForm({ expectedDate: event.target.value || null })} /></label>
-            <label><span className={label}>Supplier invoice / reference</span><input className={field} value={createForm.supplierInvoiceNumber} onChange={(event) => updateCreateForm({ supplierInvoiceNumber: event.target.value })} /></label>
+            <label><span className={label}>Supplier reference (optional)</span><input className={field} value={createForm.supplierInvoiceNumber} onChange={(event) => updateCreateForm({ supplierInvoiceNumber: event.target.value })} /></label>
             <label className="sm:col-span-2 lg:col-span-4"><span className={label}>Notes</span><textarea rows={2} className={field} value={createForm.notes} onChange={(event) => updateCreateForm({ notes: event.target.value })} /></label>
           </div>
           <div className="mt-4 overflow-x-auto">
@@ -892,14 +892,14 @@ export const PurchasesView: React.FC = () => {
                 </div>
                 {selected.status === 'draft' ? (
                   <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
-                    <label><span className={label}>Supplier invoice / reference</span><input className={field} value={headerForm.supplierInvoiceNumber} onChange={(event) => setHeaderForm({ ...headerForm, supplierInvoiceNumber: event.target.value })} /></label>
+                    <label><span className={label}>Supplier reference (optional)</span><input className={field} value={headerForm.supplierInvoiceNumber} onChange={(event) => setHeaderForm({ ...headerForm, supplierInvoiceNumber: event.target.value })} /></label>
                     <label><span className={label}>Expected date</span><input type="date" min={selected.orderDate} className={field} value={headerForm.expectedDate} onChange={(event) => setHeaderForm({ ...headerForm, expectedDate: event.target.value })} /></label>
                     <label className="sm:col-span-2"><span className={label}>Notes</span><textarea rows={2} className={field} value={headerForm.notes} onChange={(event) => setHeaderForm({ ...headerForm, notes: event.target.value })} /></label>
                     <div className="sm:col-span-2 flex justify-end"><button type="button" onClick={() => void saveHeader()} disabled={saving} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50">Save details</button></div>
                   </div>
                 ) : (
                   <div className="mt-4 grid gap-2 border-t border-slate-100 pt-3 text-xs sm:grid-cols-3">
-                    <div><span className="block text-slate-500">Supplier invoice</span><strong>{selected.supplierInvoiceNumber || 'Not recorded'}</strong></div>
+                    <div><span className="block text-slate-500">Order reference</span><strong>{selected.supplierInvoiceNumber || 'Not supplied'}</strong></div>
                     <div><span className="block text-slate-500">Expected date</span><strong>{selected.expectedDate || 'Not set'}</strong></div>
                     <div><span className="block text-slate-500">Notes</span><strong className="font-medium">{selected.notes || 'None'}</strong></div>
                   </div>
