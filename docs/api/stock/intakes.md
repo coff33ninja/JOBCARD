@@ -24,7 +24,10 @@ Record a purchase or stock that was already on hand.
       "description": "SSD",
       "quantity": 2,
       "unitCostCents": 10000,
-      "markupPercent": 10
+      "markupPercent": 10,
+      "serialNumbers": ["SSD-SN-001", "SSD-SN-002"],
+      "warrantyMonths": 24,
+      "warrantyTerms": "24-month manufacturer warranty"
     },
     {
       "description": "RAM",
@@ -56,6 +59,9 @@ Optional header:
 ## Rules and side effects
 
 - Every item must have a positive quantity and unit cost, and a markup of 8%, 9%, or 10%.
+- Serial tracking is optional per intake line. When `serialNumbers` is supplied, the list must contain exactly one unique serial per unit; serial numbers are globally unique, case-insensitively.
+- `warrantyMonths` is optional from 0-120 and `warrantyTerms` is limited to 300 characters. Warranty details require serial tracking. Warranty start is the intake timestamp and expiry is calculated from the selected month count.
+- Serial-tracked units are assigned individually during stock allocation and are linked to allocation reversals and supplier returns. Warranty and repair history is recorded through the stock serial event endpoint.
 - Purchased stock must include its supplier. Existing stock on hand cannot include a courier charge.
 - When a purchase is couriered, the courier cost is split between its items in proportion to each item's purchase value. Rounding cents are fully distributed.
 - The intake and all its item entries are saved atomically.

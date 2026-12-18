@@ -192,6 +192,9 @@ export interface StockIntakeLineInput {
   unitCostCents: Cents;
   markupPercent: number;
   weightGrams?: number;
+  serialNumbers?: string[];
+  warrantyMonths?: number;
+  warrantyTerms?: string;
 }
 
 export interface StockIntakeInput {
@@ -223,6 +226,7 @@ export interface StockItem {
   markupPercent: number;
   courierAllocatedCents: Cents;
   createdAt: string;
+  serialTrackingEnabled: boolean;
 }
 
 export interface Supplier {
@@ -707,7 +711,15 @@ export interface StockReservation {
 }
 export interface StockReservationConversionResult { reservation: StockReservation; allocation: StockAllocationResult; }
 
+export type StockSerialStatus = 'available' | 'allocated' | 'return_reserved' | 'returned';
+export type StockWarrantyStatus = 'none' | 'open' | 'in_repair' | 'repaired' | 'replaced' | 'failed' | 'closed';
+export type StockSerialEventType = 'received' | 'allocated' | 'allocation_reversed' | 'supplier_return_reserved' | 'supplier_return_dispatched' | 'supplier_return_cancelled' | 'supplier_return_rejected' | 'warranty_claim_opened' | 'repair_sent' | 'repair_returned' | 'replacement_received' | 'failed' | 'warranty_closed' | 'note';
+export interface StockSerialEvent { id: string; eventType: StockSerialEventType; fromStatus: StockSerialStatus | null; toStatus: StockSerialStatus; fromWarrantyStatus: StockWarrantyStatus | null; toWarrantyStatus: StockWarrantyStatus; note: string; relatedSerialId: string | null; occurredAt: string; }
+export interface StockSerial { id: string; stockItemId: string; itemDescription: string; serialNumber: string; status: StockSerialStatus; allocationId: string | null; warrantyStart: string | null; warrantyEnd: string | null; warrantyTerms: string; warrantyStatus: StockWarrantyStatus; createdAt: string; updatedAt: string; events: StockSerialEvent[]; }
+export interface StockSerialEventInput { eventType: StockSerialEventType; note: string; relatedSerialId?: string; }
+
 export interface StockAllocationResult {
+  allocationId?: string;
   item: StockItem;
   document: Doc;
   quantityAssigned: number;

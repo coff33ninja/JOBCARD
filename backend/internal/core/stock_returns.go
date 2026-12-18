@@ -91,10 +91,10 @@ func (s *Service) CreateSupplierReturn(in SupplierReturnInput) (SupplierReturn, 
 	}
 	var supplierID string
 	var unitCost, freight int64
-	var received int
+	var received, serialTracking int
 	var purchaseID sql.NullString
-	if err := tx.QueryRow(`SELECT t.supplier_id,i.unit_cost_cents,i.courier_allocated_cents,i.quantity_received,t.purchase_id
-		FROM stock_items i JOIN stock_intakes t ON t.id=i.intake_id WHERE i.id=? AND t.source='purchase'`, in.StockItemID).Scan(&supplierID, &unitCost, &freight, &received, &purchaseID); err != nil {
+	if err := tx.QueryRow(`SELECT t.supplier_id,i.unit_cost_cents,i.courier_allocated_cents,i.quantity_received,t.purchase_id,i.serial_tracking_enabled
+		FROM stock_items i JOIN stock_intakes t ON t.id=i.intake_id WHERE i.id=? AND t.source='purchase'`, in.StockItemID).Scan(&supplierID, &unitCost, &freight, &received, &purchaseID, &serialTracking); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return SupplierReturn{}, invalid("Only purchased stock linked to a supplier can be returned", map[string]string{"stockItemId": "Not supplier-purchased stock"})
 		}
@@ -134,10 +134,15 @@ func (s *Service) CreateSupplierReturn(in SupplierReturnInput) (SupplierReturn, 
 	_, err = tx.Exec(`INSERT INTO stock_returns(id,stock_item_id,supplier_id,supplier_invoice_id,quantity,expected_credit_cents,reason,status,idempotency_key,request_fingerprint,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,'requested',?,?,?,?)`, id, in.StockItemID, supplierID, nullIfEmpty(in.SupplierInvoiceID), in.Quantity, expected, in.Reason, key, fingerprint, now, now)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "insufficient unallocated stock") {
-			return SupplierReturn{}, appErr(http.StatusConflict, "INSUFFICIENT_AVAILABLE_STOCK", "Return quantity exceeds unallocated stock")
+		if strings.Contains(strings.ToLower(err.Error()), "insufficient unallocated stock") || strings.Contains(strings.ToLower(err.Error()), "serial") {
+			return SupplierReturn{}, appErr(http.StatusConflict, "INSUFFICIENT_AVAILABLE_STOCK", "Return quantity exceeds available unallocated stock or serial-tracked units")
 		}
 		return SupplierReturn{}, err
+	}
+	if serialTracking != 0 {
+		if err := reserveStockSerialsForSupplierReturn(tx, id, in.StockItemID, in.Quantity, now); err != nil {
+			return SupplierReturn{}, err
+		}
 	}
 	if _, err = tx.Exec("INSERT INTO stock_return_events(id,stock_return_id,from_status,to_status,note,occurred_at) VALUES(?,?,NULL,'requested',?,?)", newID("srete"), id, "Return requested: "+in.Reason, now); err != nil {
 		return SupplierReturn{}, err
@@ -238,6 +243,9 @@ func (s *Service) SetSupplierReturnStatus(id, status, note string) (SupplierRetu
 		return SupplierReturn{}, appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return status did not change")
 	}
 	if _, err := tx.Exec("INSERT INTO stock_return_events(id,stock_return_id,from_status,to_status,note,occurred_at) VALUES(?,?,?,?,?,?)", newID("srete"), id, current, status, note, now); err != nil {
+		return SupplierReturn{}, err
+	}
+	if err := transitionSupplierReturnSerials(tx, id, status, now); err != nil {
 		return SupplierReturn{}, err
 	}
 	detail, _ := json.Marshal(map[string]any{"fromStatus": current, "toStatus": status, "note": note})

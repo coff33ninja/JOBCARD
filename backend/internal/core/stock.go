@@ -12,17 +12,21 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"jobcard/internal/domain"
 )
 
 // StockIntakeLineInput describes one product and its purchase cost and markup.
 type StockIntakeLineInput struct {
-	Description   string `json:"description"`
-	Quantity      int    `json:"quantity"`
-	UnitCostCents int64  `json:"unitCostCents"`
-	MarkupPercent int    `json:"markupPercent"`
-	WeightGrams   int    `json:"weightGrams"`
+	Description    string   `json:"description"`
+	Quantity       int      `json:"quantity"`
+	UnitCostCents  int64    `json:"unitCostCents"`
+	MarkupPercent  int      `json:"markupPercent"`
+	WeightGrams    int      `json:"weightGrams"`
+	SerialNumbers  []string `json:"serialNumbers,omitempty"`
+	WarrantyMonths int      `json:"warrantyMonths,omitempty"`
+	WarrantyTerms  string   `json:"warrantyTerms,omitempty"`
 }
 
 // StockIntakeInput records a purchase or existing stock on hand.
@@ -55,10 +59,12 @@ type StockItem struct {
 	WeightGrams            int    `json:"weightGrams"`
 	CourierAllocationBasis string `json:"courierAllocationBasis"`
 	CreatedAt              string `json:"createdAt"`
+	SerialTrackingEnabled  bool   `json:"serialTrackingEnabled"`
 }
 
 // StockAllocationResult reports the inventory change and its client draft invoice.
 type StockAllocationResult struct {
+	AllocationID     string     `json:"allocationId,omitempty"`
 	Item             StockItem  `json:"item"`
 	Document         domain.Doc `json:"document"`
 	QuantityAssigned int        `json:"quantityAssigned"`
@@ -125,6 +131,32 @@ func validateStockIntake(in StockIntakeInput) (StockIntakeInput, []int64, error)
 	}
 	if _, _, err := validateStockLines(in.Items); err != nil {
 		return in, nil, err
+	}
+	seenSerials := map[string]bool{}
+	for i := range in.Items {
+		line := &in.Items[i]
+		line.WarrantyTerms = strings.TrimSpace(line.WarrantyTerms)
+		if line.WarrantyMonths < 0 || line.WarrantyMonths > 120 || len(line.WarrantyTerms) > 300 {
+			return in, nil, invalid("Warranty must be between 0 and 120 months and terms must be at most 300 characters", map[string]string{fmt.Sprintf("items.%d.warrantyMonths", i): "Out of range"})
+		}
+		for j, serial := range line.SerialNumbers {
+			serial = strings.TrimSpace(serial)
+			if serial == "" || len(serial) > 160 {
+				return in, nil, invalid("Serial numbers must contain 1-160 characters", map[string]string{fmt.Sprintf("items.%d.serialNumbers.%d", i, j): "Invalid serial number"})
+			}
+			key := strings.ToLower(serial)
+			if seenSerials[key] {
+				return in, nil, invalid("Serial numbers must be unique within the intake", map[string]string{fmt.Sprintf("items.%d.serialNumbers.%d", i, j): "Duplicate serial number"})
+			}
+			seenSerials[key] = true
+			line.SerialNumbers[j] = serial
+		}
+		if len(line.SerialNumbers) > 0 && len(line.SerialNumbers) != line.Quantity {
+			return in, nil, invalid("A serial-tracked intake line requires one serial number per unit", map[string]string{fmt.Sprintf("items.%d.serialNumbers", i): "Serial count must equal quantity"})
+		}
+		if len(line.SerialNumbers) == 0 && (line.WarrantyMonths > 0 || line.WarrantyTerms != "") {
+			return in, nil, invalid("Warranty details require serial tracking", map[string]string{fmt.Sprintf("items.%d.serialNumbers", i): "Add serial numbers first"})
+		}
 	}
 	freightLines := make([]FreightAllocationLine, len(in.Items))
 	for i, item := range in.Items {
@@ -277,10 +309,31 @@ func (s *Service) CreateStockIntake(in StockIntakeInput) ([]StockItem, error) {
 			WeightGrams:            line.WeightGrams,
 			CourierAllocationBasis: in.CourierAllocationBasis,
 			CreatedAt:              createdAt,
+			SerialTrackingEnabled:  len(line.SerialNumbers) > 0,
 		}
-		if _, err := tx.Exec(`INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents,weight_grams) VALUES(?,?,?,?,?,?,?,?)`,
-			item.ID, item.IntakeID, item.Description, item.QuantityReceived, item.UnitCostCents, item.MarkupPercent, item.CourierAllocatedCents, item.WeightGrams); err != nil {
+		if _, err := tx.Exec(`INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents,weight_grams,serial_tracking_enabled) VALUES(?,?,?,?,?,?,?,?,?)`,
+			item.ID, item.IntakeID, item.Description, item.QuantityReceived, item.UnitCostCents, item.MarkupPercent, item.CourierAllocatedCents, item.WeightGrams, item.SerialTrackingEnabled); err != nil {
 			return nil, err
+		}
+		if item.SerialTrackingEnabled {
+			warrantyStart := createdAt
+			var warrantyEnd any
+			if line.WarrantyMonths > 0 {
+				parsed, parseErr := time.Parse(time.RFC3339Nano, createdAt)
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				warrantyEnd = parsed.AddDate(0, line.WarrantyMonths, 0).Format(time.RFC3339)
+			}
+			for _, serial := range line.SerialNumbers {
+				serialID := newID("stock-serial")
+				if _, err := tx.Exec(`INSERT INTO stock_serials(id,stock_item_id,serial_number,status,allocation_id,warranty_start,warranty_end,warranty_terms,warranty_status,created_at,updated_at) VALUES(?,?,?,'available',NULL,?,?,?,'none',?,?)`, serialID, item.ID, serial, warrantyStart, warrantyEnd, line.WarrantyTerms, createdAt, createdAt); err != nil {
+					return nil, err
+				}
+				if _, err := tx.Exec(`INSERT INTO stock_serial_events(id,serial_id,event_type,from_status,to_status,from_warranty_status,to_warranty_status,note,occurred_at) VALUES(?,?,'received',NULL,'available',NULL,'none','Serial captured on stock intake',?)`, newID("serial-event"), serialID, createdAt); err != nil {
+					return nil, err
+				}
+			}
 		}
 		items = append(items, item)
 	}
@@ -371,8 +424,8 @@ SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.courier
        CASE WHEN (SELECT COUNT(DISTINCT a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)>1 THEN 'mixed'
             WHEN EXISTS(SELECT 1 FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id) THEN (SELECT MIN(a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)
             ELSE t.courier_allocation_basis END,
-       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,i.weight_grams,
-       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0)-COALESCE(SUM(a.quantity),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('requested','approved')),0)-COALESCE((SELECT SUM(cr.quantity) FROM stock_reservations cr WHERE cr.stock_item_id=i.id AND cr.status='reserved' AND (cr.expires_at IS NULL OR datetime(cr.expires_at)>datetime('now'))),0),t.created_at
+       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,i.weight_grams,i.serial_tracking_enabled,
+       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0)-COALESCE(SUM(a.quantity),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('requested','approved')),0)-COALESCE((SELECT SUM(cr.quantity) FROM stock_reservations cr WHERE cr.stock_item_id=i.id AND cr.status='reserved' AND (cr.expires_at IS NULL OR datetime(cr.expires_at)>datetime('now'))),0)-CASE WHEN i.serial_tracking_enabled=1 THEN COALESCE((SELECT COUNT(*) FROM stock_serials ss WHERE ss.stock_item_id=i.id AND ss.status='available' AND ss.warranty_status IN ('open','in_repair','failed','replaced')),0) ELSE 0 END,t.created_at
 FROM stock_items i
 JOIN stock_intakes t ON t.id=i.intake_id
 LEFT JOIN stock_allocations a ON a.item_id=i.id
@@ -390,7 +443,7 @@ ORDER BY i.rowid`)
 		var couriered int
 		if err := rows.Scan(
 			&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &item.SupplierID, &couriered, &item.CourierCostCents, &item.CourierAllocationBasis,
-			&item.Description, &item.QuantityReceived, &item.UnitCostCents, &item.MarkupPercent, &item.WeightGrams,
+			&item.Description, &item.QuantityReceived, &item.UnitCostCents, &item.MarkupPercent, &item.WeightGrams, &item.SerialTrackingEnabled,
 			&item.CourierAllocatedCents, &item.QuantityAvailable, &item.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -447,11 +500,11 @@ func (s *Service) allocateStockWithIdempotency(itemID, clientID string, quantity
 	}
 
 	if key != "" {
-		var existingItemID, existingClientID, existingFingerprint string
+		var existingAllocationID, existingItemID, existingClientID, existingFingerprint string
 		var existingQuantity int
 		var existingInvoiceID, existingReservationID sql.NullString
-		err := tx.QueryRow("SELECT item_id,client_id,quantity,invoice_id,request_fingerprint,reservation_id FROM stock_allocations WHERE idempotency_key=?", key).
-			Scan(&existingItemID, &existingClientID, &existingQuantity, &existingInvoiceID, &existingFingerprint, &existingReservationID)
+		err := tx.QueryRow("SELECT id,item_id,client_id,quantity,invoice_id,request_fingerprint,reservation_id FROM stock_allocations WHERE idempotency_key=?", key).
+			Scan(&existingAllocationID, &existingItemID, &existingClientID, &existingQuantity, &existingInvoiceID, &existingFingerprint, &existingReservationID)
 		if err == nil {
 			existingReservation := ""
 			if existingReservationID.Valid {
@@ -474,7 +527,7 @@ func (s *Service) allocateStockWithIdempotency(itemID, clientID string, quantity
 			if err := tx.Commit(); err != nil {
 				return StockAllocationResult{}, err
 			}
-			return StockAllocationResult{Item: item, Document: doc, QuantityAssigned: existingQuantity}, nil
+			return StockAllocationResult{AllocationID: existingAllocationID, Item: item, Document: doc, QuantityAssigned: existingQuantity}, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return StockAllocationResult{}, err
@@ -488,7 +541,11 @@ func (s *Service) allocateStockWithIdempotency(itemID, clientID string, quantity
 			return StockAllocationResult{}, err
 		}
 		if status != "reserved" || reservedItem != itemID || reservedClient != clientID || reservedQuantity != quantity {
-			if status=="expired" { if err:=tx.Commit();err!=nil{return StockAllocationResult{},err} }
+			if status == "expired" {
+				if err := tx.Commit(); err != nil {
+					return StockAllocationResult{}, err
+				}
+			}
 			return StockAllocationResult{}, appErr(http.StatusConflict, "RESERVATION_NOT_ACTIVE", "The stock reservation is no longer active or does not match this allocation")
 		}
 	}
@@ -601,8 +658,14 @@ ON CONFLICT(client_id) DO UPDATE SET invoice_id=excluded.invoice_id,updated_at=e
 		allocationID, itemID, clientID, quantity, courierShare, doc.ID, nowISO(), storedKey, storedFingerprint, nullIfEmpty(reservationID)); err != nil {
 		return StockAllocationResult{}, err
 	}
+	allocationAt := nowISO()
+	if item.SerialTrackingEnabled {
+		if err := allocateStockSerials(tx, itemID, allocationID, quantity, allocationAt); err != nil {
+			return StockAllocationResult{}, err
+		}
+	}
 	if reservationID != "" {
-		now := nowISO()
+		now := allocationAt
 		if _, err := tx.Exec("UPDATE stock_reservations SET status='converted',updated_at=? WHERE id=? AND status='reserved'", now, reservationID); err != nil {
 			return StockAllocationResult{}, err
 		}
@@ -626,7 +689,7 @@ ON CONFLICT(client_id) DO UPDATE SET invoice_id=excluded.invoice_id,updated_at=e
 	if err := tx.Commit(); err != nil {
 		return StockAllocationResult{}, err
 	}
-	return StockAllocationResult{Item: updatedItem, Document: doc, QuantityAssigned: quantity}, nil
+	return StockAllocationResult{AllocationID: allocationID, Item: updatedItem, Document: doc, QuantityAssigned: quantity}, nil
 }
 
 func linkedStockInvoice(s *Service, q queryer, clientID string) (domain.Doc, error) {
@@ -654,7 +717,7 @@ func getStockItem(q queryer, id string) (StockItem, int, int64, error) {
 	var allocatedCourier int64
 	err := q.QueryRow(`
 SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,
-       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,
+       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,i.serial_tracking_enabled,
        i.courier_allocated_cents,t.created_at,
        COALESCE(SUM(a.quantity),0),COALESCE(SUM(a.courier_cost_cents),0)
 FROM stock_items i
@@ -664,7 +727,7 @@ LEFT JOIN stock_allocations a ON a.item_id=i.id
 WHERE i.id=?
 GROUP BY i.id`, id).Scan(
 		&item.ID, &item.IntakeID, &item.Source, &item.Supplier, &item.SupplierID, &couriered, &item.CourierCostCents,
-		&item.Description, &item.QuantityReceived, &item.UnitCostCents, &item.MarkupPercent,
+		&item.Description, &item.QuantityReceived, &item.UnitCostCents, &item.MarkupPercent, &item.SerialTrackingEnabled,
 		&item.CourierAllocatedCents, &item.CreatedAt, &allocatedQuantity, &allocatedCourier,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -681,7 +744,16 @@ GROUP BY i.id`, id).Scan(
 	if err := q.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_reservations WHERE stock_item_id=? AND status='reserved' AND (expires_at IS NULL OR datetime(expires_at)>datetime('now'))", id).Scan(&reservedCustomers); err != nil {
 		return StockItem{}, 0, 0, err
 	}
-	item.QuantityAvailable = item.QuantityReceived - allocatedQuantity - reservedReturns - reservedCustomers
+	var unavailableSerials int
+	if item.SerialTrackingEnabled {
+		if err := q.QueryRow("SELECT COUNT(*) FROM stock_serials WHERE stock_item_id=? AND status='available' AND warranty_status IN ('open','in_repair','failed','replaced')", id).Scan(&unavailableSerials); err != nil {
+			return StockItem{}, 0, 0, err
+		}
+	}
+	item.QuantityAvailable = item.QuantityReceived - allocatedQuantity - reservedReturns - reservedCustomers - unavailableSerials
+	if item.QuantityAvailable < 0 {
+		item.QuantityAvailable = 0
+	}
 	return item, allocatedQuantity, item.CourierAllocatedCents - allocatedCourier, nil
 }
 
@@ -870,6 +942,9 @@ FROM stock_allocations WHERE id=?`, allocationID).Scan(&itemID, &clientID, &quan
 VALUES(?,?,?,?,?,?)`, newID("stock-reversal"), allocationID, key, fingerprint, in.Reason, reversedAt); err != nil {
 		return StockAllocationReversalResult{}, err
 	}
+	if err := releaseStockSerialsForAllocation(tx, allocationID, reversedAt); err != nil {
+		return StockAllocationReversalResult{}, err
+	}
 	detail, _ := json.Marshal(map[string]any{"allocationId": allocationID, "invoiceId": invoiceID, "quantity": quantity})
 	if _, err := tx.Exec(`INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)`,
 		reversedAt, "api", "stock_allocation_reversed", allocationID, string(detail)); err != nil {
@@ -1046,6 +1121,16 @@ func (s *Service) AdjustStock(itemID string, in StockAdjustmentInput) (StockAdju
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return StockAdjustmentResult{}, err
+	}
+	var serialTracked int
+	if err := tx.QueryRow("SELECT serial_tracking_enabled FROM stock_items WHERE id=?", itemID).Scan(&serialTracked); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return StockAdjustmentResult{}, notFound("Stock item", itemID)
+		}
+		return StockAdjustmentResult{}, err
+	}
+	if serialTracked != 0 {
+		return StockAdjustmentResult{}, appErr(http.StatusConflict, "SERIAL_TRACKED_ADJUSTMENT_REQUIRED", "Serialized stock must be changed through its serial lifecycle so the unit history remains accurate")
 	}
 	var before int
 	if err := tx.QueryRow("SELECT i.quantity_received+COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=i.id),0)-COALESCE((SELECT SUM(quantity) FROM stock_returns WHERE stock_item_id=i.id AND status IN ('dispatched','accepted','credited')),0) FROM stock_items i WHERE i.id=?", itemID).Scan(&before); err != nil {

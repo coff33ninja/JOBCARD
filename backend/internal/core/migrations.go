@@ -189,6 +189,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "customer_stock_reservations",
 		Apply:   migrateCustomerStockReservations,
 	},
+	{
+		Version: 36,
+		Name:    "stock_serials_and_warranty_history",
+		Apply:   migrateStockSerialsAndWarranty,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -3347,6 +3352,250 @@ BEGIN SELECT RAISE(ABORT,'invalid supplier return or insufficient unallocated st
 `)
 	if err != nil {
 		return fmt.Errorf("create customer stock reservations and allocation conversion: %w", err)
+	}
+	return nil
+}
+
+func migrateStockSerialsAndWarranty(q queryer) error {
+	rows, err := q.Query("PRAGMA table_info(stock_items)")
+	if err != nil {
+		return err
+	}
+	hasTracking := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "serial_tracking_enabled" {
+			hasTracking = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasTracking {
+		if _, err := q.Exec("ALTER TABLE stock_items ADD COLUMN serial_tracking_enabled INTEGER NOT NULL DEFAULT 0 CHECK(serial_tracking_enabled IN (0,1))"); err != nil {
+			return fmt.Errorf("add stock serial tracking flag: %w", err)
+		}
+	}
+	_, err = q.Exec(`
+CREATE TABLE IF NOT EXISTS stock_serials(
+  id TEXT PRIMARY KEY,
+  stock_item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE RESTRICT,
+  serial_number TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(LENGTH(TRIM(serial_number)) BETWEEN 1 AND 160),
+  status TEXT NOT NULL CHECK(status IN ('available','allocated','return_reserved','returned')),
+  allocation_id TEXT REFERENCES stock_allocations(id) ON DELETE RESTRICT,
+  warranty_start TEXT,
+  warranty_end TEXT,
+  warranty_terms TEXT NOT NULL DEFAULT '' CHECK(LENGTH(warranty_terms)<=300),
+  warranty_status TEXT NOT NULL CHECK(warranty_status IN ('none','open','in_repair','repaired','replaced','failed','closed')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK(warranty_end IS NULL OR warranty_start IS NULL OR datetime(warranty_end)>=datetime(warranty_start)),
+  CHECK((status='allocated' AND allocation_id IS NOT NULL) OR (status<>'allocated' AND allocation_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_stock_serials_item_status ON stock_serials(stock_item_id,status);
+CREATE INDEX IF NOT EXISTS idx_stock_serials_warranty ON stock_serials(warranty_status,warranty_end);
+CREATE TABLE IF NOT EXISTS stock_serial_events(
+  id TEXT PRIMARY KEY,
+  serial_id TEXT NOT NULL REFERENCES stock_serials(id) ON DELETE RESTRICT,
+  event_type TEXT NOT NULL CHECK(event_type IN ('received','allocated','allocation_reversed','supplier_return_reserved','supplier_return_dispatched','supplier_return_cancelled','supplier_return_rejected','warranty_claim_opened','repair_sent','repair_returned','replacement_received','failed','warranty_closed','note')),
+  from_status TEXT,
+  to_status TEXT NOT NULL CHECK(to_status IN ('available','allocated','return_reserved','returned')),
+  from_warranty_status TEXT,
+  to_warranty_status TEXT NOT NULL CHECK(to_warranty_status IN ('none','open','in_repair','repaired','replaced','failed','closed')),
+  note TEXT NOT NULL CHECK(LENGTH(note)<=1000),
+  related_serial_id TEXT REFERENCES stock_serials(id) ON DELETE RESTRICT,
+  occurred_at TEXT NOT NULL,
+  idempotency_key TEXT UNIQUE CHECK(idempotency_key IS NULL OR LENGTH(idempotency_key) BETWEEN 8 AND 128),
+  request_fingerprint TEXT CHECK(request_fingerprint IS NULL OR LENGTH(request_fingerprint)=64),
+  CHECK((idempotency_key IS NULL AND request_fingerprint IS NULL) OR (idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_stock_serial_events_serial ON stock_serial_events(serial_id,occurred_at);
+CREATE TABLE IF NOT EXISTS stock_return_serials(
+  stock_return_id TEXT NOT NULL REFERENCES stock_returns(id) ON DELETE RESTRICT,
+  serial_id TEXT NOT NULL UNIQUE REFERENCES stock_serials(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(stock_return_id,serial_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS stock_serials_validate_insert
+BEFORE INSERT ON stock_serials
+WHEN NEW.status<>'available' OR NEW.warranty_status<>'none'
+ OR NOT EXISTS(SELECT 1 FROM stock_items i WHERE i.id=NEW.stock_item_id AND i.serial_tracking_enabled=1)
+ OR LENGTH(TRIM(NEW.serial_number))=0
+BEGIN SELECT RAISE(ABORT,'invalid stock serial registration'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_serials_validate_update
+BEFORE UPDATE ON stock_serials
+WHEN NEW.id<>OLD.id OR NEW.stock_item_id<>OLD.stock_item_id OR NEW.serial_number<>OLD.serial_number
+ OR NEW.warranty_start IS NOT OLD.warranty_start OR NEW.warranty_end IS NOT OLD.warranty_end
+ OR NEW.warranty_terms<>OLD.warranty_terms OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status='available' AND NEW.status='allocated' AND NEW.allocation_id IS NOT NULL
+     AND OLD.warranty_status NOT IN ('open','in_repair','failed','replaced') AND EXISTS(SELECT 1 FROM stock_allocations a WHERE a.id=NEW.allocation_id AND a.item_id=OLD.stock_item_id))
+   OR (OLD.status='allocated' AND NEW.status='available' AND NEW.allocation_id IS NULL
+     AND EXISTS(SELECT 1 FROM stock_allocation_reversals ar WHERE ar.allocation_id=OLD.allocation_id))
+   OR (OLD.status='available' AND NEW.status='return_reserved' AND NEW.allocation_id IS NULL
+     AND EXISTS(SELECT 1 FROM stock_return_serials rs JOIN stock_returns r ON r.id=rs.stock_return_id WHERE rs.serial_id=OLD.id AND r.status IN ('requested','approved')))
+   OR (OLD.status='return_reserved' AND NEW.status='returned' AND NEW.allocation_id IS NULL
+     AND EXISTS(SELECT 1 FROM stock_return_serials rs JOIN stock_returns r ON r.id=rs.stock_return_id WHERE rs.serial_id=OLD.id AND r.status IN ('dispatched','accepted','credited')))
+   OR (OLD.status='return_reserved' AND NEW.status='available' AND NEW.allocation_id IS NULL
+     AND EXISTS(SELECT 1 FROM stock_return_serials rs JOIN stock_returns r ON r.id=rs.stock_return_id WHERE rs.serial_id=OLD.id AND r.status='cancelled'))
+   OR (OLD.status='returned' AND NEW.status='available' AND NEW.allocation_id IS NULL
+     AND EXISTS(SELECT 1 FROM stock_return_serials rs JOIN stock_returns r ON r.id=rs.stock_return_id WHERE rs.serial_id=OLD.id AND r.status='rejected'))
+   OR (OLD.status=NEW.status AND OLD.allocation_id IS NEW.allocation_id)
+ )
+ OR NOT (
+   (OLD.warranty_status=NEW.warranty_status)
+   OR (OLD.warranty_status IN ('none','repaired') AND NEW.warranty_status='open')
+   OR (OLD.warranty_status IN ('open','failed') AND NEW.warranty_status='in_repair')
+   OR (OLD.warranty_status='in_repair' AND NEW.warranty_status IN ('repaired','failed','replaced'))
+   OR (OLD.warranty_status IN ('open','failed') AND NEW.warranty_status='replaced')
+   OR (OLD.warranty_status IN ('open','repaired','replaced','failed') AND NEW.warranty_status='closed')
+ )
+ OR ((NEW.status<>OLD.status OR NEW.warranty_status<>OLD.warranty_status) AND NOT EXISTS(
+   SELECT 1 FROM stock_serial_events e WHERE e.serial_id=OLD.id
+     AND e.from_status=OLD.status AND e.to_status=NEW.status
+     AND e.from_warranty_status=OLD.warranty_status AND e.to_warranty_status=NEW.warranty_status
+ ))
+BEGIN SELECT RAISE(ABORT,'invalid stock serial or warranty transition without matching immutable event'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_serial_events_validate_insert
+BEFORE INSERT ON stock_serial_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.note IS NULL OR LENGTH(NEW.note)>1000
+ OR NOT EXISTS(SELECT 1 FROM stock_serials s WHERE s.id=NEW.serial_id AND ((NEW.from_status IS NULL AND s.status=NEW.to_status AND s.warranty_status=NEW.to_warranty_status) OR (NEW.from_status IS NOT NULL AND s.status=NEW.from_status AND s.warranty_status=NEW.from_warranty_status)))
+ OR ((NEW.idempotency_key IS NULL)<>(NEW.request_fingerprint IS NULL))
+ OR (NEW.from_status IS NULL AND EXISTS(SELECT 1 FROM stock_serial_events e WHERE e.serial_id=NEW.serial_id))
+ OR (NEW.from_status IS NOT NULL AND NOT EXISTS(SELECT 1 FROM stock_serial_events e WHERE e.serial_id=NEW.serial_id AND e.to_status=NEW.from_status AND e.to_warranty_status=NEW.from_warranty_status))
+ OR NOT (
+   (NEW.event_type='received' AND NEW.from_status IS NULL AND NEW.to_status='available' AND NEW.from_warranty_status IS NULL AND NEW.to_warranty_status='none')
+   OR (NEW.event_type='allocated' AND NEW.from_status='available' AND NEW.to_status='allocated' AND NEW.from_warranty_status=NEW.to_warranty_status)
+   OR (NEW.event_type='allocation_reversed' AND NEW.from_status='allocated' AND NEW.to_status='available' AND NEW.from_warranty_status=NEW.to_warranty_status)
+   OR (NEW.event_type='supplier_return_reserved' AND NEW.from_status='available' AND NEW.to_status='return_reserved' AND NEW.from_warranty_status=NEW.to_warranty_status)
+   OR (NEW.event_type='supplier_return_dispatched' AND NEW.from_status='return_reserved' AND NEW.to_status='returned' AND NEW.from_warranty_status=NEW.to_warranty_status)
+   OR (NEW.event_type='supplier_return_cancelled' AND NEW.from_status='return_reserved' AND NEW.to_status='available' AND NEW.from_warranty_status=NEW.to_warranty_status)
+   OR (NEW.event_type='supplier_return_rejected' AND NEW.from_status='returned' AND NEW.to_status='available' AND NEW.from_warranty_status=NEW.to_warranty_status)
+   OR (NEW.event_type='warranty_claim_opened' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status IN ('none','repaired') AND NEW.to_warranty_status='open')
+   OR (NEW.event_type='repair_sent' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status IN ('open','failed') AND NEW.to_warranty_status='in_repair')
+   OR (NEW.event_type='repair_returned' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status='in_repair' AND NEW.to_warranty_status='repaired')
+   OR (NEW.event_type='replacement_received' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status IN ('open','failed','in_repair') AND NEW.to_warranty_status='replaced')
+   OR (NEW.event_type='failed' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status IN ('open','in_repair') AND NEW.to_warranty_status='failed')
+   OR (NEW.event_type='warranty_closed' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status IN ('open','repaired','replaced','failed') AND NEW.to_warranty_status='closed')
+   OR (NEW.event_type='note' AND NEW.from_status=NEW.to_status AND NEW.from_warranty_status=NEW.to_warranty_status)
+ )
+BEGIN SELECT RAISE(ABORT,'invalid stock serial event'); END;
+CREATE TRIGGER IF NOT EXISTS stock_serial_events_immutable_update BEFORE UPDATE ON stock_serial_events
+BEGIN SELECT RAISE(ABORT,'stock serial events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS stock_serial_events_immutable_delete BEFORE DELETE ON stock_serial_events
+BEGIN SELECT RAISE(ABORT,'stock serial events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_serials_validate_insert
+BEFORE INSERT ON stock_return_serials
+WHEN NOT EXISTS(
+  SELECT 1 FROM stock_returns r JOIN stock_serials s ON s.id=NEW.serial_id
+  WHERE r.id=NEW.stock_return_id AND r.stock_item_id=s.stock_item_id AND r.status='requested' AND s.status='available'
+)
+BEGIN SELECT RAISE(ABORT,'serial does not match an active supplier return'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_serials_immutable_update BEFORE UPDATE ON stock_return_serials
+BEGIN SELECT RAISE(ABORT,'supplier return serial links are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_serials_immutable_delete BEFORE DELETE ON stock_return_serials
+BEGIN SELECT RAISE(ABORT,'supplier return serial links are immutable'); END;
+
+DROP TRIGGER IF EXISTS stock_allocations_validate_insert;
+CREATE TRIGGER stock_allocations_validate_insert
+BEFORE INSERT ON stock_allocations
+WHEN NEW.quantity < 1 OR NEW.courier_cost_cents < 0
+ OR (NEW.reservation_id IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM stock_reservations sr WHERE sr.id=NEW.reservation_id AND sr.status='reserved'
+     AND sr.stock_item_id=NEW.item_id AND sr.client_id=NEW.client_id AND sr.quantity=NEW.quantity
+     AND (sr.expires_at IS NULL OR datetime(sr.expires_at)>datetime('now'))
+ ))
+ OR COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)
+   +COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.item_id AND r.status IN ('requested','approved')),0)
+   +COALESCE((SELECT SUM(sr.quantity) FROM stock_reservations sr WHERE sr.stock_item_id=NEW.item_id AND sr.status='reserved' AND sr.id<>COALESCE(NEW.reservation_id,'') AND (sr.expires_at IS NULL OR datetime(sr.expires_at)>datetime('now'))),0)+NEW.quantity >
+    COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.item_id AND r.status IN ('dispatched','accepted','credited')),0)
+ OR COALESCE((SELECT SUM(a.courier_cost_cents) FROM stock_allocations a WHERE a.item_id=NEW.item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)+NEW.courier_cost_cents > COALESCE((SELECT courier_allocated_cents FROM stock_items WHERE id=NEW.item_id),0)
+ OR NOT EXISTS(SELECT 1 FROM clients WHERE id=NEW.client_id)
+ OR NEW.invoice_id IS NULL OR NOT EXISTS(SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id)
+ OR (COALESCE((SELECT serial_tracking_enabled FROM stock_items WHERE id=NEW.item_id),0)=1 AND
+     NEW.quantity>COALESCE((SELECT COUNT(*) FROM stock_serials ss WHERE ss.stock_item_id=NEW.item_id AND ss.status='available' AND ss.warranty_status NOT IN ('open','in_repair','failed','replaced')),0))
+BEGIN SELECT RAISE(ABORT,'invalid stock allocation quantity, serial, reservation, courier share, client, or invoice'); END;
+
+DROP TRIGGER IF EXISTS stock_returns_validate_insert;
+CREATE TRIGGER stock_returns_validate_insert
+BEFORE INSERT ON stock_returns
+WHEN NEW.status<>'requested'
+ OR NOT EXISTS(
+   SELECT 1 FROM stock_items i JOIN stock_intakes t ON t.id=i.intake_id
+   WHERE i.id=NEW.stock_item_id AND t.supplier_id=NEW.supplier_id
+ )
+ OR (NEW.supplier_invoice_id IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM supplier_invoices si
+   JOIN stock_items i ON i.id=NEW.stock_item_id
+   JOIN stock_intakes t ON t.id=i.intake_id
+   WHERE si.id=NEW.supplier_invoice_id AND si.supplier_id=NEW.supplier_id AND si.status<>'voided'
+     AND (t.purchase_id IS NULL OR si.purchase_id=t.purchase_id)
+ ))
+ OR NEW.quantity >
+   COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.stock_item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.stock_item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('dispatched','accepted','credited')),0)
+   -COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.stock_item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals ar WHERE ar.allocation_id=a.id)),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('requested','approved')),0)
+   -COALESCE((SELECT SUM(sr.quantity) FROM stock_reservations sr WHERE sr.stock_item_id=NEW.stock_item_id AND sr.status='reserved' AND (sr.expires_at IS NULL OR datetime(sr.expires_at)>datetime('now'))),0)
+ OR (COALESCE((SELECT serial_tracking_enabled FROM stock_items WHERE id=NEW.stock_item_id),0)=1 AND
+     NEW.quantity>COALESCE((SELECT COUNT(*) FROM stock_serials ss WHERE ss.stock_item_id=NEW.stock_item_id AND ss.status='available'),0))
+BEGIN SELECT RAISE(ABORT,'invalid supplier return, serial, or insufficient unallocated stock'); END;
+
+DROP TRIGGER IF EXISTS stock_reservations_validate_insert;
+CREATE TRIGGER stock_reservations_validate_insert
+BEFORE INSERT ON stock_reservations
+WHEN NEW.quantity<1 OR LENGTH(TRIM(NEW.reason))=0 OR LENGTH(NEW.reason)>300
+ OR NOT EXISTS(SELECT 1 FROM stock_items WHERE id=NEW.stock_item_id)
+ OR NOT EXISTS(SELECT 1 FROM clients WHERE id=NEW.client_id)
+ OR (NEW.job_card_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM documents WHERE id=NEW.job_card_id AND type='jobcard' AND client_id=NEW.client_id))
+ OR (NEW.expires_at IS NOT NULL AND (datetime(NEW.expires_at) IS NULL OR datetime(NEW.expires_at)<=datetime('now')))
+ OR NEW.quantity >
+   COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.stock_item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.stock_item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('dispatched','accepted','credited')),0)
+   -COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.stock_item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals ar WHERE ar.allocation_id=a.id)),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('requested','approved')),0)
+   -COALESCE((SELECT SUM(sr.quantity) FROM stock_reservations sr WHERE sr.stock_item_id=NEW.stock_item_id AND sr.status='reserved' AND (sr.expires_at IS NULL OR datetime(sr.expires_at)>datetime('now'))),0)
+ OR (COALESCE((SELECT serial_tracking_enabled FROM stock_items WHERE id=NEW.stock_item_id),0)=1 AND
+     NEW.quantity>MAX(0,COALESCE((SELECT COUNT(*) FROM stock_serials ss WHERE ss.stock_item_id=NEW.stock_item_id AND ss.status='available' AND ss.warranty_status NOT IN ('open','in_repair','failed','replaced')),0)
+     -COALESCE((SELECT SUM(sr.quantity) FROM stock_reservations sr WHERE sr.stock_item_id=NEW.stock_item_id AND sr.status='reserved' AND (sr.expires_at IS NULL OR datetime(sr.expires_at)>datetime('now'))),0)))
+BEGIN SELECT RAISE(ABORT,'invalid stock reservation or insufficient available serial-tracked stock'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create stock serial and warranty schema: %w", err)
+	}
+	_, err = q.Exec(`
+DROP TRIGGER IF EXISTS stock_adjustments_validate_insert;
+CREATE TRIGGER stock_adjustments_validate_insert
+BEFORE INSERT ON stock_adjustments
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.quantity_after < COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.stock_item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)
+   +COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('requested','approved')),0)
+   +COALESCE((SELECT SUM(sr.quantity) FROM stock_reservations sr WHERE sr.stock_item_id=NEW.stock_item_id AND sr.status='reserved' AND (sr.expires_at IS NULL OR datetime(sr.expires_at)>datetime('now'))),0)
+ OR NEW.quantity_before <> COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.stock_item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.stock_item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('dispatched','accepted','credited')),0)
+ OR COALESCE((SELECT serial_tracking_enabled FROM stock_items WHERE id=NEW.stock_item_id),0)=1
+BEGIN SELECT RAISE(ABORT,'serial-tracked stock must be changed through its serial lifecycle'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("protect serial-tracked inventory adjustments: %w", err)
 	}
 	return nil
 }

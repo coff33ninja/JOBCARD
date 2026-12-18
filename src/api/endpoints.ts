@@ -440,6 +440,8 @@ export const ENDPOINTS: EndpointDefinition[] = [
     doc: 'docs/api/stock/list.md',
     summary: 'List stock intake entries and available quantities',
   },
+  { method:'GET',path:'/stock/serials',clientMethod:'listStockSerials',mcpTool:'not_exposed',doc:'docs/api/stock/serials-list.md',summary:'List serialized stock and warranty/repair history' },
+  { method:'POST',path:'/stock/serials/:id/events',clientMethod:'recordStockSerialEvent',mcpTool:'not_exposed',doc:'docs/api/stock/serial-events.md',summary:'Record an idempotent warranty, repair or serial lifecycle event' },
   { method:'GET',path:'/stock/reservations',clientMethod:'listStockReservations',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-list.md',summary:'List customer stock reservations and immutable status history' },
   { method:'POST',path:'/stock/reservations',clientMethod:'createStockReservation',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-create.md',summary:'Reserve available stock for a client or job card' },
   { method:'POST',path:'/stock/reservations/:id/status',clientMethod:'setStockReservationStatus',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-release.md',summary:'Release an active customer stock reservation' },

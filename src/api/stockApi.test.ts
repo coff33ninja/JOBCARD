@@ -212,3 +212,37 @@ test('MockApi reserves customer stock, expires holds, releases stock and convert
   assert.equal(history.find((row) => row.id === expiry.id)?.status, 'expired');
   assert.equal((await api.listStockItems())[0].quantityAvailable, 3);
 });
+
+test('MockApi tracks serialized units, allocation reversals, warranty transitions and event idempotency', async () => {
+  const api=new MockApi(undefined,'2026-12-18');
+  const client=await api.createClient({name:'Serial Client'});
+  const [item]=await api.createStockIntake({source:'purchase',supplier:'Serial Supplier',couriered:false,courierCostCents:0,items:[{description:'Serialized Laptop',quantity:2,unitCostCents:500000,markupPercent:10,serialNumbers:['LAPTOP-SN-001','LAPTOP-SN-002'],warrantyMonths:24,warrantyTerms:'24-month manufacturer warranty'}]});
+  assert.equal(item.serialTrackingEnabled,true);
+  let serials=await api.listStockSerials();
+  assert.equal(serials.length,2);
+  assert.equal(serials[0].warrantyTerms,'24-month manufacturer warranty');
+  assert.ok(serials[0].warrantyEnd);
+  const allocation=await api.allocateStock(item.id,client.id,1,'serial-allocation-mock-001');
+  assert.equal(allocation.allocationId!==undefined,true);
+  serials=await api.listStockSerials();
+  const allocated=serials.find((serial)=>serial.status==='allocated');
+  assert.ok(allocated?.allocationId);
+  const allocationRows=await api.listStockAllocations();
+  const reversal=await api.reverseStockAllocation(allocationRows[0].id,'Client cancelled','serial-reversal-mock-001');
+  assert.ok(reversal.reversedAt);
+  serials=await api.listStockSerials();
+  assert.equal(serials.filter((serial)=>serial.status==='available').length,2);
+  const target=serials[0];
+  const opened=await api.recordStockSerialEvent(target.id,{eventType:'warranty_claim_opened',note:'Device will not power on'},'serial-warranty-open-001');
+  assert.equal(opened.warrantyStatus,'open');
+  const replay=await api.recordStockSerialEvent(target.id,{eventType:'warranty_claim_opened',note:'Device will not power on'},'serial-warranty-open-001');
+  assert.equal(replay.events.length,opened.events.length);
+  await assert.rejects(api.recordStockSerialEvent(target.id,{eventType:'repair_returned',note:'Not sent for repair'},'serial-warranty-invalid-001'),/repair/i);
+  const repaired=await api.recordStockSerialEvent(target.id,{eventType:'repair_sent',note:'Sent to authorised repair centre'},'serial-warranty-send-001');
+  assert.equal(repaired.warrantyStatus,'in_repair');
+  const returned=await api.recordStockSerialEvent(target.id,{eventType:'repair_returned',note:'Mainboard replaced'},'serial-warranty-return-001');
+  assert.equal(returned.warrantyStatus,'repaired');
+  const closed=await api.recordStockSerialEvent(target.id,{eventType:'warranty_closed',note:'Tested and returned to service'},'serial-warranty-close-001');
+  assert.equal(closed.warrantyStatus,'closed');
+  await assert.rejects(api.recordStockSerialEvent(target.id,{eventType:'note',note:'Different note'},'serial-warranty-open-001'),/different serial event/i);
+});

@@ -17,6 +17,7 @@ import {
   DocumentRevision,
   StockAllocationResult,
   StockReservation, StockReservationInput, StockReservationStatus, StockReservationConversionResult,
+  StockSerial, StockSerialEventInput, StockSerialEventType, StockSerialStatus, StockWarrantyStatus,
   StockAllocation,
   StockAllocationReversalResult,
   StockAdjustmentInput,
@@ -94,6 +95,9 @@ export class MockApi implements ApiClient {
   private readonly contractDocumentFiles = new Map<string, Blob>();
   private readonly paymentProofFiles = new Map<string, Blob>();
   private stockItems: StockItem[] = [];
+  private stockSerials: StockSerial[] = [];
+  private readonly stockReturnSerials = new Map<string,string[]>();
+  private readonly stockSerialEventIdempotency = new Map<string,{fingerprint:string;serialId:string}>();
   private readonly supplierIds = new Map<string, string>();
   private suppliers: Supplier[] = [];
   private couriers: Courier[] = [];
@@ -135,7 +139,7 @@ export class MockApi implements ApiClient {
   private readonly documentCreationIdempotency = new Map<string, { fingerprint: string; documentId: string }>();
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
   private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
-  private readonly stockAllocationIdempotency = new Map<string, { itemId: string; documentId: string; quantity: number; fingerprint: string }>();
+  private readonly stockAllocationIdempotency = new Map<string, { itemId: string; documentId: string; quantity: number; allocationId: string; fingerprint: string }>();
   private settings: Settings;
   private storage: Storage;
   private capabilities: Capabilities;
@@ -355,6 +359,42 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(this.stockItems));
   }
 
+  async listStockSerials():Promise<StockSerial[]>{
+    return JSON.parse(JSON.stringify(this.stockSerials));
+  }
+
+  async recordStockSerialEvent(id:string,input:StockSerialEventInput,idempotencyKey:string):Promise<StockSerial>{
+    const key=idempotencyKey.trim();
+    if(!key||key!==idempotencyKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(key)||!input.note.trim()||input.note.trim().length>1000)throw new ApiError(400,'VALIDATION_FAILED','A valid idempotency key and event note are required');
+    const normalized={serialId:id,eventType:input.eventType,note:input.note.trim(),relatedSerialId:input.relatedSerialId||''};
+    const fingerprint=JSON.stringify(normalized);
+    const previous=this.stockSerialEventIdempotency.get(key);
+    if(previous){if(previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_KEY_REUSED','This key was used for a different serial event');const existing=this.stockSerials.find((serial)=>serial.id===previous.serialId);if(!existing)throw new ApiError(409,'IDEMPOTENCY_TARGET_DELETED','Original serial no longer exists');return JSON.parse(JSON.stringify(existing));}
+    const serial=this.stockSerials.find((entry)=>entry.id===id);
+    if(!serial)throw new ApiError(404,'NOT_FOUND','Stock serial not found');
+    const current=serial.warrantyStatus;
+    let next:StockWarrantyStatus=current;
+    switch(input.eventType){
+      case 'warranty_claim_opened':if(current!=='none'&&current!=='repaired')throw new ApiError(409,'INVALID_WARRANTY_TRANSITION','A warranty claim can only be opened from none or repaired');next='open';break;
+      case 'repair_sent':if(current!=='open'&&current!=='failed')throw new ApiError(409,'INVALID_WARRANTY_TRANSITION','Only an open or failed warranty case can be sent for repair');next='in_repair';break;
+      case 'repair_returned':if(current!=='in_repair')throw new ApiError(409,'INVALID_WARRANTY_TRANSITION','Serial is not currently in repair');next='repaired';break;
+      case 'replacement_received':if(!['open','failed','in_repair'].includes(current))throw new ApiError(409,'INVALID_WARRANTY_TRANSITION','Replacement requires an open warranty or repair case');next='replaced';break;
+      case 'failed':if(current!=='open'&&current!=='in_repair')throw new ApiError(409,'INVALID_WARRANTY_TRANSITION','Serial can only be marked failed from an open warranty or repair case');next='failed';break;
+      case 'warranty_closed':if(!['open','repaired','replaced','failed'].includes(current))throw new ApiError(409,'INVALID_WARRANTY_TRANSITION','Warranty case cannot be closed from its current state');next='closed';break;
+      case 'note':break;
+      default:throw new ApiError(400,'VALIDATION_FAILED','Unsupported serial event type');
+    }
+    const now=new Date().toISOString();
+    const event:StockSerial['events'][number]={id:'mock-serial-event-'+this.nextMockId++,eventType:input.eventType,fromStatus:serial.status,toStatus:serial.status,fromWarrantyStatus:current,toWarrantyStatus:next,note:input.note.trim(),relatedSerialId:input.relatedSerialId||null,occurredAt:now};
+    const item=this.stockItems.find((row)=>row.id===serial.stockItemId);
+    const blocked=(value:StockWarrantyStatus)=>['open','in_repair','failed','replaced'].includes(value);
+    if(item&&serial.status==='available'&&!blocked(current)&&blocked(next))item.quantityAvailable=Math.max(0,item.quantityAvailable-1);
+    if(item&&serial.status==='available'&&blocked(current)&&!blocked(next))item.quantityAvailable+=1;
+    serial.warrantyStatus=next;serial.updatedAt=now;serial.events.push(event);
+    this.stockSerialEventIdempotency.set(key,{fingerprint,serialId:id});
+    return JSON.parse(JSON.stringify(serial));
+  }
+
   async adjustStock(itemId: string, input: StockAdjustmentInput): Promise<StockAdjustmentResult> {
     await this.listStockReservations();
     const reason = input.reason.trim();
@@ -366,6 +406,7 @@ export class MockApi implements ApiClient {
     }
     const item = this.stockItems.find((entry) => entry.id === itemId);
     if (!item) throw new ApiError(404, 'NOT_FOUND', 'Stock item not found');
+    if(item.serialTrackingEnabled)throw new ApiError(409,'SERIAL_TRACKED_ADJUSTMENT_REQUIRED','Serialized stock must be changed through its serial lifecycle');
     if (!['damaged', 'lost', 'internal_use', 'stock_count'].includes(input.kind) || !Number.isInteger(input.quantityDelta) || input.quantityDelta === 0 || (input.kind !== 'stock_count' && input.quantityDelta > 0)) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid stock adjustment quantity or type');
     if (!reason || reason.length > 300 || !input.idempotencyKey) throw new ApiError(400, 'VALIDATION_FAILED', 'A reason and idempotency key are required');
     const after = item.quantityReceived + input.quantityDelta;
@@ -422,7 +463,11 @@ export class MockApi implements ApiClient {
     document.lines = nextLines;
     const totals = calculateTotals(document.lines, this.settings.taxRate, document.payments);
     document.subtotalCents = totals.subtotalCents; document.taxCents = totals.taxCents; document.totalCents = totals.totalCents;
-    item.quantityAvailable += allocation.quantity;
+    const reversedAt=new Date().toISOString();
+    const releasedSerials=this.stockSerials.filter((entry)=>entry.allocationId===allocationId&&entry.status==='allocated');
+    const usableReleased=releasedSerials.filter((serial)=>!['open','in_repair','failed','replaced'].includes(serial.warrantyStatus)).length;
+    item.quantityAvailable += item.serialTrackingEnabled ? usableReleased : allocation.quantity;
+    for(const serial of releasedSerials){const previous=serial.status;serial.status='available';serial.allocationId=null;serial.updatedAt=reversedAt;serial.events.push({id:'mock-serial-event-'+this.nextMockId++,eventType:'allocation_reversed',fromStatus:previous,toStatus:'available',fromWarrantyStatus:serial.warrantyStatus,toWarrantyStatus:serial.warrantyStatus,note:'Stock allocation reversed',relatedSerialId:null,occurredAt:reversedAt});}
     this.allocatedCourierCents.set(item.id, Math.max(0, (this.allocatedCourierCents.get(item.id) || 0) - allocation.courierCostCents));
     allocation.reversedAt = new Date().toISOString();
     const result: StockAllocationReversalResult = { allocationId, item, document, reversedAt: allocation.reversedAt };
@@ -461,7 +506,13 @@ export class MockApi implements ApiClient {
       }
       return line.unitCostCents * line.quantity;
     });
-    const normalizedItems = input.items.map((line) => ({ ...line, description: line.description.trim(), weightGrams: line.weightGrams ?? 0 }));
+    const seenSerials=new Set(this.stockSerials.map((serial)=>serial.serialNumber.toLowerCase()));
+    const normalizedItems = input.items.map((line) => {
+      const serialNumbers=(line.serialNumbers||[]).map((serial)=>serial.trim());
+      if(serialNumbers.some((serial)=>!serial||serial.length>160)|| (serialNumbers.length>0&&serialNumbers.length!==line.quantity) || !Number.isInteger(line.warrantyMonths??0) || (line.warrantyMonths??0)<0 || (line.warrantyMonths??0)>120 || (line.warrantyTerms||'').trim().length>300 || (serialNumbers.length===0&&((line.warrantyMonths??0)>0||(line.warrantyTerms||'').trim()))) throw new ApiError(400,'VALIDATION_FAILED','Serial tracking requires one unique serial per unit and valid optional warranty details');
+      for(const serial of serialNumbers){const key=serial.toLowerCase();if(seenSerials.has(key))throw new ApiError(409,'SERIAL_ALREADY_EXISTS','Serial numbers must be globally unique');seenSerials.add(key);}
+      return {...line,description:line.description.trim(),weightGrams:line.weightGrams??0,serialNumbers,warrantyMonths:line.warrantyMonths??0,warrantyTerms:(line.warrantyTerms||'').trim()};
+    });
     const allocationWeights = normalizedItems.map((line) => {
       if (allocationBasis === 'quantity') return line.quantity;
       if (allocationBasis === 'equal') return 1;
@@ -564,8 +615,19 @@ export class MockApi implements ApiClient {
       markupPercent: line.markupPercent,
       courierAllocatedCents: courierShares[index],
       createdAt,
+      serialTrackingEnabled: (line.serialNumbers?.length||0)>0,
     }));
     this.stockItems.push(...created);
+    normalizedItems.forEach((line,index)=>{
+      if(!line.serialNumbers?.length)return;
+      let warrantyEnd:string|null=null;
+      if((line.warrantyMonths||0)>0){const expiry=new Date(createdAt);expiry.setUTCMonth(expiry.getUTCMonth()+line.warrantyMonths);warrantyEnd=expiry.toISOString();}
+      for(const serialNumber of line.serialNumbers){
+        const serialId='mock-stock-serial-'+this.nextMockId++;
+        const serial:StockSerial={id:serialId,stockItemId:created[index].id,itemDescription:created[index].description,serialNumber,status:'available',allocationId:null,warrantyStart:createdAt,warrantyEnd,warrantyTerms:line.warrantyTerms||'',warrantyStatus:'none',createdAt,updatedAt:createdAt,events:[{id:'mock-serial-event-'+this.nextMockId++,eventType:'received',fromStatus:null,toStatus:'available',fromWarrantyStatus:null,toWarrantyStatus:'none',note:'Serial captured on stock intake',relatedSerialId:null,occurredAt:createdAt}]};
+        this.stockSerials.push(serial);
+      }
+    });
     if (idempotencyKey) {
       this.stockIntakeIdempotency.set(idempotencyKey, { intakeId, fingerprint });
     }
@@ -589,7 +651,7 @@ export class MockApi implements ApiClient {
         if (!item || !document) {
           throw new ApiError(409, 'ALLOCATION_RESULT_UNAVAILABLE', 'The original stock allocation is no longer available');
         }
-        return JSON.parse(JSON.stringify({ item, document, quantityAssigned: previous.quantity }));
+        return JSON.parse(JSON.stringify({ allocationId: previous.allocationId, item, document, quantityAssigned: previous.quantity }));
       }
     }
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1_000_000) {
@@ -621,6 +683,8 @@ export class MockApi implements ApiClient {
     if (quantity > item.quantityAvailable) {
       throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Requested quantity exceeds available stock');
     }
+    const availableSerials=item.serialTrackingEnabled?this.stockSerials.filter((serial)=>serial.stockItemId===itemId&&serial.status==='available'&&!['open','in_repair','failed','replaced'].includes(serial.warrantyStatus)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.serialNumber.localeCompare(b.serialNumber)).slice(0,quantity):[];
+    if(item.serialTrackingEnabled&&availableSerials.length!==quantity)throw new ApiError(409,'INSUFFICIENT_SERIALS','Not enough available serial-tracked units to fulfil this allocation');
 
     const remainingCourier = item.courierAllocatedCents - (this.allocatedCourierCents.get(itemId) || 0);
     let courierShare = remainingCourier;
@@ -675,11 +739,13 @@ export class MockApi implements ApiClient {
     this.allocatedCourierCents.set(itemId, (this.allocatedCourierCents.get(itemId) || 0) + courierShare);
     const client = this.clients.find((entry) => entry.id === clientId)!;
     const allocationId = `mock-stock-allocation-${Date.now()}-${this.stockAllocations.length + 1}`;
-    this.stockAllocations.push({ id: allocationId, itemId, itemDescription: item.description, clientId, clientName: client.name, quantity, courierCostCents: courierShare, invoiceId: document.id, invoiceNumber: document.number, createdAt: new Date().toISOString(), reversedAt: null });
+    const allocatedAt=new Date().toISOString();
+    this.stockAllocations.push({ id: allocationId, itemId, itemDescription: item.description, clientId, clientName: client.name, quantity, courierCostCents: courierShare, invoiceId: document.id, invoiceNumber: document.number, createdAt: allocatedAt, reversedAt: null });
+    for(const serial of availableSerials){const previous=serial.status;serial.status='allocated';serial.allocationId=allocationId;serial.updatedAt=allocatedAt;serial.events.push({id:'mock-serial-event-'+this.nextMockId++,eventType:'allocated',fromStatus:previous,toStatus:'allocated',fromWarrantyStatus:serial.warrantyStatus,toWarrantyStatus:serial.warrantyStatus,note:'Allocated to client invoice',relatedSerialId:null,occurredAt:allocatedAt});}
     if (idempotencyKey) {
-      this.stockAllocationIdempotency.set(idempotencyKey, { itemId, documentId: document.id, quantity, fingerprint });
+      this.stockAllocationIdempotency.set(idempotencyKey, { itemId, documentId: document.id, quantity, allocationId, fingerprint });
     }
-    return JSON.parse(JSON.stringify({ item, document, quantityAssigned: quantity }));
+    return JSON.parse(JSON.stringify({ allocationId, item, document, quantityAssigned: quantity }));
   }
 
   async listSuppliers(includeArchived = false): Promise<Supplier[]> {
@@ -977,7 +1043,7 @@ export class MockApi implements ApiClient {
         supplierId: purchase.supplierId, couriered: false, courierCostCents: 0, courierAllocationBasis: 'value',
         description: entry.line.description, weightGrams: entry.line.weightGrams, quantityReceived: entry.quantity, quantityAvailable: entry.quantity,
         unitCostCents: entry.line.unitCostCents, markupPercent: entry.line.markupPercent,
-        courierAllocatedCents: 0, createdAt: receivedAt,
+        courierAllocatedCents: 0, createdAt: receivedAt, serialTrackingEnabled: false,
       };
       this.stockItems.push(item);
       items.push(item);
@@ -1503,13 +1569,17 @@ export class MockApi implements ApiClient {
     if(previous){if(previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_KEY_REUSED','This key was used for a different supplier return');const existing=this.supplierReturns.find(r=>r.id===previous.returnId);if(!existing)throw new ApiError(409,'IDEMPOTENCY_TARGET_DELETED','Original return no longer exists');return JSON.parse(JSON.stringify(existing));}
     const item=this.stockItems.find(row=>row.id===normalized.stockItemId);
     if(!item||item.source!=='purchase'||!item.supplierId)throw new ApiError(400,'VALIDATION_FAILED','Only supplier-purchased stock can be returned');
-    if(normalized.quantity>item.quantityAvailable)throw new ApiError(409,'INSUFFICIENT_AVAILABLE_STOCK','Return quantity exceeds unallocated stock');
     if(normalized.supplierInvoiceId){const invoice=this.supplierInvoices.find(row=>row.id===normalized.supplierInvoiceId);if(!invoice||invoice.supplierId!==item.supplierId||invoice.status==='voided')throw new ApiError(400,'VALIDATION_FAILED','Supplier invoice does not match the stock supplier');}
     const supplier=this.suppliers.find(row=>row.id===item.supplierId);
     const expectedCreditCents=item.unitCostCents*normalized.quantity+(item.quantityReceived>0?Math.round(item.courierAllocatedCents*normalized.quantity/item.quantityReceived):0);
     const now=new Date().toISOString();
+    const serials=item.serialTrackingEnabled?this.stockSerials.filter((serial)=>serial.stockItemId===item.id&&serial.status==='available').sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.serialNumber.localeCompare(b.serialNumber)).slice(0,normalized.quantity):[];
+    if(item.serialTrackingEnabled&&serials.length!==normalized.quantity)throw new ApiError(409,'INSUFFICIENT_SERIALS','Not enough available serial-tracked units to return this quantity');
+    const blockedSerials=serials.filter((serial)=>['open','in_repair','failed','replaced'].includes(serial.warrantyStatus)).length;
+    if(normalized.quantity-blockedSerials>item.quantityAvailable)throw new ApiError(409,'INSUFFICIENT_AVAILABLE_STOCK','Return quantity exceeds unallocated stock');
     const value:SupplierReturn={id:'mock-stock-return-'+this.nextMockId++,stockItemId:item.id,stockItemDescription:item.description,supplierId:item.supplierId,supplierName:supplier?.name||item.supplier,supplierInvoiceId:normalized.supplierInvoiceId||null,quantity:normalized.quantity,expectedCreditCents,reason:normalized.reason,status:'requested',creditNoteId:null,creditNoteNumber:null,creditAmountCents:0,createdAt:now,updatedAt:now,events:[{id:'mock-return-event-'+this.nextMockId++,fromStatus:null,toStatus:'requested',note:'Return requested: '+normalized.reason,occurredAt:now}]};
-    item.quantityAvailable-=normalized.quantity;
+    item.quantityAvailable-=item.serialTrackingEnabled?normalized.quantity-blockedSerials:normalized.quantity;
+    if(item.serialTrackingEnabled){this.stockReturnSerials.set(value.id,serials.map((serial)=>serial.id));for(const serial of serials){serial.status='return_reserved';serial.updatedAt=now;serial.events.push({id:'mock-serial-event-'+this.nextMockId++,eventType:'supplier_return_reserved',fromStatus:'available',toStatus:'return_reserved',fromWarrantyStatus:serial.warrantyStatus,toWarrantyStatus:serial.warrantyStatus,note:'Reserved for supplier return',relatedSerialId:null,occurredAt:now});}}
     this.supplierReturns.unshift(value);
     this.supplierReturnIdempotency.set(key,{fingerprint,returnId:value.id});
     return JSON.parse(JSON.stringify(value));
@@ -1524,9 +1594,13 @@ export class MockApi implements ApiClient {
     const item=this.stockItems.find(row=>row.id===value.stockItemId);
     if(!item)throw new ApiError(404,'NOT_FOUND','Stock item not found');
     if(status==='dispatched')item.quantityReceived-=value.quantity;
-    if(status==='rejected'&&['dispatched','accepted'].includes(previous)){item.quantityReceived+=value.quantity;item.quantityAvailable+=value.quantity;}
-    if(status==='cancelled')item.quantityAvailable+=value.quantity;
+    const returnSerials=(this.stockReturnSerials.get(id)||[]).map((serialId)=>this.stockSerials.find((serial)=>serial.id===serialId)).filter((serial):serial is StockSerial=>Boolean(serial));
+    const usableReturnQuantity=item.serialTrackingEnabled?returnSerials.filter((serial)=>!['open','in_repair','failed','replaced'].includes(serial.warrantyStatus)).length:value.quantity;
+    if(status==='rejected'&&['dispatched','accepted'].includes(previous)){item.quantityReceived+=value.quantity;item.quantityAvailable+=usableReturnQuantity;}
+    if(status==='cancelled')item.quantityAvailable+=usableReturnQuantity;
     const now=new Date().toISOString();value.status=status;value.updatedAt=now;
+    const target=status==='dispatched'?'returned':status==='cancelled'||status==='rejected'?'available':null;
+    if(target){const eventType=status==='dispatched'?'supplier_return_dispatched':status==='cancelled'?'supplier_return_cancelled':'supplier_return_rejected';for(const serialId of this.stockReturnSerials.get(id)||[]){const serial=this.stockSerials.find((entry)=>entry.id===serialId);if(!serial)continue;const fromStatus=serial.status;serial.status=target;serial.updatedAt=now;serial.events.push({id:'mock-serial-event-'+this.nextMockId++,eventType,fromStatus,toStatus:target,fromWarrantyStatus:serial.warrantyStatus,toWarrantyStatus:serial.warrantyStatus,note:'Supplier return '+status+': '+note.trim(),relatedSerialId:null,occurredAt:now});}}
     value.events.push({id:'mock-return-event-'+this.nextMockId++,fromStatus:previous,toStatus:status,note:note.trim(),occurredAt:now});
     return JSON.parse(JSON.stringify(value));
   }

@@ -87,6 +87,30 @@ func (s *Server) listStockAdjustments(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, adjustments)
 }
 
+func (s *Server) listStockSerials(w http.ResponseWriter, _ *http.Request) {
+	values, err := s.Svc.ListStockSerials()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) recordStockSerialEvent(w http.ResponseWriter, r *http.Request) {
+	var input core.StockSerialEventInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	input.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	value, err := s.Svc.RecordStockSerialEvent(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
 func (s *Server) listStockReservations(w http.ResponseWriter, _ *http.Request) {
 	values, err := s.Svc.ListStockReservations()
 	if err != nil {

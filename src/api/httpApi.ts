@@ -20,6 +20,7 @@ import {
   ClientDuplicateMatch,
   StockAllocationResult,
   StockReservation, StockReservationInput, StockReservationStatus, StockReservationConversionResult,
+  StockSerial, StockSerialEventInput,
   StockAllocation,
   StockAllocationReversalResult,
   StockAdjustmentInput,
@@ -193,6 +194,7 @@ const StockItemSchema = z.object({
   markupPercent: z.number().int().min(8).max(10),
   courierAllocatedCents: z.number(),
   createdAt: z.string(),
+  serialTrackingEnabled: z.boolean(),
 });
 
 const SupplierSchema = z.object({
@@ -338,6 +340,7 @@ const SupplierPaymentProofSchema = z.object({
 });
 
 const StockAllocationResultSchema = z.object({
+  allocationId: z.string().optional(),
   item: StockItemSchema,
   document: DocSchema,
   quantityAssigned: z.number().int(),
@@ -359,6 +362,10 @@ const StockReservationSchema = z.object({
   events:z.array(z.object({id:z.string(),fromStatus:StockReservationStatusSchema.nullable(),toStatus:StockReservationStatusSchema,note:z.string(),occurredAt:z.string()})),
 });
 const StockReservationConversionResultSchema = z.object({ reservation: StockReservationSchema, allocation: StockAllocationResultSchema });
+const StockSerialStatusSchema=z.enum(['available','allocated','return_reserved','returned']);
+const StockWarrantyStatusSchema=z.enum(['none','open','in_repair','repaired','replaced','failed','closed']);
+const StockSerialEventSchema=z.object({id:z.string(),eventType:z.enum(['received','allocated','allocation_reversed','supplier_return_reserved','supplier_return_dispatched','supplier_return_cancelled','supplier_return_rejected','warranty_claim_opened','repair_sent','repair_returned','replacement_received','failed','warranty_closed','note']),fromStatus:StockSerialStatusSchema.nullable(),toStatus:StockSerialStatusSchema,fromWarrantyStatus:StockWarrantyStatusSchema.nullable(),toWarrantyStatus:StockWarrantyStatusSchema,note:z.string(),relatedSerialId:z.string().nullable(),occurredAt:z.string()});
+const StockSerialSchema=z.object({id:z.string(),stockItemId:z.string(),itemDescription:z.string(),serialNumber:z.string(),status:StockSerialStatusSchema,allocationId:z.string().nullable(),warrantyStart:z.string().nullable(),warrantyEnd:z.string().nullable(),warrantyTerms:z.string(),warrantyStatus:StockWarrantyStatusSchema,createdAt:z.string(),updatedAt:z.string(),events:z.array(StockSerialEventSchema)});
 
 const StockAllocationReversalResultSchema = z.object({
   allocationId: z.string(), item: StockItemSchema, document: DocSchema, reversedAt: z.string(),
@@ -639,6 +646,14 @@ export class HttpApi implements ApiClient {
 
   async convertStockReservation(id: string, idempotencyKey: string): Promise<StockReservationConversionResult> {
     return this.request('/stock/reservations/' + encodeURIComponent(id) + '/convert', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, StockReservationConversionResultSchema);
+  }
+
+  async listStockSerials(): Promise<StockSerial[]> {
+    return this.request('/stock/serials', { method: 'GET' }, z.array(StockSerialSchema));
+  }
+
+  async recordStockSerialEvent(id: string, input: StockSerialEventInput, idempotencyKey: string): Promise<StockSerial> {
+    return this.request('/stock/serials/' + encodeURIComponent(id) + '/events', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, StockSerialSchema);
   }
 
   async listStockItems(): Promise<StockItem[]> {

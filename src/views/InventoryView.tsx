@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { Client, Doc, StockItem, StockSource, StockAllocation, StockAdjustment, StockAdjustmentKind, Supplier, StockReservation, StockReservationInput } from '../api/types.ts';
+import { Client, Doc, StockItem, StockSource, StockAllocation, StockAdjustment, StockAdjustmentKind, Supplier, StockReservation, StockReservationInput, StockSerial, StockSerialEventType } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
 interface IntakeRow {
@@ -10,6 +10,9 @@ interface IntakeRow {
   unitCost: string;
   markupPercent: string;
   weightGrams: string;
+  serialNumbers: string;
+  warrantyMonths: string;
+  warrantyTerms: string;
 }
 
 const newIntakeRow = (): IntakeRow => ({
@@ -18,6 +21,9 @@ const newIntakeRow = (): IntakeRow => ({
   unitCost: '',
   markupPercent: '9',
   weightGrams: '0',
+  serialNumbers: '',
+  warrantyMonths: '0',
+  warrantyTerms: '',
 });
 
 function messageFromError(error: unknown): string {
@@ -36,6 +42,10 @@ export const InventoryView: React.FC = () => {
   const [items, setItems] = useState<StockItem[]>([]);
   const [allocations, setAllocations] = useState<StockAllocation[]>([]);
   const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
+  const [serials,setSerials]=useState<StockSerial[]>([]);
+  const [serialEventTypes,setSerialEventTypes]=useState<Record<string,StockSerialEventType>>({});
+  const [serialEventNotes,setSerialEventNotes]=useState<Record<string,string>>({});
+  const [serialEventRetries,setSerialEventRetries]=useState<Record<string,{fingerprint:string;key:string}>>({});
   const [reservations, setReservations] = useState<StockReservation[]>([]);
   const [reservationForm, setReservationForm] = useState<StockReservationInput>({ stockItemId: '', clientId: '', quantity: 1, reason: '', expiresAt: '' });
   const [reservationRetry, setReservationRetry] = useState<{ fingerprint: string; key: string } | null>(null);
@@ -68,12 +78,13 @@ export const InventoryView: React.FC = () => {
     setLoading(true);
     try {
       const stockReservations = await api.listStockReservations();
-      const [stockItems, activeClients, stockAllocations, stockAdjustments, activeSuppliers, activeJobCards] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listStockAdjustments(), api.listSuppliers(), api.listDocuments({type:'jobcard'})]);
+      const [stockItems, activeClients, stockAllocations, stockAdjustments, activeSuppliers, activeJobCards, stockSerials] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listStockAdjustments(), api.listSuppliers(), api.listDocuments({type:'jobcard'}),api.listStockSerials()]);
       setItems(stockItems);
       setClients(activeClients);
       setJobCards(activeJobCards);
       setAllocations(stockAllocations);
       setAdjustments(stockAdjustments);
+      setSerials(stockSerials);
       setReservations(stockReservations);
       setSuppliers(activeSuppliers);
       setReservationForm((current) => {
@@ -112,12 +123,15 @@ export const InventoryView: React.FC = () => {
       unitCostCents: parseRandsToCents(row.unitCost),
       markupPercent: Number(row.markupPercent),
       weightGrams: Number(row.weightGrams),
+      serialNumbers: row.serialNumbers.split(/[\n,;]+/).map((serial)=>serial.trim()).filter(Boolean),
+      warrantyMonths: Number(row.warrantyMonths),
+      warrantyTerms: row.warrantyTerms.trim(),
     }));
     if (intakeItems.some((item) =>
       !item.description || !Number.isInteger(item.quantity) || item.quantity < 1 ||
-      item.unitCostCents <= 0 || ![8, 9, 10].includes(item.markupPercent)
+      item.unitCostCents <= 0 || ![8, 9, 10].includes(item.markupPercent) || !Number.isInteger(item.warrantyMonths) || item.warrantyMonths<0 || item.warrantyMonths>120 || (item.serialNumbers.length>0&&item.serialNumbers.length!==item.quantity) || (item.serialNumbers.length===0&&(item.warrantyMonths>0||!!item.warrantyTerms))
     )) {
-      setError('Each item needs a description, positive quantity and cost, and an 8%, 9%, or 10% markup.');
+      setError('Check each item: description, quantity, cost, markup and warranty values must be valid. Serial-tracked items need exactly one serial number per unit; warranty details require serial tracking.');
       return;
     }
 
@@ -297,6 +311,25 @@ export const InventoryView: React.FC = () => {
       setNotice(`Converted reservation to a stock allocation on ${result.allocation.document.number||'the client draft invoice'}.`);
       await loadData();
     }catch(convertError){setError(messageFromError(convertError));}
+    finally{setSaving(false);}
+  };
+
+  const handleSerialEvent = async (serial:StockSerial) => {
+    const eventType=serialEventTypes[serial.id]||'warranty_claim_opened';
+    const note=(serialEventNotes[serial.id]||'').trim();
+    if(!note){setError('Enter a note for the serial warranty or repair event.');return;}
+    const fingerprint=JSON.stringify({eventType,note});
+    const retry=serialEventRetries[serial.id];
+    const key=retry?.fingerprint===fingerprint?retry.key:createIntakeIdempotencyKey();
+    if(retry?.fingerprint!==fingerprint)setSerialEventRetries((current)=>({...current,[serial.id]:{fingerprint,key}}));
+    setSaving(true);setError('');setNotice('');
+    try{
+      const updated=await api.recordStockSerialEvent(serial.id,{eventType,note},key);
+      setSerialEventRetries((current)=>{const next={...current};delete next[serial.id];return next;});
+      setNotice(`Recorded ${eventType.replaceAll('_',' ')} for serial ${updated.serialNumber}.`);
+      setSerialEventNotes((current)=>({...current,[serial.id]:''}));
+      await loadData();
+    }catch(eventError){setError(messageFromError(eventError));}
     finally{setSaving(false);}
   };
 
@@ -490,6 +523,17 @@ export const InventoryView: React.FC = () => {
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
+                <div className="grid gap-3 md:col-span-5 md:grid-cols-[minmax(0,2fr)_8rem_minmax(0,2fr)]">
+                  <label className="block text-xs font-semibold text-slate-600">Serial numbers (optional, one per unit)
+                    <textarea rows={2} value={row.serialNumbers} onChange={(event)=>updateRow(index,{serialNumbers:event.target.value})} placeholder="Paste serials separated by lines, commas or semicolons" className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-normal" />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-600">Warranty months
+                    <input type="number" min="0" max="120" step="1" value={row.warrantyMonths} onChange={(event)=>updateRow(index,{warrantyMonths:event.target.value})} className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+                  </label>
+                  <label className="block text-xs font-semibold text-slate-600">Warranty terms
+                    <input value={row.warrantyTerms} maxLength={300} onChange={(event)=>updateRow(index,{warrantyTerms:event.target.value})} placeholder="e.g. Manufacturer warranty" className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal" />
+                  </label>
+                </div>
               </div>
             ))}
             <button
@@ -660,6 +704,42 @@ export const InventoryView: React.FC = () => {
             </div>}
           </article>
         ))}</div>}
+      </section>
+
+      <section className="mt-8 rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h2 className="text-lg font-semibold text-slate-900">Serial numbers, warranty &amp; repairs</h2>
+          <p className="mt-1 text-sm text-slate-500">Each serialized unit has its own allocation, supplier-return and warranty history. Warranty events are permanently audited.</p>
+        </div>
+        {serials.length===0 ? <p className="px-5 py-6 text-sm text-slate-500">No serialized units recorded. Add serial numbers during a stock intake to enable unit-level tracking.</p> : (
+          <div className="divide-y divide-slate-100">
+            {serials.map((serial)=>(
+              <article key={serial.id} className="space-y-3 px-5 py-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">{serial.itemDescription} · <span className="font-mono">{serial.serialNumber}</span></p>
+                    <p className="mt-1 text-xs text-slate-600">Stock: {serial.status.replaceAll('_',' ')} · Warranty: {serial.warrantyStatus.replaceAll('_',' ')}{serial.warrantyEnd ? ` · Expires ${new Date(serial.warrantyEnd).toLocaleDateString()}` : ''}</p>
+                    {serial.warrantyTerms&&<p className="mt-1 text-xs text-slate-500">{serial.warrantyTerms}</p>}
+                  </div>
+                  <span className="text-[10px] text-slate-500">Received {new Date(serial.createdAt).toLocaleDateString()}</span>
+                </div>
+                <div className="grid gap-2 md:grid-cols-[12rem_minmax(0,1fr)_auto]">
+                  <select aria-label={`Warranty event for ${serial.serialNumber}`} value={serialEventTypes[serial.id]||'warranty_claim_opened'} onChange={(event)=>setSerialEventTypes((current)=>({...current,[serial.id]:event.target.value as StockSerialEventType}))} className="rounded-md border border-slate-300 bg-white px-2 py-2 text-xs">
+                    <option value="warranty_claim_opened">Open warranty claim</option><option value="repair_sent">Send for repair</option><option value="repair_returned">Repair returned</option><option value="replacement_received">Replacement received</option><option value="failed">Mark failed</option><option value="warranty_closed">Close warranty case</option><option value="note">Add note</option>
+                  </select>
+                  <input aria-label={`Warranty or repair note for ${serial.serialNumber}`} maxLength={1000} value={serialEventNotes[serial.id]||''} onChange={(event)=>setSerialEventNotes((current)=>({...current,[serial.id]:event.target.value}))} placeholder="Describe the fault, repair, replacement or outcome" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
+                  <button type="button" onClick={()=>void handleSerialEvent(serial)} disabled={saving||!(serialEventNotes[serial.id]||'').trim()} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record event</button>
+                </div>
+                <details className="text-xs">
+                  <summary className="cursor-pointer font-semibold text-slate-600">View unit history ({serial.events.length})</summary>
+                  <div className="mt-2 space-y-1 border-l-2 border-slate-200 pl-3">
+                    {serial.events.slice().reverse().map((event)=><p key={event.id} className="text-slate-600"><strong className="text-slate-800">{event.eventType.replaceAll('_',' ')}</strong> · {event.note} · {new Date(event.occurredAt).toLocaleString()}</p>)}
+                  </div>
+                </details>
+              </article>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="mt-8 rounded-lg border border-slate-200 bg-white shadow-sm">

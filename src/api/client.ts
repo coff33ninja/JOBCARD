@@ -17,6 +17,7 @@ import {
   ClientDuplicateMatch,
   StockAllocationResult,
   StockReservation, StockReservationInput, StockReservationStatus, StockReservationConversionResult,
+  StockSerial, StockSerialEventInput,
   StockAllocation,
   StockAllocationReversalResult,
   StockAdjustmentInput,
@@ -139,6 +140,8 @@ export interface ApiClient {
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
   listStockReservations(): Promise<StockReservation[]>;
+  listStockSerials(): Promise<StockSerial[]>;
+  recordStockSerialEvent(id: string, input: StockSerialEventInput, idempotencyKey: string): Promise<StockSerial>;
   createStockReservation(input: StockReservationInput, idempotencyKey: string): Promise<StockReservation>;
   setStockReservationStatus(id: string, status: StockReservationStatus, note: string): Promise<StockReservation>;
   convertStockReservation(id: string, idempotencyKey: string): Promise<StockReservationConversionResult>;

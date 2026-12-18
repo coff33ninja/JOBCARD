@@ -110,6 +110,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+v+"/stock/reservations", s.createStockReservation)
 	mux.HandleFunc("POST "+v+"/stock/reservations/{id}/status", s.setStockReservationStatus)
 	mux.HandleFunc("POST "+v+"/stock/reservations/{id}/convert", s.convertStockReservation)
+	mux.HandleFunc("GET "+v+"/stock/serials", s.listStockSerials)
+	mux.HandleFunc("POST "+v+"/stock/serials/{id}/events", s.recordStockSerialEvent)
 	mux.HandleFunc("POST "+v+"/stock/intakes", s.createStockIntake)
 	mux.HandleFunc("POST "+v+"/stock/items/{id}/assign", s.assignStock)
 	mux.HandleFunc("POST "+v+"/stock/allocations/{id}/reverse", s.reverseStockAllocation)
