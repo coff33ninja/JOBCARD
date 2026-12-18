@@ -316,3 +316,16 @@ Rebuilt and tested the Windows preview executable:
 Validation after the shared helper and ExportMenu announcement changes: TypeScript typecheck passed, **102 frontend tests passed**, desktop Vite build passed, Go tests and Go vet passed, and the isolated Windows preview executable rebuilt successfully. The configured live process on port 8080 was not replaced or restarted.
 
 Evidence: `C:\Temp\JOBCARD-E2E-20261218-1745\Evidence\invoice-docx-download-retest.json`, `register-xlsx-download-retest.json`, `export-download-accessibility-retest.json`, `pdf-export-failure.json`, `DOCX-EXTRACT` and `XLSX-EXTRACT`.
+
+
+### PDF export in an interactive-session isolated preview (2026-12-18)
+
+The earlier PDF export HTTP 500 was produced by a preview executable launched from the Desktop Commander remote runner in Windows Session 0. Word COM instances created from that session could not open/save documents reliably. This was a test-harness context problem, not evidence that the configured user-session application cannot convert PDFs. Do not use Session 0 previews for Word COM/PDF acceptance.
+
+To validate the actual converter in the same Windows session used by the configured application:
+- Ran the actual Go `export.DocxToPDF` function from an isolated diagnostic executable launched through an interactive-token task in logged-in Session 1. It returned **222,470 bytes**, beginning with the valid `%PDF-` signature, exit code 0. The temporary diagnostic executable, task and output were removed after recording the result. Evidence: `C:\\Temp\\JOBCARD-E2E-20261218-1745\\Evidence\\pdf-converter-session1.json`.
+- Started the isolated preview executable in Session 1 on `127.0.0.1:18102`, using only the synthetic dataset at `C:\\Temp\\JOBCARD-E2E-20261218-1745`. Edge headless/CDP connected from Session 0 and opened synthetic invoice `INV-2026-009`.
+- Clicked **Download PDF** in the actual invoice detail UI. Edge completed the download as `INV-2026-009.pdf`, **222,378 bytes**, signature `%PDF-1.7`, SHA-256 `B0605C19155E84E5E2785F7E30F2DD337387BCCD916F773DF13D6B0275D812B5`. The UI displayed **Downloaded PDF successfully.** in a `role=status` region.
+- The server's client-folder PDF copy matched the browser download byte-for-byte by SHA-256. PDF text extraction confirmed invoice number, synthetic client, financial total, payments, balance, payment instructions and technician sign-off. The file contains two pages.
+
+This closes the PDF converter and browser-download functional acceptance for the isolated synthetic invoice. Visual review of the PDF layout and template content remains open, as does confirmation in a normal interactive browser. The isolated preview and Edge debugging session were stopped after this acceptance pass; ports 18102 and 9225 are closed. The isolated database integrity scan returned 0 findings. The configured application on port 8080 remained untouched and returned HTTP 200; production database, production client/template folders and Cloudflare configuration were not modified.
