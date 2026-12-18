@@ -25,7 +25,7 @@ Body:
 - `authorization` (`{ technicianSignature, technicianDate, clientSignature, clientDate }`, optional; all values are strings)
 - `lines` (LineItem[], optional): each line may include `discountBasisPoints` (0–10000; 100 = 1%)
 - `documentDiscountBasisPoints` (integer, optional): document-level percentage after line discounts (0–10000; 100 = 1%)
-- `depositCents` (Cents, optional)
+- `depositCents` (Cents, optional): required-deposit target on a quotation; it cannot exceed the discounted document total and is not itself a payment receipt.
 - `terms` (string, optional)
 - `exclusions` (string, optional)
 - `turnaround` (string, optional)

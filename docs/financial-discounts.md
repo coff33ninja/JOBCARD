@@ -33,6 +33,10 @@ Discounts therefore reduce the VAT base. The backend recalculates all discount a
 
 Older documents default to zero discounts. The built-in DOCX template now includes the discount column and summary rows. Custom DOCX templates remain user-controlled and can use the placeholders {{line.discount}}, {{line.discount_percent}}, {{line_discount}}, {{document_discount}}, {{document_discount_percent}}, {{discount_total}} and {{taxable_subtotal}} to display the same breakdown.
 
+## Required deposits
+
+The quotation `depositCents` field is a required-deposit target, not a payment receipt. It must be between zero and the final discounted document total. Changing lines or discounts cannot leave the required deposit above the recalculated total. Actual money received is recorded as an invoice payment after an invoice has been issued.
+
 ## Validation
 
 Discount percentages outside 0–100% are rejected. The database prevents negative discounts, document discounts greater than the combined discount, and total discounts greater than the gross subtotal. The integrity scan reports inconsistent discount values. All amounts remain integer cents.

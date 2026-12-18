@@ -67,6 +67,41 @@ func TestDraftDepositBoundariesAndTaxRounding(t *testing.T) {
 	}
 }
 
+func TestRequiredDepositLimitTracksLineAndDocumentDiscounts(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	settings, err := s.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.TaxRate = 0.15
+	if _, err := s.UpdateSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	lines := []domain.Line{{Description: "Discounted repair", Qty: 1, UnitPriceCents: 10000, DiscountBasisPoints: 1000}}
+	documentBps := int64(1000)
+	deposit := int64(9000)
+	doc, err := s.CreateDraft(DraftInput{Type: str("quotation"), ClientID: str(client.ID), Reference: str("Deposit with discounts"), Lines: Opt[[]domain.Line]{Set: true, Val: &lines}, DocumentDiscountBasisPoints: Opt[int64]{Set: true, Val: &documentBps}, DepositCents: Opt[int64]{Set: true, Val: &deposit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.TotalCents != 9315 || doc.DepositCents == nil || *doc.DepositCents != 9000 {
+		t.Fatalf("discounted quote/deposit: %+v", doc)
+	}
+	largerDiscount := int64(2000)
+	if _, err := s.UpdateDraft(doc.ID, DraftInput{DocumentDiscountBasisPoints: Opt[int64]{Set: true, Val: &largerDiscount}}); err == nil {
+		t.Fatal("increasing discounts below the required deposit was accepted")
+	}
+	newDeposit := int64(8000)
+	updated, err := s.UpdateDraft(doc.ID, DraftInput{DocumentDiscountBasisPoints: Opt[int64]{Set: true, Val: &largerDiscount}, DepositCents: Opt[int64]{Set: true, Val: &newDeposit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.TotalCents != 8280 || updated.DepositCents == nil || *updated.DepositCents != 8000 {
+		t.Fatalf("updated discounted quote/deposit: %+v", updated)
+	}
+}
+
 func TestDraftRejectsNonFiniteAndOverflowingLineAmounts(t *testing.T) {
 	s := newTestService(t)
 	client := mustClient(t, s)

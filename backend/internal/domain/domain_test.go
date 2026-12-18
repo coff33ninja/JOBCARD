@@ -45,6 +45,21 @@ func TestPercentOfCentsUsesIntegerHalfUpRoundingAndBounds(t *testing.T) {
 	}
 }
 
+func TestValidDateCalendarBoundaries(t *testing.T) {
+	valid := []string{"0001-01-01", "2000-02-29", "2024-02-29", "2026-12-18", "9999-12-31"}
+	for _, value := range valid {
+		if !ValidDate(value) {
+			t.Errorf("ValidDate(%q)=false", value)
+		}
+	}
+	invalid := []string{"1900-02-29", "2023-02-29", "2026-04-31", "2026-13-01", "2026-00-10", "2026-1-01", "2026-01-01T00:00:00Z"}
+	for _, value := range invalid {
+		if ValidDate(value) {
+			t.Errorf("ValidDate(%q)=true", value)
+		}
+	}
+}
+
 func TestFormatCents(t *testing.T) {
 	cases := map[int64]string{0: "R0.00", 40000: "R400.00", 100000: "R1,000.00", 123456789: "R1,234,567.89", -550: "-R5.50"}
 	for in, want := range cases {

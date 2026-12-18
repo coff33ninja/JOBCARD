@@ -12,7 +12,7 @@ Update a draft document.
 Path parameter:
 - `id` (string, required): document ID
 
-Body: Partial document fields (client, lines, line discounts, documentDiscountBasisPoints, work items, intake items, diagnostic sections, authorization/sign-off, terms, notes). Line and document discounts accept 0–10000 basis points (100 = 1%). Discounts are applied before VAT; the server recalculates discount amounts and all totals. Send `intakeItems` or `diagnosticSections` as complete replacement arrays. `authorization` replaces the existing authorization object; omit a field to retain its current value.
+Body: Partial document fields (client, lines, line discounts, documentDiscountBasisPoints, work items, intake items, diagnostic sections, authorization/sign-off, terms, notes). Line and document discounts accept 0–10000 basis points (100 = 1%). Discounts are applied before VAT; the server recalculates discount amounts and all totals. Send `intakeItems` or `diagnosticSections` as complete replacement arrays. `authorization` replaces the existing authorization object; omit a field to retain its current value. `depositCents` is a required-deposit target, not a receipt; the server rejects line/discount changes that would make it exceed the new document total.
 
 ## Response
 - Status: `200 OK`
