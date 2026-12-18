@@ -1,6 +1,6 @@
 # KUSANAGI remote browser deployment
 
-Last verified: 2026-12-17. This document describes the deployed JobCard instance, not a generic production recipe.
+Latest verification: 2026-12-18. This document describes the deployed JobCard instance, not a generic production recipe. The dated 2026-12-18 recovery section at the end is the current source of truth.
 
 ## Public address and sign-in
 
@@ -34,8 +34,8 @@ Cloudflare terminates public HTTPS and enforces the email allowlist at its edge.
 - Repository: `E:\SCRIPTS\Operations\JOBCARD\JOBCARD`
 - Executable: `E:\SCRIPTS\Operations\JOBCARD\JOBCARD\backend\jobcard.exe`
 - Listener: `127.0.0.1:8080` only
-- Startup arguments: `--addr 127.0.0.1:8080 --open=false --tray=false --trusted-hosts ideagazm.dpdns.org`
-- Data/config profile: current Windows user's `%APPDATA%\JobCard`
+- Original 2026-12-17 startup arguments: `--addr 127.0.0.1:8080 --open=false --tray=false --trusted-hosts ideagazm.dpdns.org` (historical; see the 2026-12-18 process command below for the current experimental profile)
+- Current data/config profile: `%LOCALAPPDATA%\JobCard-Experiments` (details and full arguments in the 2026-12-18 current deployment section below)
 - Startup mechanism: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JobCard Server.lnk`
 - Previous executable backup: `%LOCALAPPDATA%\JobCard\DeploymentBackups\jobcard-before-proxyfix-20261217.exe`
 
@@ -81,7 +81,7 @@ Do not use a wildcard here. Do not remove the allowlist or bind JobCard to a LAN
 | Tunnel ingress | IPv4 loopback `http://127.0.0.1:8080` |
 | Startup shortcut | Updated with exact trusted-host flag |
 
-The authenticated dashboard has not yet been independently validated in the user's browser after completing the email PIN flow. The second-physical-client end-to-end business workflow also remains an acceptance test. Do not describe those as complete.
+At the time of this 2026-12-17 check, the authenticated dashboard had not yet been validated. This status was superseded by the authenticated public UI and dashboard API verification recorded in the 2026-12-18 recovery section below. The second-physical-client end-to-end business workflow remains a separate acceptance test and is not claimed complete.
 
 ## Backup before first live launch
 
@@ -102,3 +102,184 @@ The archive verification reported 12 entries and a valid SQLite database. The cu
 A read-only check from KUSANAGI resolved `ideagazm.dpdns.org` to Cloudflare anycast IPv4 addresses `104.21.84.240` and `172.67.198.229`, plus Cloudflare IPv6 addresses `2606:4700:3036::ac43:c6e5` and `2606:4700:3036::6815:54f0`. The parent `dpdns.org` delegation resolves to DigitalPlat nameservers (`ns1` through `ns4.digitalplat.org`). TCP/443 was reachable. An unauthenticated HTTPS HEAD request returned HTTP 302 with a Cloudflare Access challenge and redirected to the configured `dragohnlab.cloudflareaccess.com` login host. No authenticated session was attempted and no DNS, tunnel, Access policy or origin setting was changed.
 
 This establishes current public DNS resolution, TLS reachability and anonymous Access enforcement from KUSANAGI. It does not establish a successful user sign-in, second-device browser workflow, mailbox delivery/recovery, or ownership/control of the DigitalPlat DNS zone. The second-device acceptance remains required.
+
+
+---
+
+# Current deployment state and recovery runbook (2026-12-18)
+
+This section is the latest source of truth for the deployment. Earlier sections preserve the original 2026-12-17 setup and its initial verification. Where an earlier statement conflicts with this section, this 2026-12-18 state supersedes it.
+
+## Current public status
+
+<https://ideagazm.dpdns.org/> is serving the JobCard application after Cloudflare Access authentication. The authenticated browser verified the page, frontend JavaScript/CSS, dashboard API, and all three metadata endpoints. The public dashboard API request `GET /api/v1/dashboard?year=2026` returned HTTP 200 and empty experimental data. The unauthenticated public request is expected to redirect to Cloudflare Access; that redirect is not an application outage.
+
+| Layer | Current verified state |
+|---|---|
+| Cloudflare Access | Enabled for the exact public hostname; email one-time PIN policy retained |
+| DNS | Apex CNAME now targets the existing healthy `ideagazm` tunnel |
+| Tunnel | Existing tunnel healthy; four active connections at repair verification |
+| Tunnel ingress | Unchanged: `ideagazm.dpdns.org` → `http://127.0.0.1:8080`, then HTTP 404 fallback |
+| JobCard listener | Loopback only, `127.0.0.1:8080` |
+| JobCard trusted host | Exact `ideagazm.dpdns.org` allowlist |
+| Worker | `security-txt`; metadata paths remain routed to it, broad homepage route removed |
+| Public app | Authenticated UI and dashboard API returned HTTP 200 |
+| Data profile | Empty experimental profile, not production data |
+
+## Exact Cloudflare repair record
+
+- Cloudflare account ID: `84797fb3e58067a6d497056415c2a49a`
+- Zone ID: `af06a5ffeedb5a2548ccdef808229887`
+- Worker: `security-txt`
+- Access application: `JobCard`, ID `777891e3-0afc-49e8-b400-13571b2f3ebd`
+- Access policy ID: `e2413309-02b0-4f8c-a86b-eaa7e683d43c`
+- Tunnel ID: `22b45725-35d2-4836-b38d-7b1b8d290779`
+- Apex CNAME record ID: `2525b7ffb42e31f0213833ff9dc0c340`
+- Worker broad route removed: `ideagazm.dpdns.org/*`, route ID `cf8f942cddd14738927ada6416d6fa34`
+- Correct CNAME target: `22b45725-35d2-4836-b38d-7b1b8d290779.cfargotunnel.com` (proxied, automatic TTL)
+- Previous incorrect CNAME target: `5c39dc3a-0c97-4e81-9b9c-6ff271e53ded.cfargotunnel.com`; this UUID did not correspond to a tunnel in the account.
+- Tunnel config version observed: 21. It was read and verified, not edited.
+
+The broad Worker route intercepted the homepage before the request reached the tunnel. Removing only that broad route restored normal origin routing. The specific Worker routes for `/robots.txt`, `/llm.txt`, and `/.well-known/security.txt` were retained and returned HTTP 200 after the repair. The Worker source was not redeployed. Its unmatched-request fallback code is not a reason to attach it to the whole hostname; inspect the Worker source before any future code deployment.
+
+## Current KUSANAGI process and data isolation
+
+The JobCard process is started with the experimental profile. The effective command-line shape is:
+
+```powershell
+jobcard.exe --addr 127.0.0.1:8080 `
+  --data-dir "$env:LOCALAPPDATA\JobCard-Experiments\Data" `
+  --clients-dir "$env:LOCALAPPDATA\JobCard-Experiments\Clients" `
+  --templates-dir "$env:LOCALAPPDATA\JobCard-Experiments\Templates" `
+  --open=false --tray=false --trusted-hosts ideagazm.dpdns.org
+```
+
+The Startup-folder shortcut is:
+
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JobCard Server.lnk`
+
+This starts the server in the interactive Windows user session. It is not a Windows service. If the user logs out or the process exits, the origin can become unavailable even while the Cloudflare Tunnel reports healthy. Confirm the shortcut target and arguments before changing it.
+
+Experimental directories:
+
+- `%LOCALAPPDATA%\JobCard-Experiments\Data`
+- `%LOCALAPPDATA%\JobCard-Experiments\Clients`
+- `%LOCALAPPDATA%\JobCard-Experiments\Templates`
+
+Production remains separate:
+
+- Database: `%APPDATA%\JobCard\jobcard.sqlite`
+- Clients: `G:\My Drive\BUSINESS\Clients`
+- Templates: `G:\My Drive\BUSINESS\Templates`
+- Verified backup: `G:\My Drive\BUSINESS\Backups\JobCard-live-20261218.zip`
+- Backup verification result: passed, 63 entries; archive database integrity verified.
+
+Do not copy production data into the experimental profile or point the public process at production as a quick test. A future production cutover requires an explicit decision, a fresh verified backup, and a documented rollback plan.
+
+## Troubleshooting sequence for a human or AI operator
+
+Work from the origin outward. Do not make several Cloudflare changes at once. Record the response/status at each layer before changing anything.
+
+### 1. Check the local JobCard origin first
+
+Run on KUSANAGI:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "name = 'jobcard.exe'" |
+  Select-Object ProcessId, ExecutablePath, CommandLine
+Get-NetTCPConnection -LocalPort 8080 -State Listen
+Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing
+```
+
+Expected: the process command line uses the intended profile, listener is `127.0.0.1:8080`, and local UI responds HTTP 200. If this fails, repair the local process/startup/profile first. Do not start a second copy on the same port. Check the configured Startup shortcut and application log before changing anything.
+
+### 2. Check the tunnel without editing it
+
+Read the Cloudflare tunnel list/status and inspect the current tunnel configuration. Confirm tunnel ID `22b45725-35d2-4836-b38d-7b1b8d290779` is healthy and its ingress still maps the exact hostname to `http://127.0.0.1:8080`, with the HTTP 404 catch-all after it.
+
+The 2026-12-18 repair did not require a tunnel edit. **Do not edit, recreate, rename, or rotate the tunnel as a first response to a public failure.** A healthy tunnel only proves the connector is connected; it does not prove the JobCard process is listening.
+
+### 3. Check apex DNS against the real tunnel UUID
+
+Read the current apex CNAME record. Its target must be the actual existing tunnel UUID followed by `.cfargotunnel.com`, currently:
+
+`22b45725-35d2-4836-b38d-7b1b8d290779.cfargotunnel.com`
+
+Do not copy a stale UUID from an old note, infer the tunnel UUID from the hostname, or assume a similarly named tunnel is the correct one. First list the account's tunnels and compare the record target to the tunnel that owns the `ideagazm.dpdns.org` ingress. Keep the record proxied.
+
+### 4. Check Cloudflare Access
+
+An unauthenticated public request should redirect to the Cloudflare Access login flow. After the authorized user completes the email PIN challenge, the browser should return to the JobCard hostname. If the user is denied or loops at login, inspect the existing Access application hostname, allow policy, identity provider and session. Do not remove Access, broaden the policy to everyone, or create an unprotected bypass hostname to make a test pass.
+
+### 5. Check Worker route precedence
+
+If the public homepage shows a Worker-generated response, fallback page, or content that is not JobCard, inspect Worker routes for the zone. There must not be a broad `ideagazm.dpdns.org/*` route intercepting the homepage. The broad route with ID `cf8f942cddd14738927ada6416d6fa34` was removed on 2026-12-18.
+
+The intended Worker metadata endpoints are:
+
+- `/robots.txt`
+- `/llm.txt`
+- `/.well-known/security.txt`
+
+Keep their existing specific route assignments. Do not delete the Worker or its metadata routes to fix the homepage. The homepage should flow through Access and the tunnel to JobCard. The Worker source was not changed or redeployed during the repair.
+
+### 6. Check JobCard Host and Origin validation
+
+If the request reaches JobCard but returns `403 FORBIDDEN_HOST`, inspect the running process arguments. The loopback process must include the exact hostname:
+
+`--trusted-hosts ideagazm.dpdns.org`
+
+The allowlist is exact, not wildcard. Browser write requests must use the matching public Origin. Do not disable Host/Origin validation, accept arbitrary forwarded headers, use a wildcard host, or change the listener to `0.0.0.0` to bypass the error.
+
+### 7. Verify from an authenticated browser
+
+After sign-in, verify all of the following:
+
+1. `https://ideagazm.dpdns.org/` displays the JobCard UI, not a Worker response.
+2. Frontend JavaScript and CSS load without failed requests.
+3. `GET https://ideagazm.dpdns.org/api/v1/dashboard?year=2026` returns HTTP 200 JSON.
+4. `/robots.txt`, `/llm.txt`, and `/.well-known/security.txt` each return HTTP 200.
+5. Dashboard content matches the intended database profile. On the current experimental profile, business counts and totals should be zero.
+
+Do not treat an unauthenticated HTTP 302 to Cloudflare Access as an origin failure. Use an authenticated browser for UI and API acceptance.
+
+## Symptom-to-layer guide
+
+| Symptom | First place to investigate | Do not do this |
+|---|---|---|
+| Access login page / HTTP 302 | Expected unauthenticated Access gate; complete PIN sign-in | Do not disable Access |
+| Access denial or login loop | Access app hostname, policy, IdP, session | Do not open the policy to everyone |
+| `403 FORBIDDEN_HOST` after sign-in | JobCard `--trusted-hosts` exact hostname and Origin | Do not remove request guards |
+| `502`, `503`, or `530` | Local process/listener, then tunnel health and ingress | Do not immediately recreate the tunnel |
+| Worker fallback or wrong homepage | Broad Worker route precedence | Do not redeploy Worker source blindly |
+| DNS/tunnel destination error | Apex CNAME versus actual tunnel UUID | Do not guess a tunnel UUID |
+| UI loads but API fails | Browser network request, same-origin Host/Origin, backend logs | Do not add a frontend bearer token |
+| UI/API shows unexpected business records | Process `--data-dir`, launcher arguments, DB path | Do not experiment against production data |
+
+## Change-control rules
+
+- Before a Cloudflare change, capture the current resource values and IDs.
+- Change only the resource proven to be wrong. Prefer the smallest reversible change.
+- Never edit Tunnel ingress as a shortcut for a DNS CNAME or Worker route problem.
+- Never remove Cloudflare Access to diagnose origin reachability.
+- Never expose port 8080 on the router/firewall or bind JobCard to a public/LAN interface for this deployment.
+- After any edge change, repeat the full authenticated browser verification above and record the date and observed status codes.
+- Update this runbook and ADR-0001 when topology, identity boundary, origin, or data profile changes.
+
+## Verification evidence (2026-12-18)
+
+| Check | Result |
+|---|---|
+| Authenticated public JobCard UI | Passed; page title `JobCard` |
+| Frontend JavaScript and CSS | Loaded successfully |
+| Dashboard API `GET /api/v1/dashboard?year=2026` | HTTP 200; empty experimental data |
+| `/robots.txt` | HTTP 200 |
+| `/llm.txt` | HTTP 200 |
+| `/.well-known/security.txt` | HTTP 200 |
+| Cloudflare Access | Still enabled; authenticated browser session required |
+| Tunnel | Existing tunnel healthy; ingress unchanged |
+| DNS | Apex CNAME corrected to existing tunnel UUID |
+| Worker | Broad homepage route removed; metadata routes retained |
+| Production backup | Verified separately; production DB not used by public test instance |
+
+Related decision: [ADR-0001: Cloudflare Access and loopback hosting](../adr/0001-cloudflare-access-loopback-hosting.md).

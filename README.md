@@ -260,13 +260,20 @@ npm run dev
 
 This gives you the UI, the real backend, SQLite storage, export templates, and the same API contract the frontend is built against.
 
+## Current remote browser deployment (KUSANAGI, verified 2026-12-18)
 
-### Remote browser deployment (KUSANAGI)
+**The JobCard browser UI is reachable through Cloudflare Access at [https://ideagazm.dpdns.org/](https://ideagazm.dpdns.org/).** The authenticated public page, frontend assets, dashboard API, and the Worker's metadata endpoints were verified successfully on 2026-12-18.
 
-The currently deployed remote browser instance is protected by Cloudflare Access in front of a loopback-only JobCard process. Public HTTPS terminates at Cloudflare; the Cloudflare Tunnel forwards to `http://127.0.0.1:8080` on KUSANAGI. JobCard uses `--trusted-hosts ideagazm.dpdns.org` to permit only this authenticated proxy hostname while retaining its loopback and cross-site request guards. Access requires an email one-time PIN and an allowlist match. The JobCard backend itself does not implement this login/session mechanism.
+The request path is: browser → Cloudflare Access (email one-time PIN) → Cloudflare Tunnel → `http://127.0.0.1:8080` on KUSANAGI → JobCard. JobCard remains bound to loopback and accepts the exact public hostname using `--trusted-hosts ideagazm.dpdns.org`. The Tunnel ingress was not changed during the 2026-12-18 repair.
 
-- Public URL: https://ideagazm.dpdns.org/
-- Expected first page: **Log in to JobCard** from Cloudflare Access. Sign in with the allowlisted email and complete the emailed PIN challenge; only then should the JobCard UI appear.
-- Deployment configuration, Access application/policy identifiers, tunnel ingress, startup behaviour, security boundaries, and verification evidence: [KUSANAGI Cloudflare Access deployment](docs/deployment/cloudflare-access-kusanagi.md).
+The public instance currently uses an **empty experimental data profile**, not production business records. The production database remains under `%APPDATA%\JobCard`; its verified backup is `G:\My Drive\BUSINESS\Backups\JobCard-live-20261218.zip`. Do not switch the public instance to production data without a separately planned and backed-up cutover.
 
-This is a separately documented reverse-proxy/identity-provider deployment. It does not change the direct non-loopback Go API rules above: direct network listeners still require API-only mode, a bearer token, and TLS. Do not expose the loopback JobCard port or create an unprotected alternate hostname.
+- Deployment and troubleshooting runbook: [docs/deployment/cloudflare-access-kusanagi.md](docs/deployment/cloudflare-access-kusanagi.md)
+- Architecture decision: [ADR-0001: Cloudflare Access and loopback hosting](docs/adr/0001-cloudflare-access-loopback-hosting.md)
+
+If the public site fails, diagnose each layer independently: local JobCard process and `127.0.0.1:8080`, tunnel health and existing ingress, apex DNS CNAME target, Cloudflare Access policy/session, and Worker route specificity. A broad `ideagazm.dpdns.org/*` Worker route previously intercepted the homepage; the broad route was removed while the specific `/robots.txt`, `/llm.txt`, and `/.well-known/security.txt` routes were retained. Do not disable Access, expose port 8080, bind JobCard to `0.0.0.0`, or edit Tunnel ingress as a shortcut. Follow the runbook before changing Cloudflare resources.
+
+
+### Remote access security boundary
+
+The current KUSANAGI deployment state, public verification, Cloudflare resource identifiers, security boundaries, recovery steps, and troubleshooting decision tree are maintained in [docs/deployment/cloudflare-access-kusanagi.md](docs/deployment/cloudflare-access-kusanagi.md). The architecture decision is recorded in [ADR-0001](docs/adr/0001-cloudflare-access-loopback-hosting.md). Direct non-loopback Go API listeners still require API-only mode, a bearer token, and TLS. Do not expose the loopback JobCard port or create an unprotected alternate hostname.
