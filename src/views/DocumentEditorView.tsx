@@ -82,6 +82,10 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [recoverySnapshot, setRecoverySnapshot] = useState<Record<string, unknown> | null>(null);
+  const [recoveryResolved, setRecoveryResolved] = useState(false);
+  const [recoveryDismissed, setRecoveryDismissed] = useState(false);
+  const recoveryKey = `jobcard-document-editor:${docId || 'new'}`;
 
   // Modals
   const [isNewClientModalOpen, setIsNewClientModalOpen] = useState(false);
@@ -199,6 +203,58 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       isMounted = false;
     };
   }, [docId, initialType, initialClientId]);
+
+  // Recoverable local editor snapshot. This is a convenience copy only; the server remains authoritative.
+  useEffect(() => {
+    if (loading) return;
+    try {
+      const raw = window.localStorage.getItem(recoveryKey);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) setRecoverySnapshot(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // Storage may be unavailable or contain an invalid/old snapshot. Never block editing.
+      try { window.localStorage.removeItem(recoveryKey); } catch { /* ignore storage restrictions */ }
+    }
+    setRecoveryResolved(true);
+  }, [loading, recoveryKey]);
+
+  useEffect(() => {
+    if (loading || !recoveryResolved || recoverySnapshot || recoveryDismissed) return;
+    const snapshot = { type, clientId, reference, scope, jobCardId, quotationId, workItems, intakeItems, diagnosticSections, authorization, lines, depositRands, documentDiscountBasisPoints, terms, exclusions, turnaround, notes, savedAt: new Date().toISOString() };
+    try { window.localStorage.setItem(recoveryKey, JSON.stringify(snapshot)); } catch { /* quota/private mode: editing still works */ }
+  }, [loading, recoveryResolved, recoverySnapshot, recoveryDismissed, recoveryKey, type, clientId, reference, scope, jobCardId, quotationId, workItems, intakeItems, diagnosticSections, authorization, lines, depositRands, documentDiscountBasisPoints, terms, exclusions, turnaround, notes]);
+
+  const restoreRecoverySnapshot = () => {
+    if (!recoverySnapshot) return;
+    if (recoverySnapshot.type === 'invoice' || recoverySnapshot.type === 'quotation' || recoverySnapshot.type === 'jobcard') setType(recoverySnapshot.type);
+    if (typeof recoverySnapshot.clientId === 'string') setClientId(recoverySnapshot.clientId);
+    if (typeof recoverySnapshot.reference === 'string') setReference(recoverySnapshot.reference);
+    if (typeof recoverySnapshot.scope === 'string') setScope(recoverySnapshot.scope);
+    setJobCardId(typeof recoverySnapshot.jobCardId === 'string' ? recoverySnapshot.jobCardId : null);
+    setQuotationId(typeof recoverySnapshot.quotationId === 'string' ? recoverySnapshot.quotationId : null);
+    if (Array.isArray(recoverySnapshot.workItems)) setWorkItems(recoverySnapshot.workItems as WorkItem[]);
+    if (Array.isArray(recoverySnapshot.intakeItems)) setIntakeItems(recoverySnapshot.intakeItems as IntakeItem[]);
+    if (Array.isArray(recoverySnapshot.diagnosticSections)) setDiagnosticSections(recoverySnapshot.diagnosticSections as DiagnosticSection[]);
+    if (recoverySnapshot.authorization && typeof recoverySnapshot.authorization === 'object') setAuthorization(recoverySnapshot.authorization as Authorization);
+    if (Array.isArray(recoverySnapshot.lines)) setLines(recoverySnapshot.lines as LineItem[]);
+    if (typeof recoverySnapshot.depositRands === 'string') setDepositRands(recoverySnapshot.depositRands);
+    if (typeof recoverySnapshot.documentDiscountBasisPoints === 'number') setDocumentDiscountBasisPoints(recoverySnapshot.documentDiscountBasisPoints);
+    if (typeof recoverySnapshot.terms === 'string') setTerms(recoverySnapshot.terms);
+    if (typeof recoverySnapshot.exclusions === 'string') setExclusions(recoverySnapshot.exclusions);
+    if (typeof recoverySnapshot.turnaround === 'string') setTurnaround(recoverySnapshot.turnaround);
+    if (typeof recoverySnapshot.notes === 'string') setNotes(recoverySnapshot.notes);
+    setRecoverySnapshot(null);
+    setRecoveryResolved(true);
+  };
+
+  const dismissRecoverySnapshot = () => {
+    try { window.localStorage.removeItem(recoveryKey); } catch { /* ignore storage restrictions */ }
+    setRecoverySnapshot(null);
+    setRecoveryResolved(true);
+    setRecoveryDismissed(true);
+  };
 
   // Live calculated totals using domain pure functions
   const taxRate = settings?.taxRate || 0;
@@ -399,6 +455,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         savedDoc = await api.createDraft(withDraftCreationIdempotency(input));
       }
 
+      try { window.localStorage.removeItem(recoveryKey); } catch { /* ignore storage restrictions */ }
       onSaved(savedDoc.id);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save draft');
@@ -416,6 +473,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       setPendingRevisionInput(null);
       setIsConfirmRevisionOpen(false);
       quotationRevisionAttemptRef.current = null;
+      try { window.localStorage.removeItem(recoveryKey); } catch { /* ignore storage restrictions */ }
       onSaved(updated.id);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to revise quotation');
@@ -475,6 +533,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
       const issued = await api.issueDocument(currentId);
       setIsConfirmIssueOpen(false);
+      try { window.localStorage.removeItem(recoveryKey); } catch { /* ignore storage restrictions */ }
       onSaved(issued.id);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to issue document');
@@ -509,6 +568,14 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {recoverySnapshot && (
+        <section role="status" aria-live="polite" className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 className="text-sm font-semibold text-amber-950">An unfinished local edit was recovered</h2><p className="mt-1 text-sm text-amber-900">A previous editing session left a local recovery copy. Restore it to continue, or discard it and use the current saved document.</p></div>
+            <div className="flex gap-2"><button type="button" onClick={restoreRecoverySnapshot} className="rounded-md bg-amber-900 px-3 py-2 text-xs font-semibold text-white">Restore edits</button><button type="button" onClick={dismissRecoverySnapshot} className="rounded-md border border-amber-400 bg-white px-3 py-2 text-xs font-semibold text-amber-950">Discard recovery</button></div>
+          </div>
+        </section>
+      )}
       {/* Top Header */}
       <div className="flex items-center justify-between pb-4 border-b border-slate-200">
         <button
