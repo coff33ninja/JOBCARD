@@ -48,6 +48,8 @@ import {
   ReceivePurchaseInput,
   PurchaseShipment,
   PurchaseShipmentInput,
+  PurchaseShipmentParcel,
+  PurchaseShipmentParcelInput,
   PurchaseShipmentStatus,
   SupplierInvoice,
   SupplierInvoiceInput,
@@ -177,7 +179,7 @@ const StockItemSchema = z.object({
   supplierId: z.string(),
   couriered: z.boolean(),
   courierCostCents: z.number(),
-  courierAllocationBasis: z.enum(['value', 'quantity', 'weight', 'equal']),
+  courierAllocationBasis: z.enum(['value', 'quantity', 'weight', 'equal', 'mixed']),
   description: z.string(),
   weightGrams: z.number().int().nonnegative(),
   quantityReceived: z.number().int(),
@@ -232,21 +234,34 @@ const PurchaseReceiptSchema = z.object({
 const PurchaseReceiptResultSchema = z.object({
   receiptId: z.string(), receivedAt: z.string(), purchase: PurchaseSchema, items: z.array(StockItemSchema),
 });
+const PurchaseShipmentStatusSchema = z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']);
+const FreightAllocationBasisSchema = z.enum(['value', 'quantity', 'weight', 'equal']);
+const PurchaseShipmentEventSchema = z.object({
+  id: z.string(), fromStatus: PurchaseShipmentStatusSchema.nullable(), toStatus: PurchaseShipmentStatusSchema,
+  note: z.string(), occurredAt: z.string(),
+});
+const PurchaseShipmentAllocationSchema = z.object({
+  stockItemId: z.string(), description: z.string(), quantity: z.number().int(), allocatedCents: z.number(),
+  allocationBasis: z.enum(['value', 'quantity', 'weight', 'equal', 'mixed']), allocationWeight: z.number().int(),
+});
+const PurchaseShipmentParcelSchema = z.object({
+  id: z.string(), shipmentId: z.string(), isPrimary: z.boolean(), courierId: z.string(), courierName: z.string(),
+  courierServiceId: z.string().nullable(), courierService: z.string().nullable(), trackingUrl: z.string(), waybill: z.string(),
+  status: PurchaseShipmentStatusSchema, shippedAt: z.string().nullable(), expectedAt: z.string().nullable(),
+  deliveredAt: z.string().nullable(), chargeCents: z.number(), allocationBasis: FreightAllocationBasisSchema,
+  notes: z.string(), createdAt: z.string(), updatedAt: z.string(),
+  lines: z.array(z.object({ receiptLineId: z.string(), stockItemId: z.string(), description: z.string(), quantity: z.number().int() })),
+  events: z.array(PurchaseShipmentEventSchema), allocations: z.array(PurchaseShipmentAllocationSchema),
+});
 const PurchaseShipmentSchema = z.object({
   id: z.string(), purchaseId: z.string(), receiptId: z.string(), courierId: z.string(),
   courierName: z.string(), courierServiceId: z.string().nullable(), courierService: z.string().nullable(),
-  trackingUrl: z.string(), waybill: z.string(),
-  status: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']),
+  trackingUrl: z.string(), waybill: z.string(), status: PurchaseShipmentStatusSchema,
   shippedAt: z.string().nullable(), expectedAt: z.string().nullable(), deliveredAt: z.string().nullable(),
-  chargeCents: z.number(), allocationBasis: z.enum(['value', 'quantity', 'weight', 'equal']), notes: z.string(), createdAt: z.string(), updatedAt: z.string(),
-  events: z.array(z.object({
-    id: z.string(), fromStatus: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']).nullable(),
-    toStatus: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']),
-    note: z.string(), occurredAt: z.string(),
-  })),
-  allocations: z.array(z.object({
-    stockItemId: z.string(), description: z.string(), quantity: z.number().int(), allocatedCents: z.number(), allocationBasis: z.enum(['value', 'quantity', 'weight', 'equal']), allocationWeight: z.number().int(),
-  })),
+  chargeCents: z.number(), allocationBasis: z.enum(['value', 'quantity', 'weight', 'equal', 'mixed']),
+  notes: z.string(), createdAt: z.string(), updatedAt: z.string(),
+  events: z.array(PurchaseShipmentEventSchema), allocations: z.array(PurchaseShipmentAllocationSchema),
+  parcels: z.array(PurchaseShipmentParcelSchema),
 });
 
 
@@ -727,6 +742,18 @@ export class HttpApi implements ApiClient {
     return this.request('/stock/shipments/' + encodeURIComponent(id) + '/status', {
       method: 'POST', body: JSON.stringify({ status, note }),
     }, PurchaseShipmentSchema);
+  }
+
+  async createPurchaseShipmentParcel(id: string, input: PurchaseShipmentParcelInput, idempotencyKey: string): Promise<PurchaseShipmentParcel> {
+    return this.request('/stock/shipments/' + encodeURIComponent(id) + '/parcels', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
+    }, PurchaseShipmentParcelSchema);
+  }
+
+  async setPurchaseShipmentParcelStatus(id: string, parcelId: string, status: PurchaseShipmentStatus, note = ''): Promise<PurchaseShipmentParcel> {
+    return this.request('/stock/shipments/' + encodeURIComponent(id) + '/parcels/' + encodeURIComponent(parcelId) + '/status', {
+      method: 'POST', body: JSON.stringify({ status, note }),
+    }, PurchaseShipmentParcelSchema);
   }
 
 

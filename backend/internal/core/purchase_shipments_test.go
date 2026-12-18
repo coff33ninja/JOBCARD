@@ -272,7 +272,7 @@ func TestPendingShipmentBlocksStockAllocationUntilDelivered(t *testing.T) {
 	invoice := draft(t, s, "invoice", client.ID, 1000)
 	_, directErr := s.DB.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at,idempotency_key,request_fingerprint)
 		VALUES(?,?,?,?,?,?,?,?,?)`, newID("shipment-blocked-allocation"), receipt.Items[0].ID, client.ID, 1, 0, invoice.ID, nowISO(), nil, nil)
-	if directErr == nil || !strings.Contains(directErr.Error(), "blocked until its purchase shipment") {
+	if directErr == nil || !strings.Contains(directErr.Error(), "blocked until all parcel freight") {
 		t.Fatalf("database allowed direct allocation before landed cost: %v", directErr)
 	}
 	_, err = s.AllocateStock(receipt.Items[0].ID, client.ID, 1)
@@ -437,13 +437,13 @@ func TestFreightAllocationWeightAndBasisSnapshotsAreImmutable(t *testing.T) {
 	}
 }
 
-func TestLegacyValueFreightAllocationsExposeTheirOriginalWeights(t *testing.T) {
+func TestParcelAwareLedgerPreservesValueWeightsForWholeReceipt(t *testing.T) {
 	s := newTestService(t)
 	purchase, receipt, courier := shipmentFixture(t, s)
 	shipment, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
-		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-LEGACY-WEIGHT",
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-PARCEL-VALUE-WEIGHT",
 		ChargeCents: 101, AllocationBasis: FreightBasisValue,
-	}, "shipment-legacy-weight-001")
+	}, "shipment-parcel-value-weight-001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,18 +453,158 @@ func TestLegacyValueFreightAllocationsExposeTheirOriginalWeights(t *testing.T) {
 	if _, err := s.SetPurchaseShipmentStatus(shipment.ID, "delivered", ""); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate rows written before migration v31 added allocation_weight.
-	if _, err := s.DB.Exec("DROP TRIGGER purchase_shipment_cost_allocations_prevent_update"); err != nil {
+	var legacyRows, parcelRows int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchase_shipment_cost_allocations WHERE shipment_id=?", shipment.ID).Scan(&legacyRows); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("UPDATE purchase_shipment_cost_allocations SET allocation_weight=0 WHERE shipment_id=?", shipment.ID); err != nil {
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchase_shipment_parcel_cost_allocations WHERE shipment_id=?", shipment.ID).Scan(&parcelRows); err != nil {
 		t.Fatal(err)
+	}
+	if legacyRows != 2 || parcelRows != 2 {
+		t.Fatalf("legacy/parcel ledger rows=%d/%d", legacyRows, parcelRows)
 	}
 	loaded, err := getPurchaseShipment(s.DB, shipment.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(loaded.Allocations) != 2 || loaded.Allocations[0].AllocationWeight != 20000 || loaded.Allocations[1].AllocationWeight != 20000 {
-		t.Fatalf("legacy value weights were not derived from the immutable original weight: %+v", loaded.Allocations)
+		t.Fatalf("parcel-aware value weights=%+v", loaded.Allocations)
+	}
+}
+
+func TestPurchaseShipmentMultipleParcelsSplitReceiptAndGateStockUntilLanded(t *testing.T) {
+	s := newTestService(t)
+	purchase, receipt, courier := shipmentFixture(t, s)
+	receipts, err := s.ListPurchaseReceipts(purchase.ID)
+	if err != nil || len(receipts) != 1 || len(receipts[0].Lines) != 2 {
+		t.Fatalf("receipt lines=%+v err=%v", receipts, err)
+	}
+	lines := receipts[0].Lines
+	clientName := "Parcel allocation client"
+	client, err := s.CreateClient(ClientInput{Name: str(clientName)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-PARCEL-PRIMARY",
+		ChargeCents: 101, AllocationBasis: FreightBasisValue,
+		Lines: []PurchaseShipmentLineInput{{ReceiptLineID: lines[0].ID, Quantity: 1}},
+	}, "shipment-primary-partial-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.Parcels) != 1 || len(primary.Parcels[0].Lines) != 1 || primary.Parcels[0].Lines[0].Quantity != 1 {
+		t.Fatalf("primary parcel contents=%+v", primary.Parcels)
+	}
+	extra, err := s.CreatePurchaseShipmentParcel(primary.ID, PurchaseShipmentParcelInput{
+		CourierID: courier.ID, Waybill: "WB-PARCEL-EXTRA", ChargeCents: 50,
+		AllocationBasis: FreightBasisQuantity,
+		Lines: []PurchaseShipmentLineInput{
+			{ReceiptLineID: lines[0].ID, Quantity: 1},
+			{ReceiptLineID: lines[1].ID, Quantity: 1},
+		},
+	}, "shipment-extra-parcel-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(extra.Lines) != 2 {
+		t.Fatalf("extra parcel lines=%+v", extra.Lines)
+	}
+	if _, err := s.CreatePurchaseShipmentParcel(primary.ID, PurchaseShipmentParcelInput{
+		CourierID: courier.ID, Waybill: "WB-PARCEL-OVER", ChargeCents: 10,
+		AllocationBasis: FreightBasisQuantity,
+		Lines:           []PurchaseShipmentLineInput{{ReceiptLineID: lines[0].ID, Quantity: 1}},
+	}, "shipment-extra-over-001"); err == nil {
+		t.Fatal("parcel accepted a quantity already assigned to other parcels")
+	}
+	if _, err := s.SetPurchaseShipmentStatus(primary.ID, "in_transit", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseShipmentParcelStatus(primary.ID, extra.ID, "in_transit", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AllocateStock(receipt.Items[0].ID, client.ID, 1); err == nil {
+		t.Fatal("stock was allocatable while both parcels were in transit")
+	}
+	if _, err := s.SetPurchaseShipmentStatus(primary.ID, "delivered", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AllocateStock(receipt.Items[0].ID, client.ID, 1); err == nil {
+		t.Fatal("stock was allocatable while its second parcel was still in transit")
+	}
+	if _, err := s.SetPurchaseShipmentParcelStatus(primary.ID, extra.ID, "delivered", ""); err != nil {
+		t.Fatal(err)
+	}
+	allocated, err := s.AllocateStock(receipt.Items[0].ID, client.ID, 1)
+	if err != nil {
+		t.Fatalf("stock did not unlock after every parcel containing it landed: %v", err)
+	}
+	if allocated.QuantityAssigned != 1 {
+		t.Fatalf("allocated quantity=%d", allocated.QuantityAssigned)
+	}
+	loaded, err := getPurchaseShipment(s.DB, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "delivered" || loaded.ChargeCents != 151 || len(loaded.Parcels) != 2 || len(loaded.Allocations) != 2 {
+		t.Fatalf("shipment group summary=%+v", loaded)
+	}
+	if loaded.Allocations[0].Quantity != 2 || loaded.Allocations[0].AllocatedCents != 126 || loaded.Allocations[0].AllocationBasis != "mixed" {
+		t.Fatalf("aggregated split-item landed cost=%+v", loaded.Allocations)
+	}
+	if loaded.Parcels[0].IsPrimary != true || len(loaded.Parcels[0].Allocations) != 1 || len(loaded.Parcels[1].Allocations) != 2 {
+		t.Fatalf("parcel allocation details=%+v", loaded.Parcels)
+	}
+}
+
+func TestPurchaseShipmentParcelCancellationReleasesQuantityAndGroupCancelCascades(t *testing.T) {
+	s := newTestService(t)
+	purchase, receipt, courier := shipmentFixture(t, s)
+	receipts, err := s.ListPurchaseReceipts(purchase.ID)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("receipts=%+v err=%v", receipts, err)
+	}
+	line := receipts[0].Lines[0]
+	primary, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-CANCEL-PRIMARY",
+		ChargeCents: 100, Lines: []PurchaseShipmentLineInput{{ReceiptLineID: line.ID, Quantity: 1}},
+	}, "shipment-cancel-primary-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := s.CreatePurchaseShipmentParcel(primary.ID, PurchaseShipmentParcelInput{
+		CourierID: courier.ID, Waybill: "WB-CANCEL-EXTRA", ChargeCents: 50,
+		Lines: []PurchaseShipmentLineInput{{ReceiptLineID: line.ID, Quantity: 1}},
+	}, "shipment-cancel-extra-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseShipmentParcelStatus(primary.ID, extra.ID, "cancelled", ""); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := s.CreatePurchaseShipmentParcel(primary.ID, PurchaseShipmentParcelInput{
+		CourierID: courier.ID, Waybill: "WB-CANCEL-REPLACEMENT", ChargeCents: 50,
+		Lines: []PurchaseShipmentLineInput{{ReceiptLineID: line.ID, Quantity: 1}},
+	}, "shipment-cancel-replacement-001")
+	if err != nil {
+		t.Fatalf("cancelled parcel did not release its quantity for replacement: %v", err)
+	}
+	if _, err := s.SetPurchaseShipmentStatus(primary.ID, "cancelled", ""); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := getPurchaseShipment(s.DB, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != "cancelled" || len(loaded.Parcels) != 3 || loaded.Parcels[0].Status != "cancelled" || loaded.Parcels[2].ID != replacement.ID || loaded.Parcels[2].Status != "cancelled" {
+		t.Fatalf("shipment cancellation did not cascade: %+v", loaded.Parcels)
+	}
+	clientName := "Cancelled parcel allocation client"
+	client, err := s.CreateClient(ClientInput{Name: str(clientName)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AllocateStock(receipt.Items[0].ID, client.ID, 1); err != nil {
+		t.Fatalf("fully cancelled shipment did not release stock: %v", err)
 	}
 }

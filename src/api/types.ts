@@ -214,7 +214,7 @@ export interface StockItem {
   supplierId: string;
   couriered: boolean;
   courierCostCents: Cents;
-  courierAllocationBasis: FreightAllocationBasis;
+  courierAllocationBasis: FreightAllocationBasis | 'mixed';
   description: string;
   weightGrams: number;
   quantityReceived: number;
@@ -366,6 +366,8 @@ export interface ReceivePurchaseInput {
   lines: PurchaseReceiptLineInput[];
 }
 
+export interface PurchaseShipmentLineInput { receiptLineId: string; quantity: number; }
+
 export interface PurchaseShipmentInput {
   receiptId: string;
   courierId: string;
@@ -376,6 +378,19 @@ export interface PurchaseShipmentInput {
   chargeCents: Cents;
   allocationBasis?: FreightAllocationBasis;
   notes: string;
+  lines?: PurchaseShipmentLineInput[];
+}
+
+export interface PurchaseShipmentParcelInput {
+  courierId: string;
+  courierServiceId?: string | null;
+  waybill: string;
+  shippedAt?: ISODate | null;
+  expectedAt?: ISODate | null;
+  chargeCents: Cents;
+  allocationBasis?: FreightAllocationBasis;
+  notes: string;
+  lines: PurchaseShipmentLineInput[];
 }
 
 export interface PurchaseShipmentEvent {
@@ -391,8 +406,39 @@ export interface PurchaseShipmentAllocation {
   description: string;
   quantity: number;
   allocatedCents: Cents;
-  allocationBasis: FreightAllocationBasis;
+  allocationBasis: FreightAllocationBasis | 'mixed';
   allocationWeight: number;
+}
+
+export interface PurchaseShipmentParcelLine {
+  receiptLineId: string;
+  stockItemId: string;
+  description: string;
+  quantity: number;
+}
+
+export interface PurchaseShipmentParcel {
+  id: string;
+  shipmentId: string;
+  isPrimary: boolean;
+  courierId: string;
+  courierName: string;
+  courierServiceId: string | null;
+  courierService: string | null;
+  trackingUrl: string;
+  waybill: string;
+  status: PurchaseShipmentStatus;
+  shippedAt: ISODate | null;
+  expectedAt: ISODate | null;
+  deliveredAt: string | null;
+  chargeCents: Cents;
+  allocationBasis: FreightAllocationBasis;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  lines: PurchaseShipmentParcelLine[];
+  events: PurchaseShipmentEvent[];
+  allocations: PurchaseShipmentAllocation[];
 }
 
 
@@ -606,12 +652,13 @@ export interface PurchaseShipment {
   expectedAt: ISODate | null;
   deliveredAt: string | null;
   chargeCents: Cents;
-  allocationBasis: FreightAllocationBasis;
+  allocationBasis: FreightAllocationBasis | 'mixed';
   notes: string;
   createdAt: string;
   updatedAt: string;
   events: PurchaseShipmentEvent[];
   allocations: PurchaseShipmentAllocation[];
+  parcels: PurchaseShipmentParcel[];
 }
 
 export interface StockAllocationResult {

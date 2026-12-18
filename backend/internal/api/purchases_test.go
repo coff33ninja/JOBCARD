@@ -290,8 +290,17 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 	if receive.StatusCode != http.StatusCreated {
 		t.Fatalf("receive status=%d", receive.StatusCode)
 	}
+	receiptHistoryResponse := do(t, http.MethodGet, base+"/purchases/"+purchase.ID+"/receipts", "", nil)
+	var receiptHistory []core.PurchaseReceipt
+	if err := json.NewDecoder(receiptHistoryResponse.Body).Decode(&receiptHistory); err != nil {
+		t.Fatal(err)
+	}
+	receiptHistoryResponse.Body.Close()
+	if len(receiptHistory) != 1 || len(receiptHistory[0].Lines) != 2 {
+		t.Fatalf("receipt lines=%+v", receiptHistory)
+	}
 
-	shipmentPayload := `{"receiptId":"` + receipt.ReceiptID + `","courierId":"` + courier.ID + `","waybill":"HTTP-WB-001","chargeCents":101,"allocationBasis":"quantity"}`
+	shipmentPayload := `{"receiptId":"` + receipt.ReceiptID + `","courierId":"` + courier.ID + `","waybill":"HTTP-WB-001","chargeCents":101,"allocationBasis":"value","lines":[{"receiptLineId":"` + receiptHistory[0].Lines[0].ID + `","quantity":1}]}`
 	shipmentReq, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/shipments", strings.NewReader(shipmentPayload))
 	shipmentReq.Header.Set("Content-Type", "application/json")
 	shipmentReq.Header.Set("Idempotency-Key", "shipment-http-create-001")
@@ -304,24 +313,46 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	shipmentResponse.Body.Close()
-	if shipmentResponse.StatusCode != http.StatusCreated || shipment.Status != "booked" || shipment.AllocationBasis != "quantity" {
+	if shipmentResponse.StatusCode != http.StatusCreated || shipment.Status != "booked" || shipment.AllocationBasis != "value" || len(shipment.Parcels) != 1 || len(shipment.Parcels[0].Lines) != 1 {
 		t.Fatalf("shipment status=%d value=%+v", shipmentResponse.StatusCode, shipment)
 	}
-
-	for _, status := range []string{"in_transit", "delivered"} {
-		response := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"`+status+`"}`, jsonHdr)
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("%s status=%d", status, response.StatusCode)
-		}
-		response.Body.Close()
+	extraPayload := `{"courierId":"` + courier.ID + `","waybill":"HTTP-WB-002","chargeCents":50,"allocationBasis":"quantity","lines":[{"receiptLineId":"` + receiptHistory[0].Lines[0].ID + `","quantity":1},{"receiptLineId":"` + receiptHistory[0].Lines[1].ID + `","quantity":1}]}`
+	extraResponse := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels", extraPayload, map[string]string{"Content-Type": "application/json", "Idempotency-Key": "shipment-http-parcel-001"})
+	var extra core.PurchaseShipmentParcel
+	if err := json.NewDecoder(extraResponse.Body).Decode(&extra); err != nil {
+		t.Fatal(err)
 	}
+	extraResponse.Body.Close()
+	if extraResponse.StatusCode != http.StatusCreated || extra.IsPrimary || len(extra.Lines) != 2 {
+		t.Fatalf("extra parcel status=%d value=%+v", extraResponse.StatusCode, extra)
+	}
+	response := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"in_transit"}`, jsonHdr)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("primary in_transit status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	response = do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels/"+extra.ID+"/status", `{"status":"in_transit"}`, jsonHdr)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("extra in_transit status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	response = do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"delivered"}`, jsonHdr)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("primary delivered status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	response = do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels/"+extra.ID+"/status", `{"status":"delivered"}`, jsonHdr)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("extra delivered status=%d", response.StatusCode)
+	}
+	response.Body.Close()
 	listed := do(t, http.MethodGet, base+"/purchases/"+purchase.ID+"/shipments", "", nil)
 	var shipments []core.PurchaseShipment
 	if err := json.NewDecoder(listed.Body).Decode(&shipments); err != nil {
 		t.Fatal(err)
 	}
 	listed.Body.Close()
-	if listed.StatusCode != http.StatusOK || len(shipments) != 1 || shipments[0].Status != "delivered" || shipments[0].AllocationBasis != "quantity" || len(shipments[0].Allocations) != 2 || shipments[0].Allocations[0].AllocatedCents != 67 || shipments[0].Allocations[1].AllocatedCents != 34 || shipments[0].Allocations[0].AllocationWeight != 2 || shipments[0].Allocations[1].AllocationWeight != 1 {
+	if listed.StatusCode != http.StatusOK || len(shipments) != 1 || shipments[0].Status != "delivered" || shipments[0].ChargeCents != 151 || shipments[0].AllocationBasis != "mixed" || len(shipments[0].Parcels) != 2 || len(shipments[0].Allocations) != 2 || shipments[0].Allocations[0].AllocatedCents != 126 || shipments[0].Allocations[1].AllocatedCents != 25 || shipments[0].Allocations[0].AllocationBasis != "mixed" {
 		t.Fatalf("shipment list response status=%d values=%+v", listed.StatusCode, shipments)
 	}
 }

@@ -327,3 +327,34 @@ func (s *Server) createSupplierPaymentBatch(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusCreated, value)
 }
+
+func (s *Server) createPurchaseShipmentParcel(w http.ResponseWriter, r *http.Request) {
+	var input core.PurchaseShipmentParcelInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.CreatePurchaseShipmentParcel(r.PathValue("id"), input, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) setPurchaseShipmentParcelStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.SetPurchaseShipmentParcelStatus(r.PathValue("id"), r.PathValue("parcelId"), input.Status, input.Note)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}

@@ -46,6 +46,8 @@ import {
   ReceivePurchaseInput,
   PurchaseShipment,
   PurchaseShipmentInput,
+  PurchaseShipmentParcel,
+  PurchaseShipmentParcelInput,
   PurchaseShipmentStatus,
   SupplierInvoice,
   SupplierInvoiceInput,
@@ -158,6 +160,8 @@ export interface ApiClient {
   listPurchaseShipments(id: string): Promise<PurchaseShipment[]>;
   createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment>;
   setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note?: string): Promise<PurchaseShipment>;
+  createPurchaseShipmentParcel(id: string, input: PurchaseShipmentParcelInput, idempotencyKey: string): Promise<PurchaseShipmentParcel>;
+  setPurchaseShipmentParcelStatus(id: string, parcelId: string, status: PurchaseShipmentStatus, note?: string): Promise<PurchaseShipmentParcel>;
   listSupplierInvoices(supplierId: string): Promise<SupplierInvoice[]>;
   listSupplierPaymentBatches(supplierId: string): Promise<SupplierPaymentBatch[]>;
   createSupplierPaymentBatch(supplierId: string, input: SupplierPaymentBatchInput, idempotencyKey: string): Promise<SupplierPaymentBatch>;

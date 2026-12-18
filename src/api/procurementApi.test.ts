@@ -128,6 +128,56 @@ test('MockApi purchase receiving, shipment tracking and landed-cost pricing', as
   await assert.rejects(api.setPurchaseShipmentStatus(shipment.id, 'delivered'), /cannot make that status transition/i);
 });
 
+test('MockApi supports partial quantities across independently tracked parcels', async () => {
+  const api = new MockApi();
+  const supplier = await api.createSupplier(supplierInput);
+  const courier = await api.createCourier(courierInput);
+  const client = await api.createClient({ name: 'Multi parcel client' });
+  const purchase = await api.createPurchase({
+    supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-18',
+    expectedDate: null, notes: '',
+    lines: [{ description: 'SSD', quantity: 3, unitCostCents: 10000, markupPercent: 9, weightGrams: 500, notes: '' }],
+  }, 'mock-parcel-purchase-001');
+  await api.setPurchaseStatus(purchase.id, 'ordered');
+  const receipt = await api.receivePurchase(purchase.id, {
+    lines: [{ lineId: purchase.lines[0].id, quantity: 3 }],
+  }, 'mock-parcel-receipt-001');
+  const receiptRecord = (await api.listPurchaseReceipts(purchase.id))[0];
+  const first = await api.createPurchaseShipment(purchase.id, {
+    receiptId: receipt.receiptId, courierId: courier.id, waybill: 'BOX-ONE',
+    chargeCents: 101, allocationBasis: 'quantity', notes: '',
+    lines: [{ receiptLineId: receiptRecord.lines[0].id, quantity: 1 }],
+  }, 'mock-parcel-shipment-001');
+  assert.equal(first.parcels[0].lines[0].quantity, 1);
+  await api.setPurchaseShipmentParcelStatus(first.id, first.parcels[0].id, 'in_transit');
+  await api.setPurchaseShipmentParcelStatus(first.id, first.parcels[0].id, 'delivered');
+
+  const secondInput = {
+    courierId: courier.id, courierServiceId: null, waybill: 'BOX-TWO',
+    shippedAt: '2026-12-18', expectedAt: '2026-12-20', chargeCents: 202,
+    allocationBasis: 'weight' as const, notes: 'Remaining stock',
+    lines: [{ receiptLineId: receiptRecord.lines[0].id, quantity: 2 }]
+  };
+  const second = await api.createPurchaseShipmentParcel(first.id, secondInput, 'mock-parcel-extra-001');
+  assert.equal(second.lines[0].quantity, 2);
+  assert.equal((await api.createPurchaseShipmentParcel(first.id, secondInput, 'mock-parcel-extra-001')).id, second.id);
+  await assert.rejects(api.createPurchaseShipmentParcel(first.id, {
+    ...secondInput, waybill: 'CHANGED',
+  }, 'mock-parcel-extra-001'), /different parcel/i);
+
+  await assert.rejects(api.allocateStock(receipt.items[0].id, client.id, 1), (error: unknown) =>
+    error instanceof Error && 'code' in error && error.code === 'SHIPMENT_NOT_LANDED');
+  await api.setPurchaseShipmentParcelStatus(first.id, second.id, 'in_transit');
+  await api.setPurchaseShipmentParcelStatus(first.id, second.id, 'delivered');
+  const loaded = (await api.listPurchaseShipments(purchase.id))[0];
+  assert.equal(loaded.status, 'delivered');
+  assert.equal(loaded.parcels.length, 2);
+  assert.equal(loaded.allocations[0].quantity, 3);
+  assert.equal(loaded.allocations[0].allocatedCents, 303);
+  const allocated = await api.allocateStock(receipt.items[0].id, client.id, 1);
+  assert.ok(allocated.document.lines[0].unitPriceCents > 10900);
+});
+
 test('MockApi rejects a shipment created after stock has already been allocated', async () => {
   const api = new MockApi();
   const supplier = await api.createSupplier(supplierInput);

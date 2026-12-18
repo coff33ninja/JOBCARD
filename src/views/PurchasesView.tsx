@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput, SupplierPaymentBatch, SupplierPaymentBatchInput,
+  PurchaseShipmentInput, PurchaseShipmentParcelInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput, SupplierPaymentBatch, SupplierPaymentBatchInput,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -101,7 +101,13 @@ export const PurchasesView: React.FC = () => {
   const [receiveKey, setReceiveKey] = useState(() => keyFor('receipt'));
   const [shipmentForm, setShipmentForm] = useState<PurchaseShipmentInput>(emptyShipment());
   const [shipmentCharge, setShipmentCharge] = useState('0.00');
+  const [shipmentLineQuantities, setShipmentLineQuantities] = useState<Record<string, string>>({});
   const [shipmentKey, setShipmentKey] = useState(() => keyFor('shipment'));
+  const [addingParcelShipmentId, setAddingParcelShipmentId] = useState('');
+  const [parcelForm, setParcelForm] = useState<PurchaseShipmentParcelInput>({ courierId: '', courierServiceId: null, waybill: '', shippedAt: getTodayISO(), expectedAt: null, chargeCents: 0, allocationBasis: 'value', notes: '', lines: [] });
+  const [parcelCharge, setParcelCharge] = useState('0.00');
+  const [parcelLineQuantities, setParcelLineQuantities] = useState<Record<string, string>>({});
+  const [parcelKey, setParcelKey] = useState(() => keyFor('shipment-parcel'));
 
   const loadDetails = useCallback(async (purchase: Purchase | null) => {
     if (!purchase) {
@@ -151,9 +157,12 @@ export const PurchasesView: React.FC = () => {
     setBatchPaymentKey(keyFor('supplier-payment-batch'));
     setReceiveQuantities(Object.fromEntries(purchase.lines.map((line) => [line.id, String(Math.max(0, line.quantityOrdered - line.quantityReceived))])));
     setReceiveKey(keyFor('receipt'));
-    setShipmentForm((current) => ({ ...emptyShipment(), courierId: couriers.find((courier) => !courier.archivedAt)?.id || '', receiptId: receiptRows.find((receipt) => !shipmentRows.some((shipment) => shipment.receiptId === receipt.id))?.id || '' }));
+    const nextReceipt = receiptRows.find((receipt) => !shipmentRows.some((shipment) => shipment.receiptId === receipt.id));
+    setShipmentForm((current) => ({ ...emptyShipment(), courierId: couriers.find((courier) => !courier.archivedAt)?.id || '', receiptId: nextReceipt?.id || '' }));
+    setShipmentLineQuantities(Object.fromEntries((nextReceipt?.lines || []).map((line) => [line.id, String(line.quantity)])));
     setShipmentCharge('0.00');
     setShipmentKey(keyFor('shipment'));
+    setAddingParcelShipmentId('');
   }, [api, couriers, suppliers]);
 
   const load = useCallback(async (preferredId = selectedId) => {
@@ -297,7 +306,55 @@ export const PurchasesView: React.FC = () => {
 
   const updateShipmentForm = (patch: Partial<PurchaseShipmentInput>) => {
     setShipmentForm((current) => ({ ...current, ...patch }));
+    if (patch.receiptId) {
+      const receipt = receipts.find((item) => item.id === patch.receiptId);
+      setShipmentLineQuantities(Object.fromEntries((receipt?.lines || []).map((line) => [line.id, String(line.quantity)])));
+    }
     setShipmentKey(keyFor('shipment'));
+  };
+
+  const beginAddParcel = (shipment: PurchaseShipment) => {
+    const receipt = receipts.find((item) => item.id === shipment.receiptId);
+    if (!receipt) { setError('The shipment receipt could not be loaded.'); return; }
+    const assigned = new Map<string, number>();
+    for (const parcel of shipment.parcels.filter((item) => item.status !== 'cancelled')) {
+      for (const line of parcel.lines) assigned.set(line.receiptLineId, (assigned.get(line.receiptLineId) || 0) + line.quantity);
+    }
+    setAddingParcelShipmentId(shipment.id);
+    setParcelForm({ courierId: activeCouriers[0]?.id || '', courierServiceId: null, waybill: '', shippedAt: getTodayISO(), expectedAt: null, chargeCents: 0, allocationBasis: 'value', notes: '', lines: [] });
+    setParcelCharge('0.00');
+    setParcelLineQuantities(Object.fromEntries(receipt.lines.map((line) => [line.id, String(Math.max(0, line.quantity - (assigned.get(line.id) || 0)))])));
+    setParcelKey(keyFor('shipment-parcel'));
+    setError('');
+  };
+
+  const saveParcel = async (shipment: PurchaseShipment) => {
+    const receipt = receipts.find((item) => item.id === shipment.receiptId);
+    if (!receipt || !parcelForm.courierId || !parcelForm.waybill.trim()) { setError('Choose a courier and enter this parcel’s waybill.'); return; }
+    const normalizedCharge = parcelCharge.trim().replace(/^R\s*/i, '');
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(normalizedCharge)) { setError('Enter a valid parcel freight charge in rand.'); return; }
+    const lines = receipt.lines.map((line) => ({ receiptLineId: line.id, quantity: Number(parcelLineQuantities[line.id] || 0) })).filter((line) => line.quantity > 0);
+    if (!lines.length || lines.some((line) => !Number.isInteger(line.quantity))) { setError('Enter at least one whole-unit quantity for this parcel.'); return; }
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const created = await api.createPurchaseShipmentParcel(shipment.id, { ...parcelForm, chargeCents: parseRandsToCents(normalizedCharge), lines }, parcelKey);
+      setAddingParcelShipmentId('');
+      await loadDetails(selected);
+      setNotice(`Parcel ${created.waybill} recorded with ${created.lines.reduce((sum, line) => sum + line.quantity, 0)} unit(s).`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not record parcel.'); }
+    finally { setSaving(false); }
+  };
+
+  const changeParcelStatus = async (shipment: PurchaseShipment, parcelId: string, status: PurchaseShipmentStatus) => {
+    const action = status === 'delivered' ? 'Mark this parcel delivered and post its freight to the included stock quantities?' : `Change this parcel status to ${status.replaceAll('_', ' ')}?`;
+    if (!window.confirm(action)) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      await api.setPurchaseShipmentParcelStatus(shipment.id, parcelId, status, status === 'delivered' ? 'Marked delivered in JobCard' : '');
+      await loadDetails(selected);
+      setNotice(status === 'delivered' ? 'Parcel delivered. Its freight was allocated to the included stock.' : `Parcel marked ${status.replaceAll('_', ' ')}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not update parcel status.'); }
+    finally { setSaving(false); }
   };
 
   const createShipment = async () => {
@@ -311,30 +368,18 @@ export const PurchasesView: React.FC = () => {
       return;
     }
     const chargeCents = parseRandsToCents(normalizedCharge);
+    const receipt = receipts.find((item) => item.id === shipmentForm.receiptId);
+    const lines = (receipt?.lines || []).map((line) => ({ receiptLineId: line.id, quantity: Number(shipmentLineQuantities[line.id] || 0) })).filter((line) => line.quantity > 0);
+    if (!lines.length || lines.some((line) => !Number.isInteger(line.quantity))) { setError('Choose at least one whole-unit quantity for the first parcel.'); return; }
     setSaving(true); setError(''); setNotice('');
     try {
-      const created = await api.createPurchaseShipment(selected.id, { ...shipmentForm, chargeCents }, shipmentKey);
+      const created = await api.createPurchaseShipment(selected.id, { ...shipmentForm, chargeCents, lines }, shipmentKey);
       setShipmentForm(emptyShipment()); setShipmentCharge('0.00'); setShipmentKey(keyFor('shipment'));
       await loadDetails(selected);
       setNotice(`Shipment ${created.waybill} recorded. Freight will be posted when it is marked delivered.`);
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not record shipment.'); }
     finally { setSaving(false); }
   };
-
-  const changeShipmentStatus = async (shipment: PurchaseShipment, status: PurchaseShipmentStatus) => {
-    const action = status === 'delivered'
-      ? 'Mark this shipment delivered and post its courier charge to the received stock? This also unlocks stock allocation.'
-      : `Change shipment status to ${status.replaceAll('_', ' ')}?`;
-    if (!window.confirm(action)) return;
-    setSaving(true); setError(''); setNotice('');
-    try {
-      await api.setPurchaseShipmentStatus(shipment.id, status, status === 'delivered' ? 'Marked delivered in JobCard' : '');
-      await loadDetails(selected);
-      setNotice(status === 'delivered' ? 'Shipment delivered. Courier cost allocated to received stock.' : `Shipment marked ${status.replaceAll('_', ' ')}.`);
-    } catch (err) { setError(err instanceof Error ? err.message : 'Could not update shipment status.'); }
-    finally { setSaving(false); }
-  };
-
 
   const updateInvoiceForm = (patch: Partial<SupplierInvoiceInput>) => {
     setInvoiceForm((current) => ({ ...current, ...patch }));
@@ -725,11 +770,35 @@ export const PurchasesView: React.FC = () => {
                       <ul className="mt-2 space-y-1 text-xs text-slate-600">{receipt.lines.map((line) => <li key={line.id} className="flex justify-between gap-2"><span>{line.description}</span><span className="font-semibold">× {line.quantity}</span></li>)}</ul>
                       {shipment && <div className="mt-3 border-t border-slate-100 pt-3">
                         <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-xs">{shipment.courierName} · {shipment.waybill}</strong><div className="mt-1 text-[10px] text-slate-500">Courier charge {formatCents(shipment.chargeCents)} · Allocation: {shipment.allocationBasis}{shipment.expectedAt ? ` · Expected ${shipment.expectedAt}` : ''}</div></div>{shipment.trackingUrl && <a href={shipment.trackingUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:underline">Track <ExternalLink className="h-3 w-3" /></a>}</div>
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {shipment.status === 'booked' && <><button type="button" onClick={() => void changeShipmentStatus(shipment, 'in_transit')} disabled={saving} className="rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold">Mark in transit</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">Cancel shipment</button></>}
-                          {shipment.status === 'in_transit' && <><button type="button" onClick={() => void changeShipmentStatus(shipment, 'delivered')} disabled={saving} className="rounded-md bg-emerald-600 px-2.5 py-1.5 text-[10px] font-semibold text-white">Mark delivered & post freight</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'exception')} disabled={saving} className="rounded-md border border-amber-300 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800">Report exception</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">Cancel shipment</button></>}
-                          {shipment.status === 'exception' && <><button type="button" onClick={() => void changeShipmentStatus(shipment, 'in_transit')} disabled={saving} className="rounded-md border border-slate-300 px-2.5 py-1.5 text-[10px] font-semibold">Resume transit</button><button type="button" onClick={() => void changeShipmentStatus(shipment, 'cancelled')} disabled={saving} className="rounded-md border border-rose-200 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">Cancel shipment</button></>}
+                        <div className="mt-3 rounded-md border border-slate-200 p-3">
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold text-slate-700">Parcels ({shipment.parcels.length})</p>{shipment.status !== 'cancelled' && <button type="button" onClick={() => beginAddParcel(shipment)} disabled={saving || addingParcelShipmentId === shipment.id} className="rounded-md border border-indigo-200 px-2.5 py-1.5 text-[10px] font-semibold text-indigo-700">Add parcel</button>}</div>
+                          <div className="space-y-2">{shipment.parcels.map((parcel) => <div key={parcel.id} className="rounded bg-slate-50 p-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2"><div className="text-xs"><strong>{parcel.courierName} · {parcel.waybill}</strong><span className="ml-2 text-[10px] text-slate-500">{formatCents(parcel.chargeCents)} · {parcel.allocationBasis}</span></div><StatusPill status={parcel.status} /></div>
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500"><span>{parcel.lines.map((line) => `${line.description} × ${line.quantity}`).join(' · ')}</span>{parcel.trackingUrl && <a href={parcel.trackingUrl} target="_blank" rel="noreferrer" className="font-semibold text-indigo-700 hover:underline">Track parcel</a>}</div>
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {parcel.status === 'booked' && <><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'in_transit')} disabled={saving} className="rounded border border-slate-300 px-2 py-1 text-[10px]">In transit</button><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'cancelled')} disabled={saving} className="rounded border border-rose-200 px-2 py-1 text-[10px] text-rose-700">Cancel parcel</button></>}
+                              {parcel.status === 'in_transit' && <><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'delivered')} disabled={saving} className="rounded bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white">Delivered & post freight</button><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'exception')} disabled={saving} className="rounded border border-amber-300 px-2 py-1 text-[10px] text-amber-800">Exception</button><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'cancelled')} disabled={saving} className="rounded border border-rose-200 px-2 py-1 text-[10px] text-rose-700">Cancel parcel</button></>}
+                              {parcel.status === 'exception' && <><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'in_transit')} disabled={saving} className="rounded border border-slate-300 px-2 py-1 text-[10px]">Resume transit</button><button type="button" onClick={() => void changeParcelStatus(shipment, parcel.id, 'cancelled')} disabled={saving} className="rounded border border-rose-200 px-2 py-1 text-[10px] text-rose-700">Cancel parcel</button></>}
+                            </div>
+                            {parcel.allocations.length > 0 && <div className="mt-2 border-t border-slate-200 pt-2 text-[10px] text-emerald-800">{parcel.allocations.map((allocation) => <div key={allocation.stockItemId} className="flex justify-between gap-2"><span>{allocation.description} × {allocation.quantity}</span><strong>{formatCents(allocation.allocatedCents)}</strong></div>)}</div>}
+                            <div className="mt-2 border-t border-slate-200 pt-2">{parcel.events.map((event) => <div key={event.id} className="flex flex-wrap justify-between gap-2 py-0.5 text-[9px] text-slate-500"><span><strong className="text-slate-700">{event.toStatus.replaceAll('_', ' ')}</strong>{event.note ? ` · ${event.note}` : ''}</span><span>{dateTime(event.occurredAt)}</span></div>)}</div>
+                          </div>)}</div>
                         </div>
+                        {addingParcelShipmentId === shipment.id && <div className="mt-3 rounded-md border border-indigo-200 bg-indigo-50/40 p-3">
+                          <div className="mb-2 flex items-center justify-between"><strong className="text-xs">Record additional parcel</strong><button type="button" onClick={() => setAddingParcelShipmentId('')} className="text-[10px] font-semibold text-slate-500">Close</button></div>
+                          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            <label><span className={label}>Courier *</span><select className={field} value={parcelForm.courierId} onChange={(event) => { setParcelForm((current) => ({ ...current, courierId: event.target.value, courierServiceId: null })); setParcelKey(keyFor('shipment-parcel')); }}><option value="">Select courier</option>{activeCouriers.map((courier) => <option key={courier.id} value={courier.id}>{courier.name}</option>)}</select></label>
+                            <label><span className={label}>Courier service</span><select className={field} value={parcelForm.courierServiceId || ''} onChange={(event) => { setParcelForm((current) => ({ ...current, courierServiceId: event.target.value || null })); setParcelKey(keyFor('shipment-parcel')); }}><option value="">Not specified</option>{(activeCouriers.find((courier) => courier.id === parcelForm.courierId)?.services || []).filter((service) => !service.archivedAt).map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label>
+                            <label><span className={label}>Waybill *</span><input className={field} value={parcelForm.waybill} onChange={(event) => { setParcelForm((current) => ({ ...current, waybill: event.target.value })); setParcelKey(keyFor('shipment-parcel')); }} /></label>
+                            <label><span className={label}>Freight charge (R)</span><input inputMode="decimal" className={field} value={parcelCharge} onChange={(event) => { setParcelCharge(event.target.value); setParcelKey(keyFor('shipment-parcel')); }} /></label>
+                            <label><span className={label}>Allocation basis</span><select className={field} value={parcelForm.allocationBasis || 'value'} onChange={(event) => { setParcelForm((current) => ({ ...current, allocationBasis: event.target.value as PurchaseShipmentParcelInput['allocationBasis'] })); setParcelKey(keyFor('shipment-parcel')); }}><option value="value">Item value</option><option value="quantity">Quantity</option><option value="weight">Weight (grams)</option><option value="equal">Equal per line</option></select></label>
+                            <label><span className={label}>Shipped date</span><input type="date" className={field} value={parcelForm.shippedAt || ''} onChange={(event) => { setParcelForm((current) => ({ ...current, shippedAt: event.target.value || null })); setParcelKey(keyFor('shipment-parcel')); }} /></label>
+                            <label><span className={label}>Expected delivery</span><input type="date" min={parcelForm.shippedAt || undefined} className={field} value={parcelForm.expectedAt || ''} onChange={(event) => { setParcelForm((current) => ({ ...current, expectedAt: event.target.value || null })); setParcelKey(keyFor('shipment-parcel')); }} /></label>
+                            <label className="sm:col-span-2 lg:col-span-3"><span className={label}>Parcel notes</span><input className={field} value={parcelForm.notes} onChange={(event) => { setParcelForm((current) => ({ ...current, notes: event.target.value })); setParcelKey(keyFor('shipment-parcel')); }} /></label>
+                          </div>
+                          <div className="mt-3 rounded border border-slate-200 bg-white p-2"><p className="mb-1 text-[10px] font-bold text-slate-600">Unassigned receipt quantities</p>{receipts.find((item) => item.id === shipment.receiptId)?.lines.map((line) => <label key={line.id} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-t border-slate-100 py-1.5 text-xs"><span>{line.description}</span><input aria-label={`Additional parcel quantity for ${line.description}`} type="number" min="0" step="1" className={field} value={parcelLineQuantities[line.id] ?? '0'} onChange={(event) => { setParcelLineQuantities((current) => ({ ...current, [line.id]: event.target.value })); setParcelKey(keyFor('shipment-parcel')); }} /></label>)}</div>
+                          <div className="mt-3 flex justify-end"><button type="button" onClick={() => void saveParcel(shipment)} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Save parcel</button></div>
+                        </div>}
                         {shipment.allocations.length > 0 && <div className="mt-3 rounded bg-emerald-50 p-3"><div className="mb-2 flex items-center gap-2 text-xs font-bold text-emerald-800"><CheckCircle2 className="h-4 w-4" /> Landed cost allocated</div>{shipment.allocations.map((allocation) => <div key={allocation.stockItemId} className="flex justify-between gap-2 text-[11px] text-emerald-900"><span>{allocation.description} × {allocation.quantity}<span className="ml-1 text-[9px] opacity-70">{allocation.allocationBasis}: {allocation.allocationWeight}</span></span><strong>{formatCents(allocation.allocatedCents)}</strong></div>)}</div>}
                         <div className="mt-3 border-t border-slate-100 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Status history</p>{shipment.events.map((event) => <div key={event.id} className="flex flex-wrap items-center justify-between gap-2 py-1 text-[10px] text-slate-500"><span><strong className="text-slate-700">{event.toStatus.replaceAll('_', ' ')}</strong>{event.note ? ` · ${event.note}` : ''}</span><span>{dateTime(event.occurredAt)}</span></div>)}</div>
                       </div>}
@@ -753,7 +822,8 @@ export const PurchasesView: React.FC = () => {
                         <label className="sm:col-span-2 lg:col-span-3"><span className={label}>Shipment notes</span><input className={field} value={shipmentForm.notes} onChange={(event) => updateShipmentForm({ notes: event.target.value })} /></label>
                       </div>
                     )}
-                    {activeCouriers.length > 0 && <div className="mt-3 flex justify-end"><button type="button" onClick={() => void createShipment()} disabled={saving || !unshippedReceipts.length} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save shipment</button></div>}
+                    {shipmentForm.receiptId && (receipts.find((receipt) => receipt.id === shipmentForm.receiptId)?.lines.length || 0) > 0 && <div className="sm:col-span-2 lg:col-span-3 rounded-md border border-slate-200 p-3"><p className="mb-2 text-xs font-bold text-slate-700">Contents of first parcel</p><p className="mb-2 text-[10px] text-slate-500">Set the quantities travelling under this waybill. Any remaining units can be assigned to additional parcels later.</p>{receipts.find((receipt) => receipt.id === shipmentForm.receiptId)?.lines.map((line) => <label key={line.id} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-3 border-t border-slate-100 py-2 text-xs"><span>{line.description} <span className="text-slate-400">({line.quantity} received)</span></span><input aria-label={`First parcel quantity for ${line.description}`} type="number" min="0" max={line.quantity} step="1" className={field} value={shipmentLineQuantities[line.id] ?? String(line.quantity)} onChange={(event) => { setShipmentLineQuantities((current) => ({ ...current, [line.id]: event.target.value })); setShipmentKey(keyFor('shipment')); }} /></label>)}</div>}
+                    {activeCouriers.length > 0 && <div className="mt-3 flex justify-end"><button type="button" onClick={() => void createShipment()} disabled={saving || !unshippedReceipts.length} className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save first parcel & shipment</button></div>}
                   </div>
                 )}
 

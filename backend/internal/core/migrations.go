@@ -169,6 +169,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "freight_allocation_bases_and_item_weights",
 		Apply:   migrateFreightAllocationBases,
 	},
+	{
+		Version: 32,
+		Name:    "purchase_receipt_multiple_parcels",
+		Apply:   migratePurchaseReceiptMultipleParcels,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -2707,4 +2712,261 @@ WHEN NEW.allocation_basis NOT IN ('value','quantity','weight','equal')
 BEGIN SELECT RAISE(ABORT,'shipment allocation basis or weight does not match its receipt stock'); END;
 `)
 	return err
+}
+
+func migratePurchaseReceiptMultipleParcels(q queryer) error {
+	if _, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS purchase_shipment_parcels(
+  id TEXT PRIMARY KEY,
+  shipment_id TEXT NOT NULL REFERENCES purchase_shipments(id) ON DELETE RESTRICT,
+  is_primary INTEGER NOT NULL DEFAULT 0 CHECK(is_primary IN (0,1)),
+  courier_id TEXT NOT NULL REFERENCES couriers(id) ON DELETE RESTRICT,
+  courier_service_id TEXT REFERENCES courier_services(id) ON DELETE RESTRICT,
+  waybill TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('booked','in_transit','delivered','exception','cancelled')),
+  shipped_at TEXT,
+  expected_at TEXT,
+  delivered_at TEXT,
+  charge_cents INTEGER NOT NULL CHECK(charge_cents>=0),
+  allocation_basis TEXT NOT NULL DEFAULT 'value' CHECK(allocation_basis IN ('value','quantity','weight','equal')),
+  notes TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT UNIQUE,
+  request_fingerprint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK((idempotency_key IS NULL AND request_fingerprint IS NULL) OR
+        (LENGTH(TRIM(idempotency_key))>0 AND LENGTH(request_fingerprint)=64)),
+  UNIQUE(shipment_id,id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_parcels_shipment ON purchase_shipment_parcels(shipment_id,created_at,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_shipment_parcels_primary ON purchase_shipment_parcels(shipment_id) WHERE is_primary=1;
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_parcels_courier_waybill ON purchase_shipment_parcels(courier_id,waybill);
+
+CREATE TABLE IF NOT EXISTS purchase_shipment_parcel_lines(
+  id TEXT PRIMARY KEY,
+  parcel_id TEXT NOT NULL REFERENCES purchase_shipment_parcels(id) ON DELETE RESTRICT,
+  receipt_line_id TEXT NOT NULL REFERENCES purchase_receipt_lines(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
+  created_at TEXT NOT NULL,
+  UNIQUE(parcel_id,receipt_line_id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_parcel_lines_receipt_line ON purchase_shipment_parcel_lines(receipt_line_id,parcel_id);
+
+CREATE TABLE IF NOT EXISTS purchase_shipment_parcel_events(
+  id TEXT PRIMARY KEY,
+  parcel_id TEXT NOT NULL REFERENCES purchase_shipment_parcels(id) ON DELETE RESTRICT,
+  from_status TEXT,
+  to_status TEXT NOT NULL CHECK(to_status IN ('booked','in_transit','delivered','exception','cancelled')),
+  note TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_parcel_events_parcel ON purchase_shipment_parcel_events(parcel_id,occurred_at,id);
+
+CREATE TABLE IF NOT EXISTS purchase_shipment_parcel_cost_allocations(
+  id TEXT PRIMARY KEY,
+  shipment_id TEXT NOT NULL REFERENCES purchase_shipments(id) ON DELETE RESTRICT,
+  parcel_id TEXT NOT NULL REFERENCES purchase_shipment_parcels(id) ON DELETE RESTRICT,
+  stock_item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
+  value_weight_cents INTEGER NOT NULL CHECK(value_weight_cents>0),
+  allocated_cents INTEGER NOT NULL CHECK(allocated_cents>=0),
+  allocation_basis TEXT NOT NULL CHECK(allocation_basis IN ('value','quantity','weight','equal')),
+  allocation_weight INTEGER NOT NULL CHECK(allocation_weight>0),
+  created_at TEXT NOT NULL,
+  UNIQUE(parcel_id,stock_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_parcel_cost_stock ON purchase_shipment_parcel_cost_allocations(stock_item_id);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipment_parcel_cost_shipment ON purchase_shipment_parcel_cost_allocations(shipment_id,parcel_id);
+
+-- Every existing one-consignment shipment becomes its own primary parcel.
+INSERT INTO purchase_shipment_parcels(
+  id,shipment_id,is_primary,courier_id,courier_service_id,waybill,status,shipped_at,expected_at,
+  delivered_at,charge_cents,allocation_basis,notes,created_at,updated_at
+)
+SELECT id,id,1,courier_id,courier_service_id,waybill,status,shipped_at,expected_at,
+  delivered_at,charge_cents,allocation_basis,notes,created_at,updated_at
+FROM purchase_shipments;
+
+-- Existing shipments covered the complete receipt. Preserve those exact quantities.
+INSERT INTO purchase_shipment_parcel_lines(id,parcel_id,receipt_line_id,quantity,created_at)
+SELECT 'legacy-parcel-line-'||rl.id,sh.id,rl.id,rl.quantity,sh.created_at
+FROM purchase_shipments sh
+JOIN purchase_receipt_lines rl ON rl.receipt_id=sh.receipt_id;
+
+-- Keep the old event ledger untouched and expose its history through the primary parcel.
+INSERT INTO purchase_shipment_parcel_events(id,parcel_id,from_status,to_status,note,occurred_at)
+SELECT 'legacy-parcel-event-'||ev.id,ev.shipment_id,ev.from_status,ev.to_status,ev.note,ev.occurred_at
+FROM purchase_shipment_events ev;
+
+-- Copy, rather than rewrite, historical cost rows into the parcel-aware read ledger.
+INSERT INTO purchase_shipment_parcel_cost_allocations(
+  id,shipment_id,parcel_id,stock_item_id,quantity,value_weight_cents,allocated_cents,allocation_basis,allocation_weight,created_at
+)
+SELECT 'legacy-parcel-cost-'||a.id,a.shipment_id,a.shipment_id,a.stock_item_id,rl.quantity,a.weight_cents,
+  a.allocated_cents,a.allocation_basis,
+  CASE WHEN a.allocation_weight=0 AND a.allocation_basis='value' THEN a.weight_cents ELSE a.allocation_weight END,
+  a.created_at
+FROM purchase_shipment_cost_allocations a
+JOIN purchase_receipt_lines rl ON rl.receipt_id=(SELECT receipt_id FROM purchase_shipments WHERE id=a.shipment_id)
+  AND rl.stock_item_id=a.stock_item_id;
+
+DROP TRIGGER IF EXISTS stock_allocations_block_pending_purchase_shipment;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcels_validate_insert
+BEFORE INSERT ON purchase_shipment_parcels
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.waybill IS NULL OR LENGTH(TRIM(NEW.waybill))=0 OR LENGTH(NEW.waybill)>160
+ OR NEW.notes IS NULL OR LENGTH(NEW.notes)>4000
+ OR NEW.allocation_basis NOT IN ('value','quantity','weight','equal')
+ OR NEW.status<>'booked' OR NEW.delivered_at IS NOT NULL
+ OR (NEW.is_primary=1 AND (NEW.id<>NEW.shipment_id OR NOT EXISTS(
+   SELECT 1 FROM purchase_shipments sh WHERE sh.id=NEW.shipment_id
+     AND sh.courier_id=NEW.courier_id AND sh.waybill=NEW.waybill
+     AND sh.charge_cents=NEW.charge_cents AND sh.allocation_basis=NEW.allocation_basis
+ )))
+ OR (NEW.is_primary=0 AND (NEW.id=NEW.shipment_id OR NEW.idempotency_key IS NULL OR NEW.request_fingerprint IS NULL))
+BEGIN SELECT RAISE(ABORT,'invalid purchase shipment parcel'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcels_validate_update
+BEFORE UPDATE ON purchase_shipment_parcels
+WHEN NEW.id<>OLD.id OR NEW.shipment_id<>OLD.shipment_id OR NEW.is_primary<>OLD.is_primary
+ OR NEW.courier_id<>OLD.courier_id OR NEW.courier_service_id IS NOT OLD.courier_service_id
+ OR NEW.waybill<>OLD.waybill OR NEW.shipped_at IS NOT OLD.shipped_at OR NEW.expected_at IS NOT OLD.expected_at
+ OR NEW.charge_cents<>OLD.charge_cents OR NEW.allocation_basis<>OLD.allocation_basis
+ OR NEW.notes<>OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key
+ OR NEW.request_fingerprint IS NOT OLD.request_fingerprint OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status='booked' AND NEW.status IN ('in_transit','cancelled'))
+   OR (OLD.status='in_transit' AND NEW.status IN ('delivered','exception','cancelled'))
+   OR (OLD.status='exception' AND NEW.status IN ('in_transit','cancelled'))
+ )
+ OR (NEW.status='delivered' AND (NEW.delivered_at IS NULL OR OLD.delivered_at IS NOT NULL))
+ OR (NEW.status<>'delivered' AND NEW.delivered_at IS NOT OLD.delivered_at)
+ OR (NEW.is_primary=1 AND NOT EXISTS(
+   SELECT 1 FROM purchase_shipments sh WHERE sh.id=NEW.shipment_id
+     AND sh.status=NEW.status AND sh.delivered_at IS NEW.delivered_at
+ ))
+BEGIN SELECT RAISE(ABORT,'shipment parcel details are immutable or status transition is invalid'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcels_prevent_delete
+BEFORE DELETE ON purchase_shipment_parcels
+BEGIN SELECT RAISE(ABORT,'shipment parcels are retained'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipments_sync_primary_parcel
+AFTER UPDATE OF status,delivered_at ON purchase_shipments
+BEGIN
+  UPDATE purchase_shipment_parcels
+  SET status=NEW.status,delivered_at=NEW.delivered_at,updated_at=NEW.updated_at
+  WHERE id=NEW.id AND is_primary=1 AND status<>NEW.status;
+END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_lines_validate_insert
+BEFORE INSERT ON purchase_shipment_parcel_lines
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.quantity<1
+ OR NOT EXISTS(
+   SELECT 1 FROM purchase_shipment_parcels p
+   JOIN purchase_shipments sh ON sh.id=p.shipment_id
+   JOIN purchase_receipt_lines rl ON rl.receipt_id=sh.receipt_id
+   WHERE p.id=NEW.parcel_id AND rl.id=NEW.receipt_line_id
+    AND NEW.quantity<=rl.quantity-COALESCE((
+      SELECT SUM(pl.quantity) FROM purchase_shipment_parcel_lines pl
+      JOIN purchase_shipment_parcels existing ON existing.id=pl.parcel_id
+      WHERE pl.receipt_line_id=NEW.receipt_line_id AND existing.status<>'cancelled'
+    ),0)
+ )
+ OR EXISTS(
+   SELECT 1 FROM stock_allocations sa
+   LEFT JOIN stock_allocation_reversals sr ON sr.allocation_id=sa.id
+   WHERE sa.item_id=(SELECT stock_item_id FROM purchase_receipt_lines WHERE id=NEW.receipt_line_id)
+     AND sr.id IS NULL
+ )
+BEGIN SELECT RAISE(ABORT,'parcel line does not match receipt or exceeds unassigned quantity'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_lines_prevent_update
+BEFORE UPDATE ON purchase_shipment_parcel_lines
+BEGIN SELECT RAISE(ABORT,'shipment parcel contents are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_lines_prevent_delete
+BEFORE DELETE ON purchase_shipment_parcel_lines
+BEGIN SELECT RAISE(ABORT,'shipment parcel contents are retained'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_events_validate_insert
+BEFORE INSERT ON purchase_shipment_parcel_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.note IS NULL OR LENGTH(NEW.note)>1000
+ OR NEW.occurred_at IS NULL OR LENGTH(TRIM(NEW.occurred_at))=0
+ OR NOT EXISTS(SELECT 1 FROM purchase_shipment_parcels p WHERE p.id=NEW.parcel_id AND p.status=NEW.to_status)
+ OR (NEW.from_status IS NULL AND NEW.to_status<>'booked')
+ OR (NEW.from_status IS NOT NULL AND NEW.from_status=NEW.to_status)
+BEGIN SELECT RAISE(ABORT,'invalid shipment parcel status event'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_events_prevent_update
+BEFORE UPDATE ON purchase_shipment_parcel_events
+BEGIN SELECT RAISE(ABORT,'shipment parcel status history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_events_prevent_delete
+BEFORE DELETE ON purchase_shipment_parcel_events
+BEGIN SELECT RAISE(ABORT,'shipment parcel status history is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_cost_allocations_validate_insert
+BEFORE INSERT ON purchase_shipment_parcel_cost_allocations
+WHEN NEW.id IS NULL OR NEW.quantity<1 OR NEW.value_weight_cents<=0 OR NEW.allocated_cents<0
+ OR NEW.allocation_basis NOT IN ('value','quantity','weight','equal') OR NEW.allocation_weight<=0
+ OR NOT EXISTS(
+   SELECT 1 FROM purchase_shipment_parcels p
+   JOIN purchase_shipments sh ON sh.id=p.shipment_id
+   JOIN purchase_shipment_parcel_lines pl ON pl.parcel_id=p.id
+   JOIN purchase_receipt_lines rl ON rl.id=pl.receipt_line_id
+   JOIN stock_items si ON si.id=rl.stock_item_id
+   WHERE p.id=NEW.parcel_id AND p.shipment_id=NEW.shipment_id AND p.status='delivered'
+    AND rl.stock_item_id=NEW.stock_item_id AND pl.quantity=NEW.quantity
+    AND NEW.value_weight_cents=si.unit_cost_cents*pl.quantity
+    AND NEW.allocation_basis=p.allocation_basis
+    AND NEW.allocation_weight=CASE p.allocation_basis
+      WHEN 'value' THEN si.unit_cost_cents*pl.quantity
+      WHEN 'quantity' THEN pl.quantity
+      WHEN 'weight' THEN si.weight_grams*pl.quantity
+      WHEN 'equal' THEN 1
+      ELSE 0 END
+ )
+BEGIN SELECT RAISE(ABORT,'invalid parcel landed-cost allocation'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_cost_allocations_prevent_update
+BEFORE UPDATE ON purchase_shipment_parcel_cost_allocations
+BEGIN SELECT RAISE(ABORT,'parcel landed-cost allocations are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_parcel_cost_allocations_prevent_delete
+BEFORE DELETE ON purchase_shipment_parcel_cost_allocations
+BEGIN SELECT RAISE(ABORT,'parcel landed-cost allocations are retained'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_allocations_block_pending_purchase_shipment
+BEFORE INSERT ON stock_allocations
+WHEN EXISTS(
+  SELECT 1 FROM purchase_receipt_lines rl
+  JOIN purchase_shipments sh ON sh.receipt_id=rl.receipt_id
+  WHERE rl.stock_item_id=NEW.item_id
+   AND NOT (
+     (SELECT COUNT(*) FROM purchase_shipment_parcels p WHERE p.shipment_id=sh.id)>0
+     AND (
+       (SELECT COUNT(*) FROM purchase_shipment_parcels p WHERE p.shipment_id=sh.id AND p.status='cancelled')
+         =(SELECT COUNT(*) FROM purchase_shipment_parcels p WHERE p.shipment_id=sh.id)
+       OR (
+         COALESCE((
+           SELECT SUM(pl.quantity) FROM purchase_shipment_parcel_lines pl
+           JOIN purchase_shipment_parcels p ON p.id=pl.parcel_id
+           WHERE pl.receipt_line_id=rl.id AND p.status<>'cancelled'
+         ),0)=rl.quantity
+         AND NOT EXISTS(
+           SELECT 1 FROM purchase_shipment_parcel_lines pl
+           JOIN purchase_shipment_parcels p ON p.id=pl.parcel_id
+           WHERE pl.receipt_line_id=rl.id AND p.status NOT IN ('delivered','cancelled')
+         )
+       )
+     )
+   )
+)
+BEGIN SELECT RAISE(ABORT,'stock allocation is blocked until all parcel freight for this item has landed or the shipment is cancelled'); END;
+`); err != nil {
+		return fmt.Errorf("create purchase shipment parcel schema: %w", err)
+	}
+	if _, err := q.Exec(`
+INSERT INTO purchase_shipment_parcels(id,shipment_id,is_primary,courier_id,courier_service_id,waybill,status,shipped_at,expected_at,delivered_at,charge_cents,allocation_basis,notes,created_at,updated_at)
+SELECT id,id,1,courier_id,courier_service_id,waybill,status,shipped_at,expected_at,delivered_at,charge_cents,allocation_basis,notes,created_at,updated_at
+FROM purchase_shipments WHERE NOT EXISTS(SELECT 1 FROM purchase_shipment_parcels p WHERE p.id=purchase_shipments.id);
+`); err != nil {
+		return fmt.Errorf("backfill primary shipment parcels: %w", err)
+	}
+	return nil
 }

@@ -82,6 +82,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+v+"/stock/purchases/{id}/supplier-invoices", s.createPurchaseSupplierInvoice)
 	mux.HandleFunc("POST "+v+"/stock/purchases/{id}/shipments", s.createPurchaseShipment)
 	mux.HandleFunc("POST "+v+"/stock/shipments/{id}/status", s.setPurchaseShipmentStatus)
+	mux.HandleFunc("POST "+v+"/stock/shipments/{id}/parcels", s.createPurchaseShipmentParcel)
+	mux.HandleFunc("POST "+v+"/stock/shipments/{id}/parcels/{parcelId}/status", s.setPurchaseShipmentParcelStatus)
 	mux.HandleFunc("POST "+v+"/stock/supplier-invoices/{id}/payments", s.addSupplierInvoicePayment)
 	mux.HandleFunc("POST "+v+"/stock/supplier-invoices/{id}/credit-notes", s.createSupplierCreditNote)
 	mux.HandleFunc("GET "+v+"/stock/supplier-invoices/{id}/reconciliation", s.getSupplierInvoiceReconciliation)

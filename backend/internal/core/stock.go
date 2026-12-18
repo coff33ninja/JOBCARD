@@ -367,7 +367,10 @@ func (s *Service) ListStockItems() ([]StockItem, error) {
 
 func listStockItems(q queryer) ([]StockItem, error) {
 	rows, err := q.Query(`
-SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,t.courier_allocation_basis,
+SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,
+       CASE WHEN (SELECT COUNT(DISTINCT a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)>1 THEN 'mixed'
+            WHEN EXISTS(SELECT 1 FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id) THEN (SELECT MIN(a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)
+            ELSE t.courier_allocation_basis END,
        i.description,i.quantity_received,i.unit_cost_cents,i.markup_percent,i.weight_grams,
        i.courier_allocated_cents,i.quantity_received-COALESCE(SUM(a.quantity),0),t.created_at
 FROM stock_items i
@@ -480,7 +483,25 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 	var pendingShipment int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM purchase_receipt_lines rl
 		JOIN purchase_shipments sh ON sh.receipt_id=rl.receipt_id
-		WHERE rl.stock_item_id=? AND sh.status NOT IN ('delivered','cancelled')`, itemID).Scan(&pendingShipment); err != nil {
+		WHERE rl.stock_item_id=? AND NOT (
+			(SELECT COUNT(*) FROM purchase_shipment_parcels p WHERE p.shipment_id=sh.id)>0
+			AND (
+				(SELECT COUNT(*) FROM purchase_shipment_parcels p WHERE p.shipment_id=sh.id AND p.status='cancelled')
+					=(SELECT COUNT(*) FROM purchase_shipment_parcels p WHERE p.shipment_id=sh.id)
+				OR (
+					COALESCE((
+						SELECT SUM(pl.quantity) FROM purchase_shipment_parcel_lines pl
+						JOIN purchase_shipment_parcels p ON p.id=pl.parcel_id
+						WHERE pl.receipt_line_id=rl.id AND p.status<>'cancelled'
+					),0)=rl.quantity
+					AND NOT EXISTS(
+						SELECT 1 FROM purchase_shipment_parcel_lines pl
+						JOIN purchase_shipment_parcels p ON p.id=pl.parcel_id
+						WHERE pl.receipt_line_id=rl.id AND p.status NOT IN ('delivered','cancelled')
+					)
+				)
+			)
+		)`, itemID).Scan(&pendingShipment); err != nil {
 		return StockAllocationResult{}, err
 	}
 	if pendingShipment > 0 {

@@ -48,6 +48,8 @@ import {
   ReceivePurchaseInput,
   PurchaseShipment,
   PurchaseShipmentInput,
+  PurchaseShipmentParcel,
+  PurchaseShipmentParcelInput,
   PurchaseShipmentStatus,
   SupplierInvoice,
   SupplierInvoiceInput,
@@ -96,6 +98,7 @@ export class MockApi implements ApiClient {
   private readonly purchaseIdempotency = new Map<string, { fingerprint: string; purchaseId: string }>();
   private readonly receiptIdempotency = new Map<string, { fingerprint: string; result: PurchaseReceiptResult }>();
   private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
+  private readonly shipmentParcelIdempotency = new Map<string, { fingerprint: string; shipmentId: string; parcelId: string }>();
   private supplierInvoices: SupplierInvoice[] = [];
   private readonly supplierInvoiceReconciliations = new Map<string, SupplierInvoiceReconciliation>();
   private supplierPaymentBatches: SupplierPaymentBatch[] = [];
@@ -482,9 +485,19 @@ export class MockApi implements ApiClient {
       throw new ApiError(404, 'NOT_FOUND', `Stock item ${itemId} not found`);
     }
     const pendingShipment = [...this.purchaseReceipts.entries()].some(([purchaseId, receipts]) =>
-      receipts.some((receipt) => receipt.lines.some((line) => line.stockItemId === itemId) &&
-        (this.purchaseShipments.get(purchaseId) || []).some((shipment) =>
-          shipment.receiptId === receipt.id && shipment.status !== 'delivered' && shipment.status !== 'cancelled'))
+      receipts.some((receipt) => {
+        const receiptLine = receipt.lines.find((line) => line.stockItemId === itemId);
+        if (!receiptLine) return false;
+        const shipment = (this.purchaseShipments.get(purchaseId) || []).find((item) => item.receiptId === receipt.id);
+        if (!shipment) return false;
+        const activeParcels = shipment.parcels.filter((parcel) => parcel.status !== 'cancelled');
+        if (activeParcels.length === 0) return false;
+        const assigned = activeParcels.reduce((sum, parcel) => sum + parcel.lines
+          .filter((line) => line.receiptLineId === receiptLine.id)
+          .reduce((total, line) => total + line.quantity, 0), 0);
+        const pendingForLine = activeParcels.some((parcel) => parcel.lines.some((line) => line.receiptLineId === receiptLine.id) && parcel.status !== 'delivered');
+        return assigned !== receiptLine.quantity || pendingForLine;
+      })
     );
     if (pendingShipment) throw new ApiError(409, 'SHIPMENT_NOT_LANDED', 'Wait for the purchase shipment to be delivered before allocating this stock');
     if (quantity > item.quantityAvailable) {
@@ -895,16 +908,36 @@ export class MockApi implements ApiClient {
     const service = input.courierServiceId ? courier.services.find((item) => item.id === input.courierServiceId && !item.archivedAt) : undefined;
     if (input.courierServiceId && !service) throw new ApiError(400, 'VALIDATION_FAILED', 'Courier service does not belong to the selected active courier');
     if (!input.waybill.trim() || input.chargeCents < 0 || !Number.isInteger(input.chargeCents)) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid shipment details');
+    const selectedLines = input.lines?.length ? input.lines : receipt.lines.map((line) => ({ receiptLineId: line.id, quantity: line.quantity }));
+    if (selectedLines.length > 100 || selectedLines.some((line) => !line.receiptLineId || !Number.isInteger(line.quantity) || line.quantity < 1) || new Set(selectedLines.map((line) => line.receiptLineId)).size !== selectedLines.length) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Parcel lines must contain unique receipt lines and positive quantities');
+    }
+    const parcelLines = selectedLines.map((line) => {
+      const receiptLine = receipt.lines.find((candidate) => candidate.id === line.receiptLineId);
+      if (!receiptLine || line.quantity > receiptLine.quantity) throw new ApiError(400, 'VALIDATION_FAILED', 'Parcel quantity exceeds the received quantity');
+      const item = this.stockItems.find((stock) => stock.id === receiptLine.stockItemId);
+      if (!item) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt stock item is missing');
+      if (allocationBasis === 'weight' && item.weightGrams <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Weight-based freight allocation requires a positive weight in grams for every item');
+      return { receiptLineId: receiptLine.id, stockItemId: item.id, description: item.description, quantity: line.quantity, item };
+    });
     const now = new Date().toISOString();
     const idValue = 'mock-shipment-' + Date.now() + '-' + this.nextMockId++;
     const trackingUrl = courier.trackingUrl.includes('{waybill}') ? courier.trackingUrl.replaceAll('{waybill}', encodeURIComponent(input.waybill)) : '';
+    const primaryParcel: PurchaseShipmentParcel = {
+      id: idValue, shipmentId: idValue, isPrimary: true, courierId: courier.id, courierName: courier.name,
+      courierServiceId: service?.id || null, courierService: service?.name || null, trackingUrl,
+      waybill: input.waybill.trim(), status: 'booked', shippedAt: input.shippedAt || null, expectedAt: input.expectedAt || null,
+      deliveredAt: null, chargeCents: input.chargeCents, allocationBasis, notes: input.notes.trim(), createdAt: now, updatedAt: now,
+      lines: parcelLines.map(({ receiptLineId, stockItemId, description, quantity }) => ({ receiptLineId, stockItemId, description, quantity })),
+      events: [{ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus: null, toStatus: 'booked', note: 'Shipment recorded', occurredAt: now }],
+      allocations: [],
+    };
     const shipment: PurchaseShipment = {
       id: idValue, purchaseId: id, receiptId: receipt.id, courierId: courier.id, courierName: courier.name,
       courierServiceId: service?.id || null, courierService: service?.name || null, trackingUrl,
       waybill: input.waybill.trim(), status: 'booked', shippedAt: input.shippedAt || null, expectedAt: input.expectedAt || null,
       deliveredAt: null, chargeCents: input.chargeCents, allocationBasis, notes: input.notes.trim(), createdAt: now, updatedAt: now,
-      events: [{ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus: null, toStatus: 'booked', note: 'Shipment recorded', occurredAt: now }],
-      allocations: [],
+      events: primaryParcel.events, allocations: [], parcels: [primaryParcel],
     };
     const rows = this.purchaseShipments.get(id) || [];
     rows.push(shipment);
@@ -913,56 +946,172 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(shipment));
   }
 
-  async setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note = ''): Promise<PurchaseShipment> {
-    for (const [purchaseId, rows] of this.purchaseShipments) {
-      const shipment = rows.find((item) => item.id === id);
-      if (!shipment) continue;
-      const allowed: Record<PurchaseShipmentStatus, PurchaseShipmentStatus[]> = {
-        booked: ['in_transit', 'cancelled'], in_transit: ['delivered', 'exception', 'cancelled'],
-        exception: ['in_transit', 'cancelled'], delivered: [], cancelled: [],
-      };
-      if (!allowed[shipment.status].includes(status)) throw new ApiError(409, 'SHIPMENT_STATUS_CONFLICT', 'Shipment cannot make that status transition');
-      if (note.length > 1000) throw new ApiError(400, 'VALIDATION_FAILED', 'Shipment status note is too long');
-      const now = new Date().toISOString();
-      if (status === 'delivered') {
-        const receipt = (this.purchaseReceipts.get(purchaseId) || []).find((item) => item.id === shipment.receiptId);
-        if (!receipt) throw new ApiError(409, 'NOT_FOUND', 'Shipment receipt not found');
-        const items = receipt.lines.map((line) => {
-          const item = this.stockItems.find((stock) => stock.id === line.stockItemId);
-          if (!item) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt stock item is missing');
-          return { line, item };
-        });
-        const weights = items.map(({ line, item }) => {
-          if (shipment.allocationBasis === 'quantity') return BigInt(line.quantity);
-          if (shipment.allocationBasis === 'equal') return 1n;
-          if (shipment.allocationBasis === 'weight') {
-            if (item.weightGrams <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Weight-based freight allocation requires a positive weight in grams for every item');
-            return BigInt(item.weightGrams) * BigInt(line.quantity);
-          }
-          return BigInt(item.unitCostCents) * BigInt(line.quantity);
-        });
-        const total = weights.reduce((sum, weight) => sum + weight, 0n);
-        if (total <= 0n) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt has no positive allocation weight');
-        const shares = weights.map((weight) => Number((BigInt(shipment.chargeCents) * weight) / total));
-        let remainder = shipment.chargeCents - shares.reduce((sum, value) => sum + value, 0);
-        const remainders = weights.map((weight, index) => ({ index, value: (BigInt(shipment.chargeCents) * weight) % total })).sort((a, b) => a.value === b.value ? a.index - b.index : (a.value > b.value ? -1 : 1));
-        for (let i = 0; i < remainder; i++) shares[remainders[i].index]++;
-        items.forEach(({ line, item }, index) => {
-          item.couriered = true;
-          item.courierCostCents += shipment.chargeCents;
-          item.courierAllocatedCents += shares[index];
-          item.courierAllocationBasis = shipment.allocationBasis;
-          shipment.allocations.push({ stockItemId: item.id, description: item.description, quantity: line.quantity, allocatedCents: shares[index], allocationBasis: shipment.allocationBasis, allocationWeight: Number(weights[index]) });
-        });
-        shipment.deliveredAt = now;
-      }
-      const fromStatus = shipment.status;
-      shipment.status = status;
-      shipment.updatedAt = now;
-      shipment.events.push({ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus, toStatus: status, note, occurredAt: now });
-      return JSON.parse(JSON.stringify(shipment));
+  async createPurchaseShipmentParcel(id: string, input: PurchaseShipmentParcelInput, idempotencyKey: string): Promise<PurchaseShipmentParcel> {
+    const key = idempotencyKey.trim();
+    if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
+    const shipment = [...this.purchaseShipments.values()].flat().find((item) => item.id === id);
+    if (!shipment) throw new ApiError(404, 'NOT_FOUND', 'Shipment not found');
+    const fingerprint = JSON.stringify({ shipmentId: id, input });
+    const previous = this.shipmentParcelIdempotency.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint || previous.shipmentId !== id) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This key was used for a different parcel');
+      const existing = shipment.parcels.find((parcel) => parcel.id === previous.parcelId);
+      if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The original parcel no longer exists');
+      return JSON.parse(JSON.stringify(existing));
     }
-    throw new ApiError(404, 'NOT_FOUND', 'Shipment not found');
+    if (shipment.status === 'cancelled') throw new ApiError(409, 'SHIPMENT_CANCELLED', 'A cancelled shipment group cannot accept new parcels');
+    const courier = this.couriers.find((item) => item.id === input.courierId && !item.archivedAt);
+    if (!courier) throw new ApiError(404, 'NOT_FOUND', 'Active courier not found');
+    const service = input.courierServiceId ? courier.services.find((item) => item.id === input.courierServiceId && !item.archivedAt) : undefined;
+    if (input.courierServiceId && !service) throw new ApiError(400, 'VALIDATION_FAILED', 'Courier service does not belong to the selected active courier');
+    const allocationBasis = input.allocationBasis || 'value';
+    if (!['value', 'quantity', 'weight', 'equal'].includes(allocationBasis) || !input.waybill.trim() || input.chargeCents < 0 || !Number.isInteger(input.chargeCents) || !input.lines?.length) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid parcel details');
+    }
+    const receipt = (this.purchaseReceipts.get(shipment.purchaseId) || []).find((item) => item.id === shipment.receiptId);
+    if (!receipt) throw new ApiError(409, 'NOT_FOUND', 'Shipment receipt not found');
+    const seen = new Set<string>();
+    const lines = input.lines.map((requested) => {
+      if (!requested.receiptLineId || !Number.isInteger(requested.quantity) || requested.quantity < 1 || seen.has(requested.receiptLineId)) throw new ApiError(400, 'VALIDATION_FAILED', 'Parcel lines must be unique and have positive quantities');
+      seen.add(requested.receiptLineId);
+      const receiptLine = receipt.lines.find((line) => line.id === requested.receiptLineId);
+      if (!receiptLine) throw new ApiError(400, 'VALIDATION_FAILED', 'Parcel line does not belong to this receipt');
+      const assigned = shipment.parcels.filter((parcel) => parcel.status !== 'cancelled').reduce((sum, parcel) => sum + parcel.lines.filter((line) => line.receiptLineId === requested.receiptLineId).reduce((total, line) => total + line.quantity, 0), 0);
+      if (requested.quantity > receiptLine.quantity - assigned) throw new ApiError(409, 'PARCEL_QUANTITY_EXCEEDED', 'Parcel quantity exceeds the unassigned quantity remaining on this receipt line');
+      const item = this.stockItems.find((stock) => stock.id === receiptLine.stockItemId);
+      if (!item) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt stock item is missing');
+      if (allocationBasis === 'weight' && item.weightGrams <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Weight-based freight allocation requires a positive weight in grams for every item');
+      if (this.stockAllocations.some((allocation) => allocation.itemId === item.id && !allocation.reversedAt)) throw new ApiError(409, 'SHIPMENT_STOCK_ALREADY_ALLOCATED', 'Reverse active stock allocations before adding parcel freight');
+      return { receiptLineId: receiptLine.id, stockItemId: item.id, description: item.description, quantity: requested.quantity };
+    });
+    const now = new Date().toISOString();
+    const idValue = 'mock-parcel-' + Date.now() + '-' + this.nextMockId++;
+    const trackingUrl = courier.trackingUrl.includes('{waybill}') ? courier.trackingUrl.replaceAll('{waybill}', encodeURIComponent(input.waybill)) : '';
+    const parcel: PurchaseShipmentParcel = {
+      id: idValue, shipmentId: id, isPrimary: false, courierId: courier.id, courierName: courier.name,
+      courierServiceId: service?.id || null, courierService: service?.name || null, trackingUrl,
+      waybill: input.waybill.trim(), status: 'booked', shippedAt: input.shippedAt || null, expectedAt: input.expectedAt || null,
+      deliveredAt: null, chargeCents: input.chargeCents, allocationBasis, notes: input.notes.trim(), createdAt: now, updatedAt: now,
+      lines, events: [{ id: 'mock-parcel-event-' + this.nextMockId++, fromStatus: null, toStatus: 'booked', note: 'Additional parcel recorded', occurredAt: now }],
+      allocations: [],
+    };
+    shipment.parcels.push(parcel);
+    this.refreshMockShipment(shipment);
+    this.shipmentParcelIdempotency.set(key, { fingerprint, shipmentId: id, parcelId: idValue });
+    return JSON.parse(JSON.stringify(parcel));
+  }
+
+  async setPurchaseShipmentStatus(id: string, status: PurchaseShipmentStatus, note = ''): Promise<PurchaseShipment> {
+    const shipment = [...this.purchaseShipments.values()].flat().find((item) => item.id === id);
+    if (!shipment) throw new ApiError(404, 'NOT_FOUND', 'Shipment not found');
+    const primary = shipment.parcels.find((parcel) => parcel.isPrimary);
+    if (!primary) throw new ApiError(409, 'SHIPMENT_PARCEL_MISSING', 'Primary parcel is missing');
+    const allowed: Record<PurchaseShipmentStatus, PurchaseShipmentStatus[]> = {
+      booked: ['in_transit', 'cancelled'], in_transit: ['delivered', 'exception', 'cancelled'],
+      exception: ['in_transit', 'cancelled'], delivered: [], cancelled: [],
+    };
+    if (!allowed[primary.status].includes(status)) throw new ApiError(409, 'SHIPMENT_STATUS_CONFLICT', 'Shipment cannot make that status transition');
+    if (note.length > 1000) throw new ApiError(400, 'VALIDATION_FAILED', 'Shipment status note is too long');
+    if (status === 'cancelled' && shipment.parcels.some((parcel) => !parcel.isPrimary && parcel.status === 'delivered')) throw new ApiError(409, 'SHIPMENT_PARCEL_ALREADY_DELIVERED', 'A shipment group cannot be cancelled after an additional parcel has been delivered');
+    const now = new Date().toISOString();
+    if (status === 'delivered') this.allocateMockShipmentParcel(shipment, primary, now);
+    const fromStatus = primary.status;
+    primary.status = status;
+    primary.updatedAt = now;
+    if (status === 'delivered') primary.deliveredAt = now;
+    primary.events.push({ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus, toStatus: status, note, occurredAt: now });
+    if (status === 'cancelled') {
+      for (const parcel of shipment.parcels.filter((item) => !item.isPrimary && item.status !== 'cancelled')) {
+        const previousStatus = parcel.status;
+        parcel.status = 'cancelled';
+        parcel.updatedAt = now;
+        parcel.events.push({ id: 'mock-parcel-event-' + this.nextMockId++, fromStatus: previousStatus, toStatus: 'cancelled', note: 'Shipment group cancelled', occurredAt: now });
+      }
+    }
+    shipment.updatedAt = now;
+    this.refreshMockShipment(shipment);
+    return JSON.parse(JSON.stringify(shipment));
+  }
+
+  async setPurchaseShipmentParcelStatus(id: string, parcelId: string, status: PurchaseShipmentStatus, note = ''): Promise<PurchaseShipmentParcel> {
+    const shipment = [...this.purchaseShipments.values()].flat().find((item) => item.id === id);
+    if (!shipment) throw new ApiError(404, 'NOT_FOUND', 'Shipment not found');
+    const parcel = shipment.parcels.find((item) => item.id === parcelId);
+    if (!parcel) throw new ApiError(404, 'NOT_FOUND', 'Shipment parcel not found');
+    if (parcel.isPrimary) {
+      await this.setPurchaseShipmentStatus(id, status, note);
+      return JSON.parse(JSON.stringify(parcel));
+    }
+    const allowed: Record<PurchaseShipmentStatus, PurchaseShipmentStatus[]> = {
+      booked: ['in_transit', 'cancelled'], in_transit: ['delivered', 'exception', 'cancelled'],
+      exception: ['in_transit', 'cancelled'], delivered: [], cancelled: [],
+    };
+    if (!allowed[parcel.status].includes(status)) throw new ApiError(409, 'SHIPMENT_PARCEL_STATUS_CONFLICT', 'Parcel cannot make that status transition');
+    if (note.length > 1000) throw new ApiError(400, 'VALIDATION_FAILED', 'Parcel status note is too long');
+    const now = new Date().toISOString();
+    if (status === 'delivered') this.allocateMockShipmentParcel(shipment, parcel, now);
+    const fromStatus = parcel.status;
+    parcel.status = status;
+    parcel.updatedAt = now;
+    if (status === 'delivered') parcel.deliveredAt = now;
+    parcel.events.push({ id: 'mock-parcel-event-' + this.nextMockId++, fromStatus, toStatus: status, note, occurredAt: now });
+    this.refreshMockShipment(shipment);
+    return JSON.parse(JSON.stringify(parcel));
+  }
+
+  private allocateMockShipmentParcel(shipment: PurchaseShipment, parcel: PurchaseShipmentParcel, now: string): void {
+    const items = parcel.lines.map((line) => {
+      const item = this.stockItems.find((stock) => stock.id === line.stockItemId);
+      if (!item) throw new ApiError(409, 'INVALID_LANDED_COST', 'Parcel stock item is missing');
+      if (parcel.allocationBasis === 'weight' && item.weightGrams <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Weight-based freight allocation requires a positive weight in grams for every item');
+      const valueWeight = BigInt(item.unitCostCents) * BigInt(line.quantity);
+      const weight = parcel.allocationBasis === 'quantity' ? BigInt(line.quantity)
+        : parcel.allocationBasis === 'equal' ? 1n
+        : parcel.allocationBasis === 'weight' ? BigInt(item.weightGrams) * BigInt(line.quantity)
+        : valueWeight;
+      return { line, item, valueWeight, weight };
+    });
+    const total = items.reduce((sum, item) => sum + item.weight, 0n);
+    if (total <= 0n) throw new ApiError(409, 'INVALID_LANDED_COST', 'Parcel has no positive allocation weight');
+    const shares = items.map((item) => Number((BigInt(parcel.chargeCents) * item.weight) / total));
+    let remainder = parcel.chargeCents - shares.reduce((sum, value) => sum + value, 0);
+    const remainders = items.map((item, index) => ({ index, value: (BigInt(parcel.chargeCents) * item.weight) % total })).sort((a, b) => a.value === b.value ? a.index - b.index : (a.value > b.value ? -1 : 1));
+    for (let i = 0; i < remainder; i++) shares[remainders[i].index]++;
+    items.forEach(({ line, item, weight }, index) => {
+      item.couriered = true;
+      item.courierCostCents += parcel.chargeCents;
+      item.courierAllocatedCents += shares[index];
+      item.courierAllocationBasis = item.courierAllocationBasis === parcel.allocationBasis ? parcel.allocationBasis : 'mixed';
+      parcel.allocations.push({ stockItemId: item.id, description: item.description, quantity: line.quantity, allocatedCents: shares[index], allocationBasis: parcel.allocationBasis, allocationWeight: Number(weight) });
+    });
+    void now;
+  }
+
+  private refreshMockShipment(shipment: PurchaseShipment): void {
+    const parcels = shipment.parcels;
+    shipment.chargeCents = parcels.reduce((sum, parcel) => sum + parcel.chargeCents, 0);
+    const bases = new Set(parcels.map((parcel) => parcel.allocationBasis));
+    shipment.allocationBasis = bases.size > 1 ? 'mixed' : parcels[0]?.allocationBasis || 'value';
+    const statuses = parcels.map((parcel) => parcel.status);
+    if (statuses.every((status) => status === 'delivered')) shipment.status = 'delivered';
+    else if (statuses.every((status) => status === 'cancelled')) shipment.status = 'cancelled';
+    else if (statuses.includes('exception') || statuses.includes('cancelled')) shipment.status = 'exception';
+    else if (statuses.includes('in_transit')) shipment.status = 'in_transit';
+    else shipment.status = 'booked';
+    shipment.deliveredAt = shipment.status === 'delivered'
+      ? parcels.map((parcel) => parcel.deliveredAt).filter((value): value is string => !!value).sort().at(-1) || null
+      : null;
+    const aggregate = new Map<string, PurchaseShipment['allocations'][number]>();
+    for (const parcel of parcels) for (const allocation of parcel.allocations) {
+      const existing = aggregate.get(allocation.stockItemId);
+      if (existing) {
+        existing.quantity += allocation.quantity;
+        existing.allocatedCents += allocation.allocatedCents;
+        existing.allocationWeight += allocation.allocationWeight;
+        if (existing.allocationBasis !== allocation.allocationBasis) existing.allocationBasis = 'mixed';
+      } else aggregate.set(allocation.stockItemId, { ...allocation });
+    }
+    shipment.allocations = [...aggregate.values()];
   }
 
 
