@@ -165,3 +165,10 @@ Verified through the actual Purchases UI:
 - Stopped the isolated preview and Edge profile again. A second isolated integrity scan reported **0 findings**. The configured experimental app remained on port 8080 and returned HTTP 200; only port 8080 remained listening among the test ports.
 
 Evidence: `supplier-overpayment-rejected-ui.json`, `create-voidable-invoice.json`, `third-invoice-ui-loaded.json`, `void-invoice-form-open.json` and `reasoned-invoice-void-ui.json` in the same Evidence directory. The procurement acceptance item remains open for UI-level idempotent retries, narrow-width batch allocation, keyboard/assistive-technology review and complete courier shipment/delivery acceptance.
+
+
+### Combined-remittance form narrow-width acceptance (2026-12-18)
+
+A further synthetic unpaid supplier invoice was added to the isolated supplier account to expose at least two outstanding invoices in the combined-remittance form. In Edge at 390x844, the actual **Allocate one supplier remittance** panel rendered with the document/body width exactly 390px and no page-level horizontal overflow. Its two wide tables (560px and 620px) remained within horizontally scrollable containers (292px and 256px available widths respectively). Both allocation fields retained explicit accessible names identifying their invoice numbers. Cancelling the form closed it without posting a remittance or changing invoice balances. The isolated executable was stopped afterward and the database integrity scan again reported **0 findings**; configured port 8080 remained listening and returned HTTP 200.
+
+Evidence: `batch-form-mobile-390.json` and `batch-form-mobile-cancel.json` in the isolated Evidence directory. This verifies responsive containment, not full keyboard or screen-reader acceptance.
