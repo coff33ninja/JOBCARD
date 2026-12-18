@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
+import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 import { Client, Doc, StockItem, StockSource, StockAllocation, StockAdjustment, StockAdjustmentKind, Supplier, StockReservation, StockReservationInput, StockSerial, StockSerialEventType } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
@@ -39,6 +40,7 @@ function createIntakeIdempotencyKey(): string {
 
 export const InventoryView: React.FC = () => {
   const api = getApiClient();
+  const { confirm, dialog: confirmationDialog } = useConfirmAction();
   const [items, setItems] = useState<StockItem[]>([]);
   const [allocations, setAllocations] = useState<StockAllocation[]>([]);
   const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
@@ -229,7 +231,7 @@ export const InventoryView: React.FC = () => {
       setError('Enter a reason before reversing this stock allocation.');
       return;
     }
-    if (!window.confirm(`Reverse ${allocation.quantity} × ${allocation.itemDescription} from ${allocation.clientName}'s draft invoice? This restores stock and removes the exact stock charges.`)) return;
+    if (!(await confirm({ title: 'Reverse stock allocation?', message: `Reverse ${allocation.quantity} × ${allocation.itemDescription} from ${allocation.clientName}'s draft invoice? This restores stock and removes the exact stock charges.`, confirmLabel: 'Reverse allocation', isDestructive: true }))) return;
     setSaving(true);
     setError('');
     setNotice('');
@@ -256,7 +258,7 @@ export const InventoryView: React.FC = () => {
     }
     if (!reason) { setError('Enter a reason for the stock adjustment.'); return; }
     const quantityDelta = kind === 'stock_count' ? entered : -entered;
-    if (!window.confirm(`Record ${kind.replace('_', ' ')} adjustment of ${quantityDelta > 0 ? '+' : ''}${quantityDelta} for ${item.description}?`)) return;
+    if (!(await confirm({ title: 'Confirm stock adjustment?', message: `Record ${kind.replace('_', ' ')} adjustment of ${quantityDelta > 0 ? '+' : ''}${quantityDelta} for ${item.description}?`, confirmLabel: 'Apply adjustment', isDestructive: true }))) return;
     setSaving(true); setError(''); setNotice('');
     try {
       const result = await api.adjustStock(item.id, { kind, quantityDelta, reason, idempotencyKey: createIntakeIdempotencyKey() });
@@ -301,7 +303,7 @@ export const InventoryView: React.FC = () => {
   };
 
   const handleConvertReservation = async (reservation:StockReservation) => {
-    if(!window.confirm(`Convert ${reservation.quantity} × ${reservation.itemDescription} into ${reservation.clientName}'s draft invoice?`))return;
+    if (!(await confirm({ title: 'Convert stock reservation?', message: `Convert ${reservation.quantity} × ${reservation.itemDescription} into ${reservation.clientName}'s draft invoice?`, confirmLabel: 'Convert reservation' }))) return;
     const key=reservationConversionKeys[reservation.id]||createIntakeIdempotencyKey();
     setReservationConversionKeys((current)=>({...current,[reservation.id]:key}));
     setSaving(true);setError('');setNotice('');
@@ -809,6 +811,7 @@ export const InventoryView: React.FC = () => {
           </div>
         )}
       </section>
+      {confirmationDialog}
     </div>
   );
 };
