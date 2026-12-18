@@ -172,3 +172,17 @@ Evidence: `supplier-overpayment-rejected-ui.json`, `create-voidable-invoice.json
 A further synthetic unpaid supplier invoice was added to the isolated supplier account to expose at least two outstanding invoices in the combined-remittance form. In Edge at 390x844, the actual **Allocate one supplier remittance** panel rendered with the document/body width exactly 390px and no page-level horizontal overflow. Its two wide tables (560px and 620px) remained within horizontally scrollable containers (292px and 256px available widths respectively). Both allocation fields retained explicit accessible names identifying their invoice numbers. Cancelling the form closed it without posting a remittance or changing invoice balances. The isolated executable was stopped afterward and the database integrity scan again reported **0 findings**; configured port 8080 remained listening and returned HTTP 200.
 
 Evidence: `batch-form-mobile-390.json` and `batch-form-mobile-cancel.json` in the isolated Evidence directory. This verifies responsive containment, not full keyboard or screen-reader acceptance.
+
+
+### Combined-remittance UI retry and idempotency acceptance (2026-12-18)
+
+A second remittance attempt exercised the actual UI retry path under a simulated network failure. The isolated supplier account had two outstanding invoices: `E2E-SUP-INV-2` and `E2E-SUP-INV-4`.
+
+- Entered R500 and R200 allocations, then attempted to post the R700 remittance.
+- The browser request was deliberately failed before it reached the local API. The UI displayed **Failed to fetch**, kept the allocation form open, and did not create a remittance.
+- Clicked **Post remittance & allocations** again without changing the form. Captured request data confirmed the retry used the exact same Idempotency-Key and byte-identical JSON payload as the failed attempt.
+- The retry succeeded. The UI displayed one R700 remittance with the two expected allocations; invoice 2's net paid amount became R1,750 and its outstanding balance R550.
+- Replayed the exact successful POST with the same Idempotency-Key. The API returned the existing batch ID; supplier batch count remained 2 before/after replay, proving no duplicate batch or child payments were created.
+- Stopped the isolated executable and Edge profile. The final integrity scan again reported **0 findings**. The configured experimental port 8080 remained listening and returned HTTP 200; ports 18100 and 9223 were not left listening.
+
+Evidence: `batch-ui-idempotent-retry.json`. This directly verifies the combined-remittance UI retains its idempotency key after a network failure and safely retries unchanged input. Equivalent UI retry walkthroughs for individual payments, payment reversals and credit notes remain open; backend/API regression tests cover their idempotency contracts.
