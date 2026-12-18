@@ -186,3 +186,29 @@ test('MockApi reserves supplier returns, releases rejected goods and preserves s
   assert.equal(history[0].events.length, 4);
   await assert.rejects(api.setSupplierReturnStatus(first.id, 'approved', 'Invalid rewind'), /transition/i);
 });
+
+test('MockApi reserves customer stock, expires holds, releases stock and converts atomically to allocation', async () => {
+  const api = new MockApi(undefined, '2026-11-08');
+  const client = await api.createClient({ name: 'Reservation Client' });
+  const [item] = await api.createStockIntake({ source: 'on_hand', supplier: '', couriered: false, courierCostCents: 0, items: [{ description: 'Reservation SSD', quantity: 5, unitCostCents: 10000, markupPercent: 9 }] });
+  const first = await api.createStockReservation({ stockItemId: item.id, clientId: client.id, quantity: 3, reason: 'Client accepted quote' }, 'stock-reservation-mock-001');
+  const replay = await api.createStockReservation({ stockItemId: item.id, clientId: client.id, quantity: 3, reason: 'Client accepted quote' }, 'stock-reservation-mock-001');
+  assert.equal(first.id, replay.id);
+  assert.equal((await api.listStockItems())[0].quantityAvailable, 2);
+  await assert.rejects(api.allocateStock(item.id, client.id, 3), /available stock/i);
+  await api.setStockReservationStatus(first.id, 'released', 'Client postponed repair');
+  assert.equal((await api.listStockItems())[0].quantityAvailable, 5);
+  const conversionHold = await api.createStockReservation({ stockItemId: item.id, clientId: client.id, quantity: 2, reason: 'Part reserved for repair' }, 'stock-reservation-mock-002');
+  const converted = await api.convertStockReservation(conversionHold.id, 'stock-reservation-convert-mock-001');
+  assert.equal(converted.reservation.status, 'converted');
+  assert.ok(converted.reservation.allocationId);
+  assert.equal(converted.allocation.item.quantityAvailable, 3);
+  const conversionReplay = await api.convertStockReservation(conversionHold.id, 'stock-reservation-convert-mock-001');
+  assert.equal(conversionReplay.reservation.allocationId, converted.reservation.allocationId);
+  assert.equal((await api.listStockAllocations()).length, 1);
+  const expiry = await api.createStockReservation({ stockItemId: item.id, clientId: client.id, quantity: 1, reason: 'Temporary hold', expiresAt: new Date(Date.now() + 1100).toISOString() }, 'stock-reservation-mock-003');
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const history = await api.listStockReservations();
+  assert.equal(history.find((row) => row.id === expiry.id)?.status, 'expired');
+  assert.equal((await api.listStockItems())[0].quantityAvailable, 3);
+});

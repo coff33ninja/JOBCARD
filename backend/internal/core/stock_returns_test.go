@@ -28,7 +28,7 @@ func TestSupplierReturnLedgerAndStatusEventsAreImmutable(t *testing.T) {
 	if err == nil {
 		t.Fatal("stock adjustment reduced inventory below supplier-return reservation")
 	}
-	if appError, ok := err.(*AppError); !ok || appError.Code != "STOCK_RESERVED_FOR_RETURN" {
+	if appError, ok := err.(*AppError); !ok || appError.Code != "STOCK_RESERVED" {
 		t.Fatalf("unexpected reserved-stock adjustment error: %v", err)
 	}
 	if _, err := svc.DB.Exec("UPDATE stock_returns SET reason='tampered' WHERE id=?", ret.ID); err == nil {

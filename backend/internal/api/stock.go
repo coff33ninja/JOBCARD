@@ -87,6 +87,56 @@ func (s *Server) listStockAdjustments(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, adjustments)
 }
 
+func (s *Server) listStockReservations(w http.ResponseWriter, _ *http.Request) {
+	values, err := s.Svc.ListStockReservations()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) createStockReservation(w http.ResponseWriter, r *http.Request) {
+	var input core.StockReservationInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	input.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	value, err := s.Svc.CreateStockReservation(input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) setStockReservationStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Status core.StockReservationStatus `json:"status"`
+		Note   string                      `json:"note"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.SetStockReservationStatus(r.PathValue("id"), input.Status, input.Note)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) convertStockReservation(w http.ResponseWriter, r *http.Request) {
+	value, err := s.Svc.ConvertStockReservation(r.PathValue("id"), r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
 func (s *Server) listStockAllocations(w http.ResponseWriter, _ *http.Request) {
 	allocations, err := s.Svc.ListStockAllocations()
 	if err != nil {

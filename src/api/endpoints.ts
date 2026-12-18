@@ -440,6 +440,10 @@ export const ENDPOINTS: EndpointDefinition[] = [
     doc: 'docs/api/stock/list.md',
     summary: 'List stock intake entries and available quantities',
   },
+  { method:'GET',path:'/stock/reservations',clientMethod:'listStockReservations',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-list.md',summary:'List customer stock reservations and immutable status history' },
+  { method:'POST',path:'/stock/reservations',clientMethod:'createStockReservation',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-create.md',summary:'Reserve available stock for a client or job card' },
+  { method:'POST',path:'/stock/reservations/:id/status',clientMethod:'setStockReservationStatus',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-release.md',summary:'Release an active customer stock reservation' },
+  { method:'POST',path:'/stock/reservations/:id/convert',clientMethod:'convertStockReservation',mcpTool:'not_exposed',doc:'docs/api/stock/reservations-convert.md',summary:'Convert a customer stock reservation into an invoice allocation' },
   {
     method: 'GET',
     path: '/stock/allocations',

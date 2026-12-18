@@ -16,6 +16,7 @@ import {
   DashboardSummary,
   DocumentRevision,
   StockAllocationResult,
+  StockReservation, StockReservationInput, StockReservationStatus, StockReservationConversionResult,
   StockAllocation,
   StockAllocationReversalResult,
   StockAdjustmentInput,
@@ -120,6 +121,9 @@ export class MockApi implements ApiClient {
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly stockAdjustmentIdempotency = new Map<string, { fingerprint: string; result: StockAdjustmentResult }>();
   private stockAdjustments: StockAdjustment[] = [];
+  private stockReservations: StockReservation[] = [];
+  private readonly stockReservationIdempotency = new Map<string, { fingerprint: string; reservationId: string }>();
+  private readonly stockReservationConversionKeys = new Map<string,string>();
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
   private readonly services: CatalogueService[] = this.serviceCatalogue.services;
   private readonly serviceCategories: ServiceCategory[] = this.serviceCatalogue.categories;
@@ -273,11 +277,86 @@ export class MockApi implements ApiClient {
   }
 
 
+  async listStockReservations(): Promise<StockReservation[]> {
+    const now=Date.now();
+    for(const reservation of this.stockReservations){
+      if(reservation.status==='reserved'&&reservation.expiresAt&&Date.parse(reservation.expiresAt)<=now){
+        reservation.status='expired';reservation.updatedAt=new Date().toISOString();
+        const item=this.stockItems.find(row=>row.id===reservation.stockItemId);
+        if(item)item.quantityAvailable+=reservation.quantity;
+        reservation.events.push({id:'mock-reservation-event-'+this.nextMockId++,fromStatus:'reserved',toStatus:'expired',note:'Reservation expiry reached',occurredAt:reservation.updatedAt});
+      }
+    }
+    return JSON.parse(JSON.stringify(this.stockReservations));
+  }
+
+  async createStockReservation(input:StockReservationInput,idempotencyKey:string):Promise<StockReservation>{
+    await this.listStockReservations();
+    const key=idempotencyKey.trim();
+    if(key!==idempotencyKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(key))throw new ApiError(400,'VALIDATION_FAILED','A valid Idempotency-Key is required');
+    const normalized={...input,stockItemId:input.stockItemId.trim(),clientId:input.clientId.trim(),jobCardId:input.jobCardId?.trim()||'',reason:input.reason.trim(),expiresAt:input.expiresAt||''};
+    if(!normalized.stockItemId||!normalized.clientId||!Number.isInteger(normalized.quantity)||normalized.quantity<1||!normalized.reason||normalized.reason.length>300)throw new ApiError(400,'VALIDATION_FAILED','A stock item, client, positive quantity and reason are required');
+    if(normalized.expiresAt&&(!Number.isFinite(Date.parse(normalized.expiresAt))||Date.parse(normalized.expiresAt)<=Date.now()))throw new ApiError(400,'VALIDATION_FAILED','Reservation expiry must be in the future');
+    const fingerprint=JSON.stringify(normalized);
+    const previous=this.stockReservationIdempotency.get(key);
+    if(previous){if(previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_KEY_REUSED','This Idempotency-Key was already used for a different reservation');const existing=this.stockReservations.find(row=>row.id===previous.reservationId);if(!existing)throw new ApiError(409,'IDEMPOTENCY_TARGET_DELETED','Original reservation no longer exists');return JSON.parse(JSON.stringify(existing));}
+    const item=this.stockItems.find(row=>row.id===normalized.stockItemId);
+    const client=this.clients.find(row=>row.id===normalized.clientId&&!this.archivedClientIds.has(row.id));
+    if(!item)throw new ApiError(404,'NOT_FOUND','Stock item not found');
+    if(!client)throw new ApiError(404,'NOT_FOUND','Active client not found');
+    if(normalized.quantity>item.quantityAvailable)throw new ApiError(409,'INSUFFICIENT_AVAILABLE_STOCK','Reservation quantity exceeds available stock');
+    if(normalized.jobCardId){const job=this.documents.find(row=>row.id===normalized.jobCardId&&row.type==='jobcard'&&row.clientId===client.id);if(!job)throw new ApiError(400,'VALIDATION_FAILED','Job card must belong to the selected client');}
+    const now=new Date().toISOString();
+    const value:StockReservation={id:'mock-stock-reservation-'+this.nextMockId++,stockItemId:item.id,itemDescription:item.description,clientId:client.id,clientName:client.name,jobCardId:normalized.jobCardId||null,jobCardNumber:normalized.jobCardId?this.documents.find(row=>row.id===normalized.jobCardId)?.number||null:null,quantity:normalized.quantity,reason:normalized.reason,expiresAt:normalized.expiresAt||null,status:'reserved',allocationId:null,createdAt:now,updatedAt:now,events:[{id:'mock-reservation-event-'+this.nextMockId++,fromStatus:null,toStatus:'reserved',note:'Reserved for '+normalized.reason,occurredAt:now}]};
+    item.quantityAvailable-=normalized.quantity;
+    this.stockReservations.unshift(value);
+    this.stockReservationIdempotency.set(key,{fingerprint,reservationId:value.id});
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  async setStockReservationStatus(id:string,status:StockReservationStatus,note:string):Promise<StockReservation>{
+    await this.listStockReservations();
+    const reservation=this.stockReservations.find(row=>row.id===id);
+    if(!reservation)throw new ApiError(404,'NOT_FOUND','Stock reservation not found');
+    if(status!=='released'||!note.trim()||note.trim().length>1000)throw new ApiError(400,'VALIDATION_FAILED','Only release with a note is available');
+    if(reservation.status==='released'&&reservation.events.at(-1)?.note===note.trim())return JSON.parse(JSON.stringify(reservation));
+    if(reservation.status!=='reserved')throw new ApiError(409,'RESERVATION_NOT_ACTIVE','Only an active reservation can be released');
+    const item=this.stockItems.find(row=>row.id===reservation.stockItemId);
+    if(item)item.quantityAvailable+=reservation.quantity;
+    const previous=reservation.status;reservation.status='released';reservation.updatedAt=new Date().toISOString();
+    reservation.events.push({id:'mock-reservation-event-'+this.nextMockId++,fromStatus:previous,toStatus:'released',note:note.trim(),occurredAt:reservation.updatedAt});
+    return JSON.parse(JSON.stringify(reservation));
+  }
+
+  async convertStockReservation(id:string,idempotencyKey:string):Promise<StockReservationConversionResult>{
+    await this.listStockReservations();
+    const reservation=this.stockReservations.find(row=>row.id===id);
+    if(!reservation)throw new ApiError(404,'NOT_FOUND','Stock reservation not found');
+    if(reservation.status==='converted'){
+      if(this.stockReservationConversionKeys.get(id)!==idempotencyKey)throw new ApiError(409,'RESERVATION_NOT_ACTIVE','Reservation was already converted with a different idempotency key');
+      const allocation=await this.allocateStock(reservation.stockItemId,reservation.clientId,reservation.quantity,idempotencyKey);
+      return {reservation:JSON.parse(JSON.stringify(reservation)),allocation};
+    }
+    if(reservation.status!=='reserved')throw new ApiError(409,'RESERVATION_NOT_ACTIVE','Only an active reservation can be converted');
+    const item=this.stockItems.find(row=>row.id===reservation.stockItemId);
+    if(!item)throw new ApiError(404,'NOT_FOUND','Stock item not found');
+    item.quantityAvailable+=reservation.quantity;
+    let allocation:StockAllocationResult;
+    try{allocation=await this.allocateStock(reservation.stockItemId,reservation.clientId,reservation.quantity,idempotencyKey);}
+    catch(error){item.quantityAvailable-=reservation.quantity;throw error;}
+    const matched=this.stockAllocations.filter(row=>row.itemId===reservation.stockItemId&&row.clientId===reservation.clientId&&row.quantity===reservation.quantity).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];
+    const previous=reservation.status;reservation.status='converted';reservation.allocationId=matched?.id||null;this.stockReservationConversionKeys.set(id,idempotencyKey);reservation.updatedAt=new Date().toISOString();
+    reservation.events.push({id:'mock-reservation-event-'+this.nextMockId++,fromStatus:previous,toStatus:'converted',note:'Converted to stock allocation',occurredAt:reservation.updatedAt});
+    return {reservation:JSON.parse(JSON.stringify(reservation)),allocation};
+  }
+
   async listStockItems(): Promise<StockItem[]> {
+    await this.listStockReservations();
     return JSON.parse(JSON.stringify(this.stockItems));
   }
 
   async adjustStock(itemId: string, input: StockAdjustmentInput): Promise<StockAdjustmentResult> {
+    await this.listStockReservations();
     const reason = input.reason.trim();
     const fingerprint = JSON.stringify({ itemId, kind: input.kind, quantityDelta: input.quantityDelta, reason });
     const previous = this.stockAdjustmentIdempotency.get(input.idempotencyKey);
@@ -291,11 +370,13 @@ export class MockApi implements ApiClient {
     if (!reason || reason.length > 300 || !input.idempotencyKey) throw new ApiError(400, 'VALIDATION_FAILED', 'A reason and idempotency key are required');
     const after = item.quantityReceived + input.quantityDelta;
     const allocated = this.stockAllocations.filter((entry) => entry.itemId === itemId && !entry.reversedAt).reduce((sum, entry) => sum + entry.quantity, 0);
-    if (after < allocated) throw new ApiError(409, 'STOCK_ALREADY_ALLOCATED', 'The adjustment cannot reduce on-hand stock below quantities already allocated to clients');
+    const reservedCustomers=this.stockReservations.filter((entry)=>entry.stockItemId===itemId&&entry.status==='reserved').reduce((sum,entry)=>sum+entry.quantity,0);
+    const reservedReturns=this.supplierReturns.filter((entry)=>entry.stockItemId===itemId&&['requested','approved'].includes(entry.status)).reduce((sum,entry)=>sum+entry.quantity,0);
+    if (after < allocated+reservedCustomers+reservedReturns) throw new ApiError(409, 'STOCK_RESERVED', 'The adjustment cannot reduce on-hand stock below quantities already allocated or reserved');
     if (after < 0) throw new ApiError(409, 'INSUFFICIENT_STOCK', 'The adjustment would make on-hand stock negative');
     const adjustment = { id: 'stock-adjustment-' + (++this.nextMockId), stockItemId: itemId, kind: input.kind, quantityDelta: input.quantityDelta, quantityBefore: item.quantityReceived, quantityAfter: after, reason, createdAt: new Date().toISOString() };
     item.quantityReceived = after;
-    item.quantityAvailable = after - allocated;
+    item.quantityAvailable = after - allocated - reservedCustomers - reservedReturns;
     this.stockAdjustments.unshift(adjustment);
     const result: StockAdjustmentResult = { adjustment, item: JSON.parse(JSON.stringify(item)) };
     this.stockAdjustmentIdempotency.set(input.idempotencyKey, { fingerprint, result: JSON.parse(JSON.stringify(result)) });
@@ -1412,6 +1493,7 @@ export class MockApi implements ApiClient {
   }
 
   async createSupplierReturn(input: SupplierReturnInput, idempotencyKey: string): Promise<SupplierReturn> {
+    await this.listStockReservations();
     const key=idempotencyKey.trim();
     if(!key||key!==idempotencyKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400,'VALIDATION_FAILED','A valid Idempotency-Key is required');
     const normalized={...input,stockItemId:input.stockItemId.trim(),supplierInvoiceId:input.supplierInvoiceId?.trim()||'',reason:input.reason.trim()};

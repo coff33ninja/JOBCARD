@@ -16,6 +16,7 @@ import {
   DocumentRevision,
   ClientDuplicateMatch,
   StockAllocationResult,
+  StockReservation, StockReservationInput, StockReservationStatus, StockReservationConversionResult,
   StockAllocation,
   StockAllocationReversalResult,
   StockAdjustmentInput,
@@ -137,6 +138,10 @@ export interface ApiClient {
   getContractDocumentFile(id: string): Promise<Blob>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
+  listStockReservations(): Promise<StockReservation[]>;
+  createStockReservation(input: StockReservationInput, idempotencyKey: string): Promise<StockReservation>;
+  setStockReservationStatus(id: string, status: StockReservationStatus, note: string): Promise<StockReservation>;
+  convertStockReservation(id: string, idempotencyKey: string): Promise<StockReservationConversionResult>;
   adjustStock(itemId: string, input: StockAdjustmentInput): Promise<StockAdjustmentResult>;
   listStockAdjustments(): Promise<StockAdjustment[]>;
   listStockAllocations(): Promise<StockAllocation[]>;

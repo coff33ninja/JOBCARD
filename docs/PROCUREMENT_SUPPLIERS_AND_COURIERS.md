@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migrations v21-v34 provide supplier/courier master data, purchase orders, partial/complete receiving, multi-parcel shipment tracking, selectable value/quantity/weight/equal landed-cost allocation, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents/payment proofs, immutable supplier invoice-line reconciliation, immutable supplier payment batches with multi-invoice allocations, append-only stock adjustments, and supplier returns with reserved stock and credit-note reconciliation. Supplier, courier, courier-service, purchase, shipment, parcel, invoice, payment, batch, reversal, credit-note, reconciliation, stock-adjustment and supplier-return APIs are implemented with audit coverage. Purchases includes order editing, receiving, courier tracking, invoice/payment management and the supplier return lifecycle. Inventory supports stock write-offs, physical count corrections and immutable adjustment history. Supplier returns reserve stock, record dispatch/acceptance/rejection, restore returned goods and link existing supplier credit notes. Still missing: customer stock reservations and serial/warranty tracking.
+Status: partially implemented. Migrations v21-v35 provide supplier/courier master data, purchase orders, partial/complete receiving, multi-parcel shipment tracking, selectable value/quantity/weight/equal landed-cost allocation, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents/payment proofs, immutable supplier invoice-line reconciliation, immutable supplier payment batches with multi-invoice allocations, append-only stock adjustments, supplier returns with reserved stock and credit-note reconciliation, and customer stock reservations with expiry and conversion to invoice allocation. Supplier, courier, courier-service, purchase, shipment, parcel, invoice, payment, batch, reversal, credit-note, reconciliation, stock-adjustment, supplier-return and stock-reservation APIs are implemented with audit coverage. Purchases includes order editing, receiving, courier tracking, invoice/payment management and the supplier return lifecycle. Inventory supports stock write-offs, physical count corrections, customer reservations, conversion/release and immutable history. Still missing: serial/warranty tracking and complete browser acceptance.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -19,8 +19,10 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 | `supplier_payment_batches` / `supplier_payment_allocations` | Supplier remittance date, total, method/reference, child payments, target invoices and allocated cents | Immutable batch and allocations; each child remains a normal per-invoice payment with its own proof and reversal history |
 | `stock_intakes` | `source`, `supplier` text snapshot, nullable `supplier_id`, `couriered`, `courier_cost_cents`, `created_at` | Legacy names backfilled and new purchases linked; one courier charge for the whole intake |
 | `stock_items` | `description`, `quantity_received`, `unit_cost_cents`, `markup_percent` 8ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ10, `courier_allocated_cents` | No serial, no reorder level, no category; supplier is inherited from intake |
-| `stock_allocations` | `item_id`, `client_id`, `quantity`, `courier_cost_cents`, `invoice_id` | Client reservation before allocation remains future work |
-| `stock_adjustments` | Stock item, adjustment kind, signed quantity delta, before/after quantities, reason, idempotency fingerprint and timestamp | Append-only migration v33 ledger; blocks write-offs below active allocations and supplier-return reservations |
+| `stock_allocations` | `item_id`, `client_id`, `quantity`, `courier_cost_cents`, `invoice_id`, nullable `reservation_id` | Migration v35 links a converted client reservation to its resulting allocation |
+| `stock_adjustments` | Stock item, adjustment kind, signed quantity delta, before/after quantities, reason, idempotency fingerprint and timestamp | Append-only migration v33 ledger; blocks write-offs below active allocations, supplier-return reservations and customer reservations |
+| `stock_reservations` | Stock item, client, optional job card, quantity, reason, optional expiry, status, idempotency fingerprint | Migration v35; reserved quantity is unavailable to all other allocations and supplier returns; convert/release/expire are guarded |
+| `stock_reservation_events` | Reservation, from/to status, note and timestamp | Migration v35 append-only status and expiry history |
 | `stock_returns` | Stock item, supplier, optional supplier invoice, quantity, estimated credit, reason, lifecycle status, idempotency fingerprint | Migration v34; requested/approved quantities reserve stock, dispatch removes on-hand quantity, rejection restores stock |
 | `stock_return_events` / `stock_return_credit_links` | Append-only status events and one-to-one supplier credit-note reconciliation | Migration v34; status transitions and supplier/credit-note relationships are database-guarded |
 | `stock_invoice_links` | `client_id` PK, `invoice_id` | One open draft per client |
@@ -231,80 +233,29 @@ CREATE TABLE IF NOT EXISTS purchase_costs(
 
 Keep `shipments.cost_cents` as the freight convenience field and mirror it into `purchase_costs(kind='freight')`. One of the two should be authoritative; making `purchase_costs` authoritative is cleaner.
 
-### 2.6 Stock adjustments
+### 2.6 Stock adjustments (implemented migration v33)
 
-Damaged, used-for-testing, returned, or counted-short stock.
+The append-only `stock_adjustments` ledger stores the stock item, adjustment kind, signed quantity delta, quantity before/after, required reason, idempotency key/fingerprint and timestamp. Supported kinds are `damaged`, `lost`, `internal_use` and `stock_count`. Write-off kinds require negative deltas; physical count corrections may be positive or negative. Database guards prevent negative on-hand quantity or reductions below active client allocations, supplier-return reservations and customer reservations. Original intake quantities remain unchanged as purchase history.
 
-```sql
-CREATE TABLE IF NOT EXISTS stock_adjustments(
-  id            TEXT PRIMARY KEY,
-  item_id       TEXT NOT NULL REFERENCES stock_items(id),
-  quantity_delta INTEGER NOT NULL CHECK(quantity_delta <> 0),
-  reason        TEXT NOT NULL CHECK(reason IN
-                  ('damaged','lost','internal_use','stock_count','supplier_return',
-                   'warranty_replacement','correction')),
-  note          TEXT NOT NULL DEFAULT '',
-  created_at    TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_stock_adjustments_item ON stock_adjustments(item_id);
-```
+Effective on-hand becomes `received + sum(adjustments) - dispatched supplier returns`. Available quantity is effective on-hand minus active client allocations, requested/approved supplier returns and active customer reservations. Reservations with an expired timestamp stop reducing available quantity and are transitioned to expired with an audit event when reservation history is loaded.
 
-Available quantity becomes `received - allocated + sum(adjustments)`. No existing column changes, so the current `ListStockItems` query gains one `COALESCE` subquery.
+### 2.7 Serials and warranty (planned migration v36)
 
-### 2.7 Serials and warranty
+Serial tracking remains the next inventory increment. It will be optional per stock item so bulk consumables do not need artificial serial records. The planned model must support unique serial numbers, allocation linkage, warranty dates/terms, supplier RMA, repair and replacement history. No serial or warranty data is currently being inferred from ordinary stock descriptions.
 
-```sql
-CREATE TABLE IF NOT EXISTS stock_serials(
-  id            TEXT PRIMARY KEY,
-  item_id       TEXT NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
-  serial_number TEXT NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'available'
-                  CHECK(status IN ('available','allocated','returned','failed')),
-  allocation_id TEXT REFERENCES stock_allocations(id),
-  warranty_until TEXT,
-  notes         TEXT NOT NULL DEFAULT '',
-  created_at    TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_serials_unique ON stock_serials(item_id, serial_number);
-```
+### 2.8 Supplier returns (implemented migration v34)
 
-Only needed for items where a serial exists. A bulk cable intake simply has no rows here.
+The implemented schema uses `stock_returns`, `stock_return_events` and `stock_return_credit_links`. A return references a purchased stock item and supplier, optionally references the exact supplier invoice/purchase, and records quantity, estimated credit value, reason, idempotency fingerprint and lifecycle status.
 
-### 2.8 Supplier returns
+Lifecycle: `requested → approved → dispatched → accepted → credited`, with cancellation before dispatch and rejection after dispatch. Requested/approved quantities reserve available stock; dispatch reduces effective on-hand stock; rejection restores the goods to inventory. Status events and credit links are append-only. A matching existing supplier credit note can be linked once the supplier accepts the return. The Purchases view exposes the lifecycle and history. Courier waybill-level outbound return tracking remains a future enhancement; the dispatch event note is currently the operational dispatch record.
 
-```sql
-CREATE TABLE IF NOT EXISTS supplier_returns(
-  id             TEXT PRIMARY KEY,
-  supplier_id    TEXT NOT NULL REFERENCES suppliers(id),
-  purchase_id    TEXT REFERENCES purchases(id),
-  item_id        TEXT REFERENCES stock_items(id),
-  quantity       INTEGER NOT NULL CHECK(quantity > 0),
-  reason         TEXT NOT NULL DEFAULT '',
-  credit_cents   INTEGER NOT NULL DEFAULT 0 CHECK(credit_cents >= 0),
-  credit_received_at TEXT,
-  status         TEXT NOT NULL DEFAULT 'open'
-                   CHECK(status IN ('open','sent','credited','rejected')),
-  created_at     TEXT NOT NULL
-);
-```
+### 2.9 Customer stock reservations (implemented migration v35)
 
-### 2.9 Optional: reservation before allocation
+The implemented schema uses `stock_reservations` and `stock_reservation_events`, with a nullable `stock_allocations.reservation_id` link. A reservation belongs to a stock item and active client, and may optionally reference a job card. It records quantity, reason, optional RFC3339 expiry, status and idempotency fingerprint.
 
-`allocate_stock` currently moves stock straight onto a draft invoice. If a part is ordered for a specific job and must not be sold to someone else, reserve it:
+Statuses are `reserved`, `converted`, `released` and `expired`. Active reservations reduce available-to-promise stock but do not change on-hand quantity or create an invoice. Release restores availability. Expiry automatically releases availability and appends an event when reservation history is read. Conversion creates the normal stock allocation and draft invoice line in one transaction, links the allocation to the reservation, and cannot double-allocate on retry. The Inventory view exposes reservation creation, expiry, release, conversion and event history.
 
-```sql
-CREATE TABLE IF NOT EXISTS stock_reservations(
-  id         TEXT PRIMARY KEY,
-  item_id    TEXT NOT NULL REFERENCES stock_items(id),
-  client_id  TEXT NOT NULL REFERENCES clients(id),
-  document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
-  quantity   INTEGER NOT NULL CHECK(quantity > 0),
-  expires_at TEXT,
-  created_at TEXT NOT NULL
-);
-```
-
-Available-to-promise = available ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¹ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ reserved. Allocation consumes the reservation instead of creating a second one.
+Available-to-promise is effective on-hand stock minus active allocations, supplier-return reservations and customer reservations. A reservation is consumed when it is converted into an allocation.
 
 ### 2.10 Link documents to the purchase
 
@@ -479,7 +430,7 @@ Show a "Parts" block: `Ordered 12 Nov ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚
 
 ## 7. Migration
 
-Migrations v21-v34 are registered in the append-only schema migration ledger. Migration v22 creates purchase orders and purchase lines; v23 adds receiving and stock provenance; v24-v32 add shipment, parcel, supplier invoice/payment and landed-cost workflows; v33 adds append-only stock adjustments; v34 adds supplier returns, stock reservations and credit-note reconciliation. These are additive migrations and preserve legacy intake/stock rows. The markup CHECK relaxation remains a separate planned table rebuild and must be backed up and tested before use.
+Migrations v21-v35 are registered in the append-only schema migration ledger. Migration v22 creates purchase orders and purchase lines; v23 adds receiving and stock provenance; v24-v32 add shipment, parcel, supplier invoice/payment and landed-cost workflows; v33 adds append-only stock adjustments; v34 adds supplier returns and credit-note reconciliation; v35 adds customer stock reservations, expiry, release and atomic conversion to stock allocation. These are additive migrations and preserve legacy intake/stock rows. The markup CHECK relaxation remains a separate planned table rebuild and must be backed up and tested before use.
 
 ---
 
@@ -491,11 +442,13 @@ Migrations v21-v34 are registered in the append-only schema migration ledger. Mi
 4. Receive 1 of 2 ordered units; `quantity_received = 1`, status `partially_received`, and only one `stock_items` row is created.
 5. Adjust stock down by 1 for `damaged`; available quantity drops and the allocation still shows the original cost.
 6. Weight allocation cannot be selected when every shipment line has zero weight.
-7. Reserve 1 unit for a client; a second client cannot allocate it, and the error is `INSUFFICIENT_STOCK`.
+7. Reserve 1 unit for a client or job card; another allocation cannot consume it. Release restores availability; conversion creates exactly one invoice allocation; expiry releases the hold and records an event.
 8. Pass-through courier produces the same total as `INV-2026-001` (R1,894) when replayed against Tertia's costs.
 9. Lizel's battery at R1,181.82 with 10% still sells at R1,300.00.
 10. Existing `stock_items` rows keep their current costs, markups, and available quantities after migration.
 11. A supplier return reserves 1 unit immediately, reduces on-hand stock on dispatch, and restores it if rejected. After acceptance, a matching supplier credit note can be linked exactly once and the financial credit remains in the supplier invoice ledger.
+12. A customer reservation with an expiry is removed from available stock, then automatically expires and releases stock with an immutable event.
+13. Converting a customer reservation creates one allocation and one draft invoice line atomically; retrying with the same key does not duplicate either.
 
 ---
 
@@ -592,7 +545,7 @@ The InventoryView stock-purchase form now loads active supplier master records a
 
 The selected supplier ID is sent with the stock-intake request and persists on the resulting stock item. Browser acceptance against an isolated database selected an existing supplier, recorded a purchase, and verified the stock item retained that exact supplier ID and name. MockApi and real HttpApi contract tests cover explicit supplier-ID linking; mismatch rejection remains covered by the procurement API tests.
 
-Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. The Procurement Purchases tab now integrates order editing, receiving, shipments, supplier invoices, partial/final payments, outstanding balances and void history. Payment reversals/refunds, credit notes, invoice-line reconciliation, returns, stock adjustments/reservations and serial/warranty tracking remain separate increments.
+Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. Migrations v26-v35 add payment reversals/refunds, credit notes, invoice-line reconciliation, multi-invoice remittance, multi-parcel tracking, stock adjustments, supplier returns and customer stock reservations. The Procurement Purchases tab and Inventory view now integrate these workflows. Serial/warranty tracking remains the next inventory increment.
 
 ## Shipment tracking and landed-cost posting: 17 December 2026
 

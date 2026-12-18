@@ -19,6 +19,7 @@ import {
   DocumentRevision,
   ClientDuplicateMatch,
   StockAllocationResult,
+  StockReservation, StockReservationInput, StockReservationStatus, StockReservationConversionResult,
   StockAllocation,
   StockAllocationReversalResult,
   StockAdjustmentInput,
@@ -351,6 +352,13 @@ const StockAllocationSchema = z.object({
 const StockAdjustmentSchema = z.object({ id: z.string(), stockItemId: z.string(), kind: z.enum(['damaged','lost','internal_use','stock_count']), quantityDelta: z.number().int(), quantityBefore: z.number().int(), quantityAfter: z.number().int(), reason: z.string(), createdAt: z.string() });
 
 const StockAdjustmentResultSchema = z.object({ adjustment: StockAdjustmentSchema, item: StockItemSchema });
+const StockReservationStatusSchema = z.enum(['reserved','converted','released','expired']);
+const StockReservationSchema = z.object({
+  id:z.string(),stockItemId:z.string(),itemDescription:z.string(),clientId:z.string(),clientName:z.string(),jobCardId:z.string().nullable(),jobCardNumber:z.string().nullable(),
+  quantity:z.number().int(),reason:z.string(),expiresAt:z.string().nullable(),status:StockReservationStatusSchema,allocationId:z.string().nullable(),createdAt:z.string(),updatedAt:z.string(),
+  events:z.array(z.object({id:z.string(),fromStatus:StockReservationStatusSchema.nullable(),toStatus:StockReservationStatusSchema,note:z.string(),occurredAt:z.string()})),
+});
+const StockReservationConversionResultSchema = z.object({ reservation: StockReservationSchema, allocation: StockAllocationResultSchema });
 
 const StockAllocationReversalResultSchema = z.object({
   allocationId: z.string(), item: StockItemSchema, document: DocSchema, reversedAt: z.string(),
@@ -616,6 +624,22 @@ export class HttpApi implements ApiClient {
     return this.request('/clients', { method: 'GET' }, z.array(ClientSchema));
   }
 
+
+  async listStockReservations(): Promise<StockReservation[]> {
+    return this.request('/stock/reservations', { method: 'GET' }, z.array(StockReservationSchema));
+  }
+
+  async createStockReservation(input: StockReservationInput, idempotencyKey: string): Promise<StockReservation> {
+    return this.request('/stock/reservations', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, StockReservationSchema);
+  }
+
+  async setStockReservationStatus(id: string, status: StockReservationStatus, note: string): Promise<StockReservation> {
+    return this.request('/stock/reservations/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify({ status, note }) }, StockReservationSchema);
+  }
+
+  async convertStockReservation(id: string, idempotencyKey: string): Promise<StockReservationConversionResult> {
+    return this.request('/stock/reservations/' + encodeURIComponent(id) + '/convert', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, StockReservationConversionResultSchema);
+  }
 
   async listStockItems(): Promise<StockItem[]> {
     return this.request('/stock', { method: 'GET' }, z.array(StockItemSchema));

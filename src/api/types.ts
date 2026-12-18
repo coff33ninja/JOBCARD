@@ -696,6 +696,17 @@ export interface StockAdjustmentResult {
   item: StockItem;
 }
 
+export type StockReservationStatus = 'reserved' | 'converted' | 'released' | 'expired';
+export interface StockReservationInput { stockItemId: string; clientId: string; jobCardId?: string; quantity: number; reason: string; expiresAt?: string; }
+export interface StockReservationEvent { id: string; fromStatus: StockReservationStatus | null; toStatus: StockReservationStatus; note: string; occurredAt: string; }
+export interface StockReservation {
+  id: string; stockItemId: string; itemDescription: string; clientId: string; clientName: string;
+  jobCardId: string | null; jobCardNumber: string | null; quantity: number; reason: string;
+  expiresAt: string | null; status: StockReservationStatus; allocationId: string | null;
+  createdAt: string; updatedAt: string; events: StockReservationEvent[];
+}
+export interface StockReservationConversionResult { reservation: StockReservation; allocation: StockAllocationResult; }
+
 export interface StockAllocationResult {
   item: StockItem;
   document: Doc;

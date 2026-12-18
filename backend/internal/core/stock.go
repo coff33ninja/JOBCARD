@@ -372,7 +372,7 @@ SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.courier
             WHEN EXISTS(SELECT 1 FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id) THEN (SELECT MIN(a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)
             ELSE t.courier_allocation_basis END,
        i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,i.weight_grams,
-       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0)-COALESCE(SUM(a.quantity),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('requested','approved')),0),t.created_at
+       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0)-COALESCE(SUM(a.quantity),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('requested','approved')),0)-COALESCE((SELECT SUM(cr.quantity) FROM stock_reservations cr WHERE cr.stock_item_id=i.id AND cr.status='reserved' AND (cr.expires_at IS NULL OR datetime(cr.expires_at)>datetime('now'))),0),t.created_at
 FROM stock_items i
 JOIN stock_intakes t ON t.id=i.intake_id
 LEFT JOIN stock_allocations a ON a.item_id=i.id
@@ -411,6 +411,10 @@ func (s *Service) AllocateStock(itemID, clientID string, quantity int) (StockAll
 
 // AllocateStockWithIdempotency safely replays an identical allocation request after an uncertain response.
 func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity int, idempotencyKey string) (StockAllocationResult, error) {
+	return s.allocateStockWithIdempotency(itemID, clientID, quantity, idempotencyKey, "")
+}
+
+func (s *Service) allocateStockWithIdempotency(itemID, clientID string, quantity int, idempotencyKey, reservationID string) (StockAllocationResult, error) {
 	if quantity < 1 || quantity > 1_000_000 {
 		return StockAllocationResult{}, invalid("Assignment quantity must be between 1 and 1,000,000", map[string]string{"quantity": "Out of range"})
 	}
@@ -422,10 +426,11 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 	fingerprint := ""
 	if key != "" {
 		encoded, err := json.Marshal(struct {
-			ItemID   string `json:"itemId"`
-			ClientID string `json:"clientId"`
-			Quantity int    `json:"quantity"`
-		}{ItemID: itemID, ClientID: clientID, Quantity: quantity})
+			ItemID        string `json:"itemId"`
+			ClientID      string `json:"clientId"`
+			Quantity      int    `json:"quantity"`
+			ReservationID string `json:"reservationId,omitempty"`
+		}{ItemID: itemID, ClientID: clientID, Quantity: quantity, ReservationID: reservationID})
 		if err != nil {
 			return StockAllocationResult{}, fmt.Errorf("encode stock allocation request fingerprint: %w", err)
 		}
@@ -437,15 +442,22 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 		return StockAllocationResult{}, err
 	}
 	defer tx.Rollback()
+	if err := expireDueStockReservations(tx); err != nil {
+		return StockAllocationResult{}, err
+	}
 
 	if key != "" {
 		var existingItemID, existingClientID, existingFingerprint string
 		var existingQuantity int
-		var existingInvoiceID sql.NullString
-		err := tx.QueryRow("SELECT item_id,client_id,quantity,invoice_id,request_fingerprint FROM stock_allocations WHERE idempotency_key=?", key).
-			Scan(&existingItemID, &existingClientID, &existingQuantity, &existingInvoiceID, &existingFingerprint)
+		var existingInvoiceID, existingReservationID sql.NullString
+		err := tx.QueryRow("SELECT item_id,client_id,quantity,invoice_id,request_fingerprint,reservation_id FROM stock_allocations WHERE idempotency_key=?", key).
+			Scan(&existingItemID, &existingClientID, &existingQuantity, &existingInvoiceID, &existingFingerprint, &existingReservationID)
 		if err == nil {
-			if existingFingerprint != fingerprint || existingItemID != itemID || existingClientID != clientID || existingQuantity != quantity {
+			existingReservation := ""
+			if existingReservationID.Valid {
+				existingReservation = existingReservationID.String
+			}
+			if existingFingerprint != fingerprint || existingItemID != itemID || existingClientID != clientID || existingQuantity != quantity || existingReservation != reservationID {
 				return StockAllocationResult{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different stock allocation")
 			}
 			if !existingInvoiceID.Valid || existingInvoiceID.String == "" {
@@ -469,6 +481,17 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 		}
 	}
 
+	if reservationID != "" {
+		var reservedItem, reservedClient, status string
+		var reservedQuantity int
+		if err := tx.QueryRow("SELECT stock_item_id,client_id,quantity,status FROM stock_reservations WHERE id=?", reservationID).Scan(&reservedItem, &reservedClient, &reservedQuantity, &status); err != nil {
+			return StockAllocationResult{}, err
+		}
+		if status != "reserved" || reservedItem != itemID || reservedClient != clientID || reservedQuantity != quantity {
+			if status=="expired" { if err:=tx.Commit();err!=nil{return StockAllocationResult{},err} }
+			return StockAllocationResult{}, appErr(http.StatusConflict, "RESERVATION_NOT_ACTIVE", "The stock reservation is no longer active or does not match this allocation")
+		}
+	}
 	if _, err := getActiveClient(tx, clientID); err != nil {
 		var appError *AppError
 		if errors.As(err, &appError) && appError.Status == http.StatusNotFound {
@@ -476,7 +499,7 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 		}
 		return StockAllocationResult{}, err
 	}
-	item, allocatedQuantity, allocatedCourier, err := getStockItem(tx, itemID)
+	item, _, allocatedCourier, err := getStockItem(tx, itemID)
 	if err != nil {
 		return StockAllocationResult{}, err
 	}
@@ -508,6 +531,9 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 		return StockAllocationResult{}, appErr(http.StatusConflict, "SHIPMENT_NOT_LANDED", "Wait for the purchase shipment to be delivered before allocating this stock")
 	}
 	available := item.QuantityAvailable
+	if reservationID != "" {
+		available += quantity
+	}
 	if quantity > available {
 		return StockAllocationResult{}, appErr(http.StatusConflict, "INSUFFICIENT_STOCK", "Requested quantity exceeds available stock")
 	}
@@ -570,16 +596,29 @@ ON CONFLICT(client_id) DO UPDATE SET invoice_id=excluded.invoice_id,updated_at=e
 		storedKey = key
 		storedFingerprint = fingerprint
 	}
-	if _, err := tx.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at,idempotency_key,request_fingerprint) VALUES(?,?,?,?,?,?,?,?,?)`,
-		newID("stock-allocation"), itemID, clientID, quantity, courierShare, doc.ID, nowISO(), storedKey, storedFingerprint); err != nil {
+	allocationID := newID("stock-allocation")
+	if _, err := tx.Exec(`INSERT INTO stock_allocations(id,item_id,client_id,quantity,courier_cost_cents,invoice_id,created_at,idempotency_key,request_fingerprint,reservation_id) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		allocationID, itemID, clientID, quantity, courierShare, doc.ID, nowISO(), storedKey, storedFingerprint, nullIfEmpty(reservationID)); err != nil {
 		return StockAllocationResult{}, err
+	}
+	if reservationID != "" {
+		now := nowISO()
+		if _, err := tx.Exec("UPDATE stock_reservations SET status='converted',updated_at=? WHERE id=? AND status='reserved'", now, reservationID); err != nil {
+			return StockAllocationResult{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO stock_reservation_events(id,reservation_id,from_status,to_status,note,occurred_at) VALUES(?,?,'reserved','converted',?,?)", newID("srese"), reservationID, "Converted to stock allocation", now); err != nil {
+			return StockAllocationResult{}, err
+		}
+		detail, _ := json.Marshal(map[string]any{"reservationId": reservationID, "allocationId": allocationID})
+		if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "stock_reservation_converted", reservationID, string(detail)); err != nil {
+			return StockAllocationResult{}, err
+		}
 	}
 
 	updatedItem, _, _, err := getStockItem(tx, itemID)
 	if err != nil {
 		return StockAllocationResult{}, err
 	}
-	updatedItem.QuantityAvailable = item.QuantityReceived - allocatedQuantity - quantity
 	doc, err = s.getDoc(tx, doc.ID)
 	if err != nil {
 		return StockAllocationResult{}, err
@@ -635,11 +674,14 @@ GROUP BY i.id`, id).Scan(
 		return StockItem{}, 0, 0, err
 	}
 	item.Couriered = couriered != 0
-	var reservedReturns int
+	var reservedReturns, reservedCustomers int
 	if err := q.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_returns WHERE stock_item_id=? AND status IN ('requested','approved')", id).Scan(&reservedReturns); err != nil {
 		return StockItem{}, 0, 0, err
 	}
-	item.QuantityAvailable = item.QuantityReceived - allocatedQuantity - reservedReturns
+	if err := q.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_reservations WHERE stock_item_id=? AND status='reserved' AND (expires_at IS NULL OR datetime(expires_at)>datetime('now'))", id).Scan(&reservedCustomers); err != nil {
+		return StockItem{}, 0, 0, err
+	}
+	item.QuantityAvailable = item.QuantityReceived - allocatedQuantity - reservedReturns - reservedCustomers
 	return item, allocatedQuantity, item.CourierAllocatedCents - allocatedCourier, nil
 }
 
@@ -1023,12 +1065,15 @@ func (s *Service) AdjustStock(itemID string, in StockAdjustmentInput) (StockAdju
 	if after < allocated {
 		return StockAdjustmentResult{}, appErr(http.StatusConflict, "STOCK_ALREADY_ALLOCATED", "The adjustment cannot reduce on-hand stock below quantities already allocated to clients")
 	}
-	var reservedReturns int
+	var reservedReturns, reservedCustomers int
 	if err := tx.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_returns WHERE stock_item_id=? AND status IN ('requested','approved')", itemID).Scan(&reservedReturns); err != nil {
 		return StockAdjustmentResult{}, err
 	}
-	if after < allocated+reservedReturns {
-		return StockAdjustmentResult{}, appErr(http.StatusConflict, "STOCK_RESERVED_FOR_RETURN", "The adjustment cannot reduce stock below quantities reserved for supplier returns")
+	if err := tx.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_reservations WHERE stock_item_id=? AND status='reserved' AND (expires_at IS NULL OR datetime(expires_at)>datetime('now'))", itemID).Scan(&reservedCustomers); err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	if after < allocated+reservedReturns+reservedCustomers {
+		return StockAdjustmentResult{}, appErr(http.StatusConflict, "STOCK_RESERVED", "The adjustment cannot reduce stock below quantities reserved for supplier returns or clients")
 	}
 	id := newID("stock-adjustment")
 	now := nowISO()

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { Client, StockItem, StockSource, StockAllocation, StockAdjustment, StockAdjustmentKind, Supplier } from '../api/types.ts';
+import { Client, Doc, StockItem, StockSource, StockAllocation, StockAdjustment, StockAdjustmentKind, Supplier, StockReservation, StockReservationInput } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
 interface IntakeRow {
@@ -36,8 +36,14 @@ export const InventoryView: React.FC = () => {
   const [items, setItems] = useState<StockItem[]>([]);
   const [allocations, setAllocations] = useState<StockAllocation[]>([]);
   const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
+  const [reservations, setReservations] = useState<StockReservation[]>([]);
+  const [reservationForm, setReservationForm] = useState<StockReservationInput>({ stockItemId: '', clientId: '', quantity: 1, reason: '', expiresAt: '' });
+  const [reservationRetry, setReservationRetry] = useState<{ fingerprint: string; key: string } | null>(null);
+  const [reservationReleaseReasons, setReservationReleaseReasons] = useState<Record<string,string>>({});
+  const [reservationConversionKeys, setReservationConversionKeys] = useState<Record<string,string>>({});
   const [reversalReasons, setReversalReasons] = useState<Record<string, string>>({});
   const [clients, setClients] = useState<Client[]>([]);
+  const [jobCards, setJobCards] = useState<Doc[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [source, setSource] = useState<StockSource>('purchase');
   const [supplier, setSupplier] = useState('');
@@ -61,12 +67,19 @@ export const InventoryView: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [stockItems, activeClients, stockAllocations, stockAdjustments, activeSuppliers] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listStockAdjustments(), api.listSuppliers()]);
+      const stockReservations = await api.listStockReservations();
+      const [stockItems, activeClients, stockAllocations, stockAdjustments, activeSuppliers, activeJobCards] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listStockAdjustments(), api.listSuppliers(), api.listDocuments({type:'jobcard'})]);
       setItems(stockItems);
       setClients(activeClients);
+      setJobCards(activeJobCards);
       setAllocations(stockAllocations);
       setAdjustments(stockAdjustments);
+      setReservations(stockReservations);
       setSuppliers(activeSuppliers);
+      setReservationForm((current) => {
+        const clientId=activeClients.some((client)=>client.id===current.clientId)?current.clientId:activeClients[0]?.id||'';
+        return {...current,stockItemId:stockItems.some((item)=>item.id===current.stockItemId&&item.quantityAvailable>0)?current.stockItemId:stockItems.find((item)=>item.quantityAvailable>0)?.id||'',clientId,jobCardId:activeJobCards.some((job)=>job.id===current.jobCardId&&job.clientId===clientId)?current.jobCardId:undefined};
+      });
       setError('');
     } catch (loadError) {
       setError(messageFromError(loadError));
@@ -239,6 +252,52 @@ export const InventoryView: React.FC = () => {
       await loadData();
     } catch (adjustError) { setError(messageFromError(adjustError)); }
     finally { setSaving(false); }
+  };
+
+  const handleCreateReservation = async () => {
+    const reason=reservationForm.reason.trim();
+    const selectedItem=items.find((item)=>item.id===reservationForm.stockItemId);
+    if(!selectedItem||!reservationForm.clientId||!reason||!Number.isInteger(reservationForm.quantity)||reservationForm.quantity<1||reservationForm.quantity>selectedItem.quantityAvailable){setError('Choose available stock and a client, enter a quantity within availability and provide a reason.');return;}
+    const payload:StockReservationInput={...reservationForm,reason,expiresAt:reservationForm.expiresAt?new Date(reservationForm.expiresAt).toISOString():undefined};
+    const fingerprint=JSON.stringify(payload);
+    const key=reservationRetry?.fingerprint===fingerprint?reservationRetry.key:createIntakeIdempotencyKey();
+    if(reservationRetry?.fingerprint!==fingerprint)setReservationRetry({fingerprint,key});
+    setSaving(true);setError('');setNotice('');
+    try{
+      const reservation=await api.createStockReservation(payload,key);
+      setReservationRetry(null);
+      setReservationForm((current)=>({...current,quantity:1,reason:'',expiresAt:''}));
+      setNotice(`Reserved ${reservation.quantity} × ${reservation.itemDescription} for ${reservation.clientName}. The quantity is unavailable to other clients until release or expiry.`);
+      await loadData();
+    }catch(reserveError){setError(messageFromError(reserveError));}
+    finally{setSaving(false);}
+  };
+
+  const handleReleaseReservation = async (reservation:StockReservation) => {
+    const note=(reservationReleaseReasons[reservation.id]||'').trim();
+    if(!note){setError('Enter a reason before releasing this reservation.');return;}
+    setSaving(true);setError('');setNotice('');
+    try{
+      await api.setStockReservationStatus(reservation.id,'released',note);
+      setReservationReleaseReasons((current)=>({...current,[reservation.id]:''}));
+      setNotice(`Released ${reservation.quantity} × ${reservation.itemDescription}; the stock is available again.`);
+      await loadData();
+    }catch(releaseError){setError(messageFromError(releaseError));}
+    finally{setSaving(false);}
+  };
+
+  const handleConvertReservation = async (reservation:StockReservation) => {
+    if(!window.confirm(`Convert ${reservation.quantity} × ${reservation.itemDescription} into ${reservation.clientName}'s draft invoice?`))return;
+    const key=reservationConversionKeys[reservation.id]||createIntakeIdempotencyKey();
+    setReservationConversionKeys((current)=>({...current,[reservation.id]:key}));
+    setSaving(true);setError('');setNotice('');
+    try{
+      const result=await api.convertStockReservation(reservation.id,key);
+      setReservationConversionKeys((current)=>{const next={...current};delete next[reservation.id];return next;});
+      setNotice(`Converted reservation to a stock allocation on ${result.allocation.document.number||'the client draft invoice'}.`);
+      await loadData();
+    }catch(convertError){setError(messageFromError(convertError));}
+    finally{setSaving(false);}
   };
 
   const availableUnits = items.reduce((total, item) => total + item.quantityAvailable, 0);
@@ -569,6 +628,38 @@ export const InventoryView: React.FC = () => {
             </table>
           </div>
         )}
+      </section>
+
+      <section className="mt-8 rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h2 className="text-lg font-semibold text-slate-900">Customer stock reservations</h2>
+          <p className="mt-1 text-sm text-slate-500">Hold stock for a client or upcoming repair without creating an invoice. Reservations expire automatically when an expiry time is set.</p>
+        </div>
+        <div className="grid gap-3 border-b border-slate-100 bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-6">
+          <label className="lg:col-span-2"><span className="block text-xs font-medium text-slate-600">Stock item *</span><select className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs" value={reservationForm.stockItemId} onChange={(event)=>setReservationForm((current)=>({...current,stockItemId:event.target.value}))}><option value="">Choose stock…</option>{items.filter((item)=>item.quantityAvailable>0).map((item)=><option key={item.id} value={item.id}>{item.description} · {item.quantityAvailable} available</option>)}</select></label>
+          <label className="lg:col-span-2"><span className="block text-xs font-medium text-slate-600">Client *</span><select className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs" value={reservationForm.clientId} onChange={(event)=>setReservationForm((current)=>({...current,clientId:event.target.value,jobCardId:''}))}><option value="">Choose client…</option>{clients.map((client)=><option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
+          <label><span className="block text-xs font-medium text-slate-600">Quantity *</span><input type="number" min="1" max={items.find((item)=>item.id===reservationForm.stockItemId)?.quantityAvailable||1} step="1" value={reservationForm.quantity} onChange={(event)=>setReservationForm((current)=>({...current,quantity:Math.max(1,Number.parseInt(event.target.value,10)||1)}))} className="mt-1 block w-full rounded-md border border-slate-300 px-2 py-2 text-xs" /></label>
+          <label><span className="block text-xs font-medium text-slate-600">Expires (optional)</span><input type="datetime-local" value={reservationForm.expiresAt||''} onChange={(event)=>setReservationForm((current)=>({...current,expiresAt:event.target.value}))} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs" /></label>
+          <label className="sm:col-span-2 lg:col-span-2"><span className="block text-xs font-medium text-slate-600">Job card (optional)</span><select value={reservationForm.jobCardId||''} onChange={(event)=>setReservationForm((current)=>({...current,jobCardId:event.target.value||undefined}))} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Client only</option>{jobCards.filter((job)=>job.clientId===reservationForm.clientId).map((job)=><option key={job.id} value={job.id}>{job.number||('Draft job card · '+job.createdAt.slice(0,10))} · {job.status}</option>)}</select></label>
+          <label className="sm:col-span-2 lg:col-span-3"><span className="block text-xs font-medium text-slate-600">Reservation reason *</span><input maxLength={300} value={reservationForm.reason} onChange={(event)=>setReservationForm((current)=>({...current,reason:event.target.value}))} placeholder="Client accepted quote, awaiting deposit, part ordered for repair…" className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-xs" /></label>
+          <div className="flex items-end"><button type="button" onClick={()=>void handleCreateReservation()} disabled={saving||!items.some((item)=>item.quantityAvailable>0)||clients.length===0} className="w-full rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50">Reserve stock</button></div>
+        </div>
+        {reservations.length===0 ? <p className="px-5 py-6 text-sm text-slate-500">No customer stock reservations recorded.</p> : <div className="divide-y divide-slate-100">{reservations.map((reservation)=>(
+          <article key={reservation.id} className="grid gap-3 px-5 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(260px,360px)]">
+            <div>
+              <div className="flex flex-wrap items-center gap-2"><strong className="text-sm text-slate-900">{reservation.quantity} × {reservation.itemDescription}</strong><span className={"rounded-full px-2 py-0.5 text-[10px] font-semibold "+(reservation.status==='reserved'?'bg-amber-50 text-amber-800':reservation.status==='converted'?'bg-emerald-50 text-emerald-700':'bg-slate-100 text-slate-600')}>{reservation.status}</span></div>
+              <p className="mt-1 text-xs text-slate-600">{reservation.clientName}{reservation.jobCardNumber ? ' · Job '+reservation.jobCardNumber : ''} · {reservation.reason}</p>
+              <p className="mt-1 text-[10px] text-slate-500">{reservation.expiresAt ? 'Expires '+new Date(reservation.expiresAt).toLocaleString() : 'No expiry set'} · Created {new Date(reservation.createdAt).toLocaleDateString()}</p>
+              {reservation.allocationId&&<p className="mt-1 text-[10px] font-semibold text-emerald-700">Converted to allocation {reservation.allocationId}</p>}
+              <div className="mt-2 space-y-1">{reservation.events.map((event)=><p key={event.id} className="text-[10px] text-slate-500"><strong className="text-slate-700">{event.toStatus}</strong> · {event.note} · {new Date(event.occurredAt).toLocaleString()}</p>)}</div>
+            </div>
+            {reservation.status==='reserved'&&<div className="flex flex-wrap items-end gap-2">
+              <label className="min-w-40 flex-1"><span className="block text-xs font-medium text-slate-600">Release reason</span><input maxLength={1000} value={reservationReleaseReasons[reservation.id]||''} onChange={(event)=>setReservationReleaseReasons((current)=>({...current,[reservation.id]:event.target.value}))} placeholder="Client cancelled / no deposit…" className="mt-1 block w-full rounded-md border border-slate-300 px-2 py-2 text-xs" /></label>
+              <button type="button" onClick={()=>void handleReleaseReservation(reservation)} disabled={saving||!reservationReleaseReasons[reservation.id]?.trim()} className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 disabled:opacity-50">Release</button>
+              <button type="button" onClick={()=>void handleConvertReservation(reservation)} disabled={saving} className="rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Convert to allocation</button>
+            </div>}
+          </article>
+        ))}</div>}
       </section>
 
       <section className="mt-8 rounded-lg border border-slate-200 bg-white shadow-sm">
