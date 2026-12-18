@@ -282,3 +282,21 @@ All nine primary screens had no page-level horizontal overflow at 768px or 390px
 Evidence: `C:\Temp\JOBCARD-E2E-EMPTY-20261218\Evidence\empty-state-screen-width-audit.json`, `empty-state-search-filter-audit.json` and `empty-courier-purchases-states.json`.
 
 The isolated empty-database integrity scan reported **0 findings**. Preview and Edge were stopped; only configured port 8080 remained listening (PID 31808, HTTP 200). The production database, production clients/templates, live application process and Cloudflare configuration were not touched. This completes the primary-screen empty-state and basic no-result search pass; broader filter combinations, document export visual review and human visual sign-off remain open.
+
+
+### Status colour contrast and announcement spot check (2026-12-18)
+
+Measured the built Tailwind CSS status-palette foreground/background pairs used by `StatusPill` and the Purchases workflow. Ratios were calculated from the actual compiled OKLCH values after conversion to linear sRGB using WCAG relative luminance. All six combinations exceed the 4.5:1 WCAG AA threshold for normal text:
+
+| Status text/background pair | Contrast |
+|---|---:|
+| slate-700 on slate-100 | 9.44:1 |
+| blue-700 on blue-50 | 6.26:1 |
+| amber-800 on amber-50 | 6.88:1 |
+| emerald-700 on emerald-50 | 5.09:1 |
+| rose-700 on rose-50 | 5.51:1 |
+| indigo-700 on indigo-50 | 7.22:1 |
+
+The Purchases refresh action was exercised in the empty dataset and emitted **“Purchase and supplier return records refreshed.”** inside a `role="status"` region. PurchasesView also renders validation failures in a `role="alert"` region in source. A runtime alert announcement was not triggered in this empty-data run because the supplier-required create form prevented submission while no suppliers existed; that specific runtime announcement still needs verification with a valid synthetic supplier. Non-text contrast, complete screen-reader announcements and full assistive-technology sign-off remain open.
+
+Evidence: `C:\Temp\JOBCARD-E2E-EMPTY-20261218\Evidence\status-contrast-announcement-audit.json`.
