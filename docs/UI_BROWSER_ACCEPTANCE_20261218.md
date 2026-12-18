@@ -21,6 +21,17 @@ The audit found and corrected:
 - Client document-history entries were mouse-only clickable divs. They are now real, focusable buttons with a visible focus outline and constrained text layout.
 - Document editor controls now have associated labels or explicit accessible names, including client/reference/scope, quotation deposit/turnaround, line item values and discounts, intake/work/diagnostic rows, sign-off fields, and terms/notes.
 - Editor validation errors now use `role="alert"` so they can be announced by assistive technology.
+- Client, payment, confirmation and service-picker dialogs now share modal keyboard handling: initial focus, contained Tab/Shift+Tab navigation, Escape-to-close when not busy, and focus restoration to the opener. Each dialog has an accessible role, modal state and title; form controls have associated names.
+
+## Modal focus and keyboard acceptance
+
+Headless Edge verified the four dialog types against the isolated preview:
+- Client modal: initial focus landed on the required client-name field; Tab and Shift+Tab wrapped at both ends; Escape closed the dialog and restored focus to the New Client button.
+- Service picker: initial focus landed on the service search field; Escape closed the dialog and restored focus to Browse Service Catalogue.
+- Confirmation: the Issue Document prompt exposed `role="alertdialog"`, initially focused Cancel, wrapped keyboard focus, and Escape restored focus to Issue without changing the draft's status.
+- Payment: the Record Payment dialog exposed `role="dialog"`, initially focused the payment-date field, had no unnamed inputs/selects, and Escape restored focus to Record Payment.
+
+No browser runtime exceptions were observed during these checks.
 
 ## Quotation editor workflow
 
@@ -52,6 +63,7 @@ This is a headless browser and DOM/keyboard acceptance pass, not a human visual 
 - Frontend tests: 100/100 passed.
 - Desktop frontend build: passed.
 - Go tests and `go vet`: unchanged from the v39 backend implementation and passed in the v39 validation run.
-- Preview executable: `C:\Temp\jobcard-preview-v39.exe`.
-- SHA-256: `1CDA506F0DB7ED23D96B91F3FA057AFC444CA53F5E24B2147C3F10FABA1F9E49`.
-- Size: 19,622,912 bytes.
+- Latest modal/accessibility preview executable: `C:\Temp\jobcard-preview-modal-a11y.exe`.
+- SHA-256: `2F7060088D48BBB1F709F4FB4CD231E4CDF16E2CE9558FB451326665A01094C9`.
+- Size: 19,625,984 bytes.
+- Earlier migration-v39-only preview: `C:\Temp\jobcard-preview-v39.exe`, SHA-256 `1CDA506F0DB7ED23D96B91F3FA057AFC444CA53F5E24B2147C3F10FABA1F9E49`.

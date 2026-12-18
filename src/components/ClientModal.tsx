@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, UserPlus, AlertCircle } from 'lucide-react';
 import { Client, ClientDuplicateMatch } from '../api/types.ts';
 import { CreateClientInput } from '../api/client.ts';
+import { useAccessibleDialog } from './useAccessibleDialog.ts';
 
 type ClientFormField = Exclude<keyof CreateClientInput, 'idempotencyKey'>;
 
@@ -45,6 +46,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   const nameError = error === 'Client or Business Name is required';
 
+  const dialogRef = useAccessibleDialog<HTMLDivElement>(isOpen, onClose, isSubmitting);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -83,11 +86,19 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-      <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="client-dialog-title"
+        aria-busy={isSubmitting}
+        tabIndex={-1}
+        className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50/50">
           <div className="flex items-center gap-2">
             <UserPlus className="w-5 h-5 text-indigo-600" />
-            <h2 className="text-base font-semibold text-slate-800">
+            <h2 id="client-dialog-title" className="text-base font-semibold text-slate-800">
               {client ? 'Edit Client Profile' : 'New Client Profile'}
             </h2>
           </div>
@@ -126,10 +137,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="client-contact" className="block text-xs font-semibold text-slate-700 mb-1">
                 Contact Person
               </label>
               <input
+                id="client-contact"
                 type="text"
                 placeholder="e.g. Jane Doe"
                 value={fieldValue('contact')}
@@ -138,10 +150,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="client-phone" className="block text-xs font-semibold text-slate-700 mb-1">
                 Phone Number
               </label>
               <input
+                id="client-phone"
                 type="text"
                 placeholder="e.g. 082 123 4567"
                 value={fieldValue('phone')}
@@ -152,10 +165,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="client-email" className="block text-xs font-semibold text-slate-700 mb-1">
               Email Address
             </label>
             <input
+              id="client-email"
               type="email"
               placeholder="e.g. accounts@acme.co.za"
               value={fieldValue('email')}
@@ -165,10 +179,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="client-address" className="block text-xs font-semibold text-slate-700 mb-1">
               Physical / Billing Address
             </label>
             <textarea
+              id="client-address"
               rows={2}
               placeholder="e.g. 10 Main Road, Cape Town"
               value={fieldValue('address')}
@@ -178,10 +193,11 @@ export const ClientModal: React.FC<ClientModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="client-notes" className="block text-xs font-semibold text-slate-700 mb-1">
               Client Notes
             </label>
             <input
+              id="client-notes"
               type="text"
               placeholder="e.g. Server room access code 1234"
               value={fieldValue('notes')}

@@ -4,6 +4,7 @@ import { Doc, Cents } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
 import { paidSum } from '../domain/payments.ts';
+import { useAccessibleDialog } from './useAccessibleDialog.ts';
 
 export interface PaymentModalProps {
   isOpen: boolean;
@@ -43,6 +44,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   useEffect(() => {
     if (!isOpen) { setPendingPaymentId(null); setProofFile(null); setError(null); }
   }, [isOpen]);
+
+  const dialogRef = useAccessibleDialog<HTMLDivElement>(isOpen, onClose, isSubmitting);
 
   if (!isOpen) return null;
 
@@ -92,11 +95,20 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-      <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="payment-dialog-title"
+        aria-describedby="payment-dialog-balance"
+        aria-busy={isSubmitting}
+        tabIndex={-1}
+        className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50/50">
           <div className="flex items-center gap-2">
             <CreditCard className="w-5 h-5 text-indigo-600" />
-            <h2 className="text-base font-semibold text-slate-800">Record Payment</h2>
+            <h2 id="payment-dialog-title" className="text-base font-semibold text-slate-800">Record Payment</h2>
           </div>
           <button
             onClick={onClose}
@@ -109,7 +121,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-sm">
-          <div className="bg-slate-50 p-3 rounded-md border border-slate-200 flex justify-between items-center text-xs">
+          <div id="payment-dialog-balance" className="bg-slate-50 p-3 rounded-md border border-slate-200 flex justify-between items-center text-xs">
             <div>
               <span className="text-slate-500 block">Invoice Total:</span>
               <span className="font-mono font-semibold text-slate-800">{formatCents(doc.totalCents)}</span>
@@ -125,10 +137,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="payment-date" className="block text-xs font-semibold text-slate-700 mb-1">
               Payment Date
             </label>
             <input
+              id="payment-date"
               type="date"
               required
               value={date}
@@ -139,12 +152,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="payment-amount" className="block text-xs font-semibold text-slate-700 mb-1">
               Amount (Rands)
             </label>
             <div className="relative">
               <span className="absolute left-3 top-2 text-slate-400 font-mono text-sm">R</span>
               <input
+                id="payment-amount"
                 type="text"
                 required
                 placeholder="0.00"
@@ -166,10 +180,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="payment-method" className="block text-xs font-semibold text-slate-700 mb-1">
                 Payment Method
               </label>
               <select
+                id="payment-method"
                 value={method}
                 onChange={(e) => setMethod(e.target.value)}
                 disabled={Boolean(pendingPaymentId) || isSubmitting}
@@ -184,10 +199,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="payment-reference" className="block text-xs font-semibold text-slate-700 mb-1">
                 Bank Reference
               </label>
               <input
+                id="payment-reference"
                 type="text"
                 placeholder="e.g. EFT-9821"
                 value={reference}
@@ -199,15 +215,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Proof of Payment (optional)</label>
-            <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setProofFile(event.target.files?.[0] || null)} disabled={isSubmitting} className="block w-full min-w-0 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:font-semibold file:text-indigo-700" />
+            <label htmlFor="payment-proof" className="block text-xs font-semibold text-slate-700 mb-1">Proof of Payment (optional)</label>
+            <input id="payment-proof" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setProofFile(event.target.files?.[0] || null)} disabled={isSubmitting} className="block w-full min-w-0 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:font-semibold file:text-indigo-700" />
             <p className="mt-1 text-[11px] text-slate-500">PDF or image, maximum 10 MB. The payment is saved first, then the proof is attached to that exact payment.</p>
             {proofFile && <p className="mt-1 break-all text-[11px] text-slate-600">Selected: {proofFile.name}</p>}
             {pendingPaymentId && <p role="status" className="mt-2 text-xs font-semibold text-amber-700">Payment recorded. Only the proof upload will be retried, so no duplicate payment will be created.</p>}
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 p-3 text-xs bg-rose-50 text-rose-800 border border-rose-200 rounded-md">
+            <div role="alert" className="flex items-center gap-2 p-3 text-xs bg-rose-50 text-rose-800 border border-rose-200 rounded-md">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>

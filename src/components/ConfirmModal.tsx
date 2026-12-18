@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { useAccessibleDialog } from './useAccessibleDialog.ts';
 
 export interface ConfirmModalProps {
   isOpen: boolean;
@@ -24,11 +25,22 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancel,
   isLoading = false,
 }) => {
+  const dialogRef = useAccessibleDialog<HTMLDivElement>(isOpen, onCancel, isLoading);
+
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-      <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-sm overflow-hidden animate-in fade-in zoom-in-95 duration-150 p-5 space-y-4">
+      <div
+        ref={dialogRef}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        aria-describedby="confirm-dialog-description"
+        aria-busy={isLoading}
+        tabIndex={-1}
+        className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-sm overflow-hidden animate-in fade-in zoom-in-95 duration-150 p-5 space-y-4"
+      >
         <div className="flex items-start gap-3">
           <div
             className={`p-2 rounded-full shrink-0 ${
@@ -38,8 +50,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             <AlertTriangle className="w-5 h-5" />
           </div>
           <div className="space-y-1">
-            <h3 className="text-sm font-bold text-slate-900">{title}</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">{message}</p>
+            <h3 id="confirm-dialog-title" className="text-sm font-bold text-slate-900">{title}</h3>
+            <p id="confirm-dialog-description" className="text-xs text-slate-600 leading-relaxed">{message}</p>
           </div>
         </div>
 

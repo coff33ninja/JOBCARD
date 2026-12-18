@@ -12,6 +12,7 @@ import {
   ServiceSort,
 } from '../domain/servicePicker.ts';
 import { formatCents } from '../domain/money.ts';
+import { useAccessibleDialog } from './useAccessibleDialog.ts';
 
 export interface ServicePickerModalProps {
   isOpen: boolean;
@@ -125,20 +126,26 @@ export const ServicePickerModal: React.FC<ServicePickerModalProps> = ({
     }
   };
 
+  const dialogRef = useAccessibleDialog<HTMLElement>(isOpen, onClose, adding);
+
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-2 sm:p-4">
       <section
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="service-picker-title"
+        aria-describedby="service-picker-description"
+        aria-busy={adding}
+        tabIndex={-1}
         className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
       >
         <header className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3 sm:px-6">
           <div>
             <h2 id="service-picker-title" className="text-base font-bold text-slate-900">Service catalogue</h2>
-            <p className="mt-0.5 text-xs text-slate-500">Choose services and quantities. Prices are copied into this document as snapshots.</p>
+            <p id="service-picker-description" className="mt-0.5 text-xs text-slate-500">Choose services and quantities. Prices are copied into this document as snapshots.</p>
           </div>
           <button type="button" onClick={onClose} disabled={adding} aria-label="Close service catalogue" className="rounded-md p-2 text-slate-500 hover:bg-slate-200 hover:text-slate-800">
             <X className="h-5 w-5" />
