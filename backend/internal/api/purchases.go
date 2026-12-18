@@ -235,6 +235,61 @@ func (s *Server) addSupplierInvoicePayment(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, value)
 }
 
+func (s *Server) listSupplierReturns(w http.ResponseWriter, _ *http.Request) {
+	values, err := s.Svc.ListSupplierReturns()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, values)
+}
+
+func (s *Server) createSupplierReturn(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierReturnInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	input.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	value, err := s.Svc.CreateSupplierReturn(input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, value)
+}
+
+func (s *Server) setSupplierReturnStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.SetSupplierReturnStatus(r.PathValue("id"), input.Status, input.Note)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func (s *Server) linkSupplierReturnCreditNote(w http.ResponseWriter, r *http.Request) {
+	var input core.SupplierReturnCreditInput
+	if err := decode(r, &input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	value, err := s.Svc.LinkSupplierReturnCreditNote(r.PathValue("id"), input)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
 func (s *Server) createSupplierCreditNote(w http.ResponseWriter, r *http.Request) {
 	var input core.SupplierCreditNoteInput
 	if err := decode(r, &input); err != nil {

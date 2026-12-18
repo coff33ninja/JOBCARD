@@ -20,8 +20,18 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT version,name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &name); err != nil {
 		t.Fatal(err)
 	}
-	if version != 33 || name != "stock_adjustments_and_audit" {
+	if version != 34 || name != "supplier_returns_and_stock_reservations" {
 		t.Fatalf("migration ledger = version %d name %q", version, name)
+	}
+	var returnTables, returnTriggers int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('stock_returns','stock_return_events','stock_return_credit_links')").Scan(&returnTables); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('stock_returns_validate_insert','stock_returns_validate_update','stock_return_events_validate_insert','stock_return_events_immutable_update','stock_return_events_immutable_delete','stock_return_credit_links_validate_insert','stock_return_credit_links_immutable_update','stock_return_credit_links_immutable_delete')").Scan(&returnTriggers); err != nil {
+		t.Fatal(err)
+	}
+	if returnTables != 3 || returnTriggers != 8 {
+		t.Fatalf("supplier return migration schema incomplete: tables=%d triggers=%d", returnTables, returnTriggers)
 	}
 	var receiptTables, intakeLink, itemLink int
 	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('purchase_receipts','purchase_receipt_lines')").Scan(&receiptTables); err != nil {
@@ -134,7 +144,7 @@ func TestMigrateDatabaseCreatesOrderedLedgerAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM clients WHERE id='migration-client' AND name='Preserved Client'").Scan(&clients); err != nil {
 		t.Fatal(err)
 	}
-	if ledgerRows != 33 || clients != 1 {
+	if ledgerRows != 34 || clients != 1 {
 		t.Fatalf("idempotent migration changed ledger/data: ledger=%d clients=%d", ledgerRows, clients)
 	}
 }
@@ -549,7 +559,7 @@ func TestMigrateDatabaseRejectsNonContiguousOrFutureLedger(t *testing.T) {
 		name, rows, wantError string
 	}{
 		{name: "non-contiguous", rows: "(2,'unknown','2026-12-16T00:00:00Z')", wantError: "not contiguous"},
-		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'append_only_record_guards','2026-12-16T00:00:00Z'),(17,'settings_and_migration_ledger_guards','2026-12-16T00:00:00Z'),(18,'stock_allocation_reversals_and_audit','2026-12-16T00:00:00Z'),(19,'service_usage_tracking','2026-12-16T00:00:00Z'),(20,'contracts_and_private_file_metadata','2026-12-16T00:00:00Z'),(21,'supplier_and_courier_master_data','2026-12-16T00:00:00Z'),(22,'purchase_orders_and_lines','2026-12-16T00:00:00Z'),(23,'purchase_receiving_and_stock_links','2026-12-16T00:00:00Z'),(24,'purchase_shipments_and_landed_cost_allocations','2026-12-16T00:00:00Z'),(25,'supplier_invoice_and_payment_ledger','2026-12-16T00:00:00Z'),(26,'supplier_invoice_documents_and_payment_proofs','2026-12-16T00:00:00Z'),(27,'supplier_payment_reversals_and_net_balances','2026-12-16T00:00:00Z'),(28,'supplier_credit_notes_and_net_settlement','2026-12-16T00:00:00Z'),(29,'supplier_invoice_line_reconciliation','2026-12-16T00:00:00Z'),(30,'supplier_payment_batches_and_allocations','2026-12-16T00:00:00Z'),(31,'freight_allocation_bases_and_item_weights','2026-12-16T00:00:00Z'),(32,'purchase_receipt_multiple_parcels','2026-12-16T00:00:00Z'),(33,'stock_adjustments_and_audit','2026-12-16T00:00:00Z'),(34,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
+		{name: "future-version", rows: "(1,'baseline_schema_and_legacy_upgrades','2026-12-16T00:00:00Z'),(2,'payment_integrity_triggers','2026-12-16T00:00:00Z'),(3,'payment_idempotency_keys','2026-12-16T00:00:00Z'),(4,'stock_intake_idempotency','2026-12-16T00:00:00Z'),(5,'stock_allocation_idempotency','2026-12-16T00:00:00Z'),(6,'stock_integrity_triggers','2026-12-16T00:00:00Z'),(7,'document_relationship_integrity_triggers','2026-12-16T00:00:00Z'),(8,'replacement_quotation_uniqueness','2026-12-16T00:00:00Z'),(9,'quotation_conversion_uniqueness','2026-12-16T00:00:00Z'),(10,'document_creation_idempotency','2026-12-16T00:00:00Z'),(11,'client_creation_idempotency','2026-12-16T00:00:00Z'),(12,'quotation_revision_idempotency','2026-12-16T00:00:00Z'),(13,'base_record_validation_triggers','2026-12-16T00:00:00Z'),(14,'document_money_validation_triggers','2026-12-16T00:00:00Z'),(15,'stock_and_service_catalogue_validation_triggers','2026-12-16T00:00:00Z'),(16,'append_only_record_guards','2026-12-16T00:00:00Z'),(17,'settings_and_migration_ledger_guards','2026-12-16T00:00:00Z'),(18,'stock_allocation_reversals_and_audit','2026-12-16T00:00:00Z'),(19,'service_usage_tracking','2026-12-16T00:00:00Z'),(20,'contracts_and_private_file_metadata','2026-12-16T00:00:00Z'),(21,'supplier_and_courier_master_data','2026-12-16T00:00:00Z'),(22,'purchase_orders_and_lines','2026-12-16T00:00:00Z'),(23,'purchase_receiving_and_stock_links','2026-12-16T00:00:00Z'),(24,'purchase_shipments_and_landed_cost_allocations','2026-12-16T00:00:00Z'),(25,'supplier_invoice_and_payment_ledger','2026-12-16T00:00:00Z'),(26,'supplier_invoice_documents_and_payment_proofs','2026-12-16T00:00:00Z'),(27,'supplier_payment_reversals_and_net_balances','2026-12-16T00:00:00Z'),(28,'supplier_credit_notes_and_net_settlement','2026-12-16T00:00:00Z'),(29,'supplier_invoice_line_reconciliation','2026-12-16T00:00:00Z'),(30,'supplier_payment_batches_and_allocations','2026-12-16T00:00:00Z'),(31,'freight_allocation_bases_and_item_weights','2026-12-16T00:00:00Z'),(32,'purchase_receipt_multiple_parcels','2026-12-16T00:00:00Z'),(33,'stock_adjustments_and_audit','2026-12-16T00:00:00Z'),(35,'future','2026-12-16T00:00:00Z')", wantError: "newer than this application supports"},
 		{name: "version-name-mismatch", rows: "(1,'different_migration','2026-12-16T00:00:00Z')", wantError: "name mismatch"},
 	}
 	for _, tt := range tests {
@@ -771,7 +781,7 @@ INSERT INTO settings(id,json) VALUES(1,'{"defaultTermsDays":7,"quoteValidityDays
 	if err := reopened.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 33 {
+	if migrationCount != 34 {
 		t.Fatalf("reopening upgraded database applied migrations again: count=%d", migrationCount)
 	}
 }

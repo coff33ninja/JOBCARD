@@ -486,6 +486,16 @@ export interface SupplierPaymentInput {
   notes: string;
 }
 
+export type SupplierReturnStatus = 'requested' | 'approved' | 'dispatched' | 'accepted' | 'credited' | 'rejected' | 'cancelled';
+export interface SupplierReturnInput { stockItemId: string; supplierInvoiceId?: string; quantity: number; reason: string; }
+export interface SupplierReturnCreditInput { creditNoteId: string; amountCents: Cents; }
+export interface SupplierReturnEvent { id: string; fromStatus: SupplierReturnStatus | null; toStatus: SupplierReturnStatus; note: string; occurredAt: string; }
+export interface SupplierReturn {
+  id: string; stockItemId: string; stockItemDescription: string; supplierId: string; supplierName: string;
+  supplierInvoiceId: string | null; quantity: number; expectedCreditCents: Cents; reason: string; status: SupplierReturnStatus;
+  creditNoteId: string | null; creditNoteNumber: string | null; creditAmountCents: Cents; createdAt: string; updatedAt: string; events: SupplierReturnEvent[];
+}
+
 export interface SupplierCreditNoteInput {
   creditNoteNumber: string;
   creditDate: ISODate;

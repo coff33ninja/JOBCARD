@@ -65,6 +65,7 @@ import {
   SupplierPaymentReversal,
   SupplierCreditNoteInput,
   SupplierCreditNote,
+  SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -113,6 +114,8 @@ export class MockApi implements ApiClient {
   private readonly supplierPaymentIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private readonly supplierPaymentReversalIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private readonly supplierCreditNoteIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
+  private supplierReturns: SupplierReturn[] = [];
+  private readonly supplierReturnIdempotency = new Map<string, { fingerprint: string; returnId: string }>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly stockAdjustmentIdempotency = new Map<string, { fingerprint: string; result: StockAdjustmentResult }>();
@@ -1402,6 +1405,61 @@ export class MockApi implements ApiClient {
     invoice.events.push({ id: 'mock-supplier-invoice-event-' + this.nextMockId++, supplierInvoiceId: invoice.id, fromStatus, toStatus: invoice.status, note: 'Supplier credit note recorded: ' + normalized.creditNoteNumber, occurredAt: now });
     this.supplierCreditNoteIdempotency.set(key, { fingerprint, invoiceId });
     return JSON.parse(JSON.stringify(invoice));
+  }
+
+  async listSupplierReturns(): Promise<SupplierReturn[]> {
+    return JSON.parse(JSON.stringify(this.supplierReturns));
+  }
+
+  async createSupplierReturn(input: SupplierReturnInput, idempotencyKey: string): Promise<SupplierReturn> {
+    const key=idempotencyKey.trim();
+    if(!key||key!==idempotencyKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400,'VALIDATION_FAILED','A valid Idempotency-Key is required');
+    const normalized={...input,stockItemId:input.stockItemId.trim(),supplierInvoiceId:input.supplierInvoiceId?.trim()||'',reason:input.reason.trim()};
+    if(!normalized.stockItemId||!Number.isInteger(normalized.quantity)||normalized.quantity<1||!normalized.reason||normalized.reason.length>1000) throw new ApiError(400,'VALIDATION_FAILED','A stock item, positive quantity and reason are required');
+    const fingerprint=JSON.stringify(normalized);
+    const previous=this.supplierReturnIdempotency.get(key);
+    if(previous){if(previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_KEY_REUSED','This key was used for a different supplier return');const existing=this.supplierReturns.find(r=>r.id===previous.returnId);if(!existing)throw new ApiError(409,'IDEMPOTENCY_TARGET_DELETED','Original return no longer exists');return JSON.parse(JSON.stringify(existing));}
+    const item=this.stockItems.find(row=>row.id===normalized.stockItemId);
+    if(!item||item.source!=='purchase'||!item.supplierId)throw new ApiError(400,'VALIDATION_FAILED','Only supplier-purchased stock can be returned');
+    if(normalized.quantity>item.quantityAvailable)throw new ApiError(409,'INSUFFICIENT_AVAILABLE_STOCK','Return quantity exceeds unallocated stock');
+    if(normalized.supplierInvoiceId){const invoice=this.supplierInvoices.find(row=>row.id===normalized.supplierInvoiceId);if(!invoice||invoice.supplierId!==item.supplierId||invoice.status==='voided')throw new ApiError(400,'VALIDATION_FAILED','Supplier invoice does not match the stock supplier');}
+    const supplier=this.suppliers.find(row=>row.id===item.supplierId);
+    const expectedCreditCents=item.unitCostCents*normalized.quantity+(item.quantityReceived>0?Math.round(item.courierAllocatedCents*normalized.quantity/item.quantityReceived):0);
+    const now=new Date().toISOString();
+    const value:SupplierReturn={id:'mock-stock-return-'+this.nextMockId++,stockItemId:item.id,stockItemDescription:item.description,supplierId:item.supplierId,supplierName:supplier?.name||item.supplier,supplierInvoiceId:normalized.supplierInvoiceId||null,quantity:normalized.quantity,expectedCreditCents,reason:normalized.reason,status:'requested',creditNoteId:null,creditNoteNumber:null,creditAmountCents:0,createdAt:now,updatedAt:now,events:[{id:'mock-return-event-'+this.nextMockId++,fromStatus:null,toStatus:'requested',note:'Return requested: '+normalized.reason,occurredAt:now}]};
+    item.quantityAvailable-=normalized.quantity;
+    this.supplierReturns.unshift(value);
+    this.supplierReturnIdempotency.set(key,{fingerprint,returnId:value.id});
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  async setSupplierReturnStatus(id:string,status:SupplierReturnStatus,note:string):Promise<SupplierReturn>{
+    const value=this.supplierReturns.find(row=>row.id===id);
+    if(!value)throw new ApiError(404,'NOT_FOUND','Supplier return not found');
+    const allowed:Record<SupplierReturnStatus,SupplierReturnStatus[]>={requested:['approved','cancelled'],approved:['dispatched','cancelled'],dispatched:['accepted','rejected'],accepted:['credited','rejected'],credited:[],rejected:[],cancelled:[]};
+    if(!allowed[value.status].includes(status)||!note.trim()||note.trim().length>1000)throw new ApiError(409,'INVALID_RETURN_TRANSITION','Invalid supplier return status transition or missing note');
+    const previous=value.status;
+    const item=this.stockItems.find(row=>row.id===value.stockItemId);
+    if(!item)throw new ApiError(404,'NOT_FOUND','Stock item not found');
+    if(status==='dispatched')item.quantityReceived-=value.quantity;
+    if(status==='rejected'&&['dispatched','accepted'].includes(previous)){item.quantityReceived+=value.quantity;item.quantityAvailable+=value.quantity;}
+    if(status==='cancelled')item.quantityAvailable+=value.quantity;
+    const now=new Date().toISOString();value.status=status;value.updatedAt=now;
+    value.events.push({id:'mock-return-event-'+this.nextMockId++,fromStatus:previous,toStatus:status,note:note.trim(),occurredAt:now});
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  async linkSupplierReturnCreditNote(id:string,input:SupplierReturnCreditInput):Promise<SupplierReturn>{
+    const value=this.supplierReturns.find(row=>row.id===id);
+    if(!value)throw new ApiError(404,'NOT_FOUND','Supplier return not found');
+    if(value.status!=='accepted')throw new ApiError(409,'RETURN_NOT_ACCEPTED','Supplier must accept the return before linking a credit note');
+    if(!Number.isSafeInteger(input.amountCents)||input.amountCents<=0||input.amountCents>value.expectedCreditCents)throw new ApiError(400,'VALIDATION_FAILED','Credit amount exceeds expected return value');
+    const note=this.supplierInvoices.flatMap(invoice=>invoice.creditNotes).find(row=>row.id===input.creditNoteId);
+    if(!note||note.supplierId!==value.supplierId||(value.supplierInvoiceId&&note.supplierInvoiceId!==value.supplierInvoiceId)||this.supplierReturns.some(row=>row.creditNoteId===note.id))throw new ApiError(409,'RETURN_CREDIT_MISMATCH','Credit note does not match this return or is already linked');
+    value.creditNoteId=note.id;value.creditNoteNumber=note.creditNoteNumber;value.creditAmountCents=input.amountCents;
+    const previous=value.status;value.status='credited';value.updatedAt=new Date().toISOString();
+    value.events.push({id:'mock-return-event-'+this.nextMockId++,fromStatus:previous,toStatus:'credited',note:'Supplier credit note linked',occurredAt:value.updatedAt});
+    return JSON.parse(JSON.stringify(value));
   }
 
   async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {

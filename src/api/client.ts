@@ -61,6 +61,7 @@ import {
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
+  SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -176,6 +177,10 @@ export interface ApiClient {
   reconcileSupplierInvoice(invoiceId: string, input: SupplierInvoiceReconciliationInput): Promise<SupplierInvoiceReconciliation>;
   addSupplierPayment(invoiceId: string, input: SupplierPaymentInput, idempotencyKey: string): Promise<SupplierInvoice>;
   createSupplierCreditNote(invoiceId: string, input: SupplierCreditNoteInput, idempotencyKey: string): Promise<SupplierInvoice>;
+  listSupplierReturns(): Promise<SupplierReturn[]>;
+  createSupplierReturn(input: SupplierReturnInput, idempotencyKey: string): Promise<SupplierReturn>;
+  setSupplierReturnStatus(id: string, status: SupplierReturnStatus, note: string): Promise<SupplierReturn>;
+  linkSupplierReturnCreditNote(id: string, input: SupplierReturnCreditInput): Promise<SupplierReturn>;
   reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice>;
   voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice>;
   listSupplierInvoiceDocuments(invoiceId: string): Promise<SupplierInvoiceDocument[]>;

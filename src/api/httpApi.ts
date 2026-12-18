@@ -63,6 +63,7 @@ import {
   SupplierPaymentInput,
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
+  SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -297,6 +298,14 @@ const SupplierInvoiceSchema = z.object({
   })),
 });
 
+
+const SupplierReturnStatusSchema = z.enum(['requested','approved','dispatched','accepted','credited','rejected','cancelled']);
+const SupplierReturnSchema = z.object({
+  id:z.string(),stockItemId:z.string(),stockItemDescription:z.string(),supplierId:z.string(),supplierName:z.string(),
+  supplierInvoiceId:z.string().nullable(),quantity:z.number().int(),expectedCreditCents:z.number(),reason:z.string(),status:SupplierReturnStatusSchema,
+  creditNoteId:z.string().nullable(),creditNoteNumber:z.string().nullable(),creditAmountCents:z.number(),createdAt:z.string(),updatedAt:z.string(),
+  events:z.array(z.object({id:z.string(),fromStatus:SupplierReturnStatusSchema.nullable(),toStatus:SupplierReturnStatusSchema,note:z.string(),occurredAt:z.string()})),
+});
 
 const SupplierPaymentBatchSchema = z.object({
   id: z.string(), supplierId: z.string(), supplierName: z.string(), date: z.string(),
@@ -821,6 +830,22 @@ export class HttpApi implements ApiClient {
     return this.request('/stock/supplier-invoices/' + encodeURIComponent(invoiceId) + '/credit-notes', {
       method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input),
     }, SupplierInvoiceSchema);
+  }
+
+  async listSupplierReturns(): Promise<SupplierReturn[]> {
+    return this.request('/stock/returns', { method: 'GET' }, z.array(SupplierReturnSchema));
+  }
+
+  async createSupplierReturn(input: SupplierReturnInput, idempotencyKey: string): Promise<SupplierReturn> {
+    return this.request('/stock/returns', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, SupplierReturnSchema);
+  }
+
+  async setSupplierReturnStatus(id: string, status: SupplierReturnStatus, note: string): Promise<SupplierReturn> {
+    return this.request('/stock/returns/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify({ status, note }) }, SupplierReturnSchema);
+  }
+
+  async linkSupplierReturnCreditNote(id: string, input: SupplierReturnCreditInput): Promise<SupplierReturn> {
+    return this.request('/stock/returns/' + encodeURIComponent(id) + '/credit-note', { method: 'POST', body: JSON.stringify(input) }, SupplierReturnSchema);
   }
 
   async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {

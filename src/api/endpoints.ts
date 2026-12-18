@@ -465,6 +465,22 @@ export const ENDPOINTS: EndpointDefinition[] = [
     summary: 'Record purchased or existing stock on hand',
   },
   {
+    method: 'GET', path: '/stock/returns', clientMethod: 'listSupplierReturns', mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-returns-list.md', summary: 'List supplier returns and their immutable status history',
+  },
+  {
+    method: 'POST', path: '/stock/returns', clientMethod: 'createSupplierReturn', mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-return-create.md', summary: 'Reserve purchased stock for an idempotent supplier return',
+  },
+  {
+    method: 'POST', path: '/stock/returns/:id/status', clientMethod: 'setSupplierReturnStatus', mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-return-status.md', summary: 'Advance supplier return through its guarded lifecycle',
+  },
+  {
+    method: 'POST', path: '/stock/returns/:id/credit-note', clientMethod: 'linkSupplierReturnCreditNote', mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/supplier-return-credit-link.md', summary: 'Link a supplier credit note to an accepted stock return',
+  },
+  {
     method: 'GET',
     path: '/stock/adjustments',
     clientMethod: 'listStockAdjustments',

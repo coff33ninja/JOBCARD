@@ -179,6 +179,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "stock_adjustments_and_audit",
 		Apply:   migrateStockAdjustments,
 	},
+	{
+		Version: 34,
+		Name:    "supplier_returns_and_stock_reservations",
+		Apply:   migrateSupplierReturns,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -3016,6 +3021,147 @@ BEGIN SELECT RAISE(ABORT,'invalid stock allocation quantity, courier share, clie
 `)
 	if err != nil {
 		return fmt.Errorf("create stock adjustment ledger and guards: %w", err)
+	}
+	return nil
+}
+
+func migrateSupplierReturns(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS stock_returns(
+  id TEXT PRIMARY KEY,
+  stock_item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE RESTRICT,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+  supplier_invoice_id TEXT REFERENCES supplier_invoices(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 1000000),
+  expected_credit_cents INTEGER NOT NULL CHECK(expected_credit_cents>=0),
+  reason TEXT NOT NULL CHECK(LENGTH(TRIM(reason)) BETWEEN 1 AND 1000),
+  status TEXT NOT NULL CHECK(status IN ('requested','approved','dispatched','accepted','credited','rejected','cancelled')),
+  idempotency_key TEXT NOT NULL UNIQUE CHECK(LENGTH(idempotency_key) BETWEEN 8 AND 128),
+  request_fingerprint TEXT NOT NULL CHECK(LENGTH(request_fingerprint)=64),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_returns_item_status ON stock_returns(stock_item_id,status);
+CREATE INDEX IF NOT EXISTS idx_stock_returns_supplier_created ON stock_returns(supplier_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS stock_return_events(
+  id TEXT PRIMARY KEY,
+  stock_return_id TEXT NOT NULL REFERENCES stock_returns(id) ON DELETE RESTRICT,
+  from_status TEXT,
+  to_status TEXT NOT NULL CHECK(to_status IN ('requested','approved','dispatched','accepted','credited','rejected','cancelled')),
+  note TEXT NOT NULL CHECK(LENGTH(note)<=1000),
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_return_events_return ON stock_return_events(stock_return_id,occurred_at);
+CREATE TABLE IF NOT EXISTS stock_return_credit_links(
+  id TEXT PRIMARY KEY,
+  stock_return_id TEXT NOT NULL UNIQUE REFERENCES stock_returns(id) ON DELETE RESTRICT,
+  supplier_credit_note_id TEXT NOT NULL UNIQUE REFERENCES supplier_credit_notes(id) ON DELETE RESTRICT,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+  created_at TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS stock_returns_validate_insert
+BEFORE INSERT ON stock_returns
+WHEN NEW.status<>'requested'
+ OR NOT EXISTS(
+   SELECT 1 FROM stock_items i JOIN stock_intakes t ON t.id=i.intake_id
+   WHERE i.id=NEW.stock_item_id AND t.supplier_id=NEW.supplier_id
+ )
+ OR (NEW.supplier_invoice_id IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM supplier_invoices si
+   JOIN stock_items i ON i.id=NEW.stock_item_id
+   JOIN stock_intakes t ON t.id=i.intake_id
+   WHERE si.id=NEW.supplier_invoice_id AND si.supplier_id=NEW.supplier_id AND si.status<>'voided'
+     AND (t.purchase_id IS NULL OR si.purchase_id=t.purchase_id)
+ ))
+ OR NEW.quantity >
+   COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.stock_item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.stock_item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('dispatched','accepted','credited')),0)
+   -COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.stock_item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals ar WHERE ar.allocation_id=a.id)),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('requested','approved')),0)
+BEGIN SELECT RAISE(ABORT,'invalid supplier return or insufficient unallocated stock'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_returns_validate_update
+BEFORE UPDATE ON stock_returns
+WHEN NEW.id<>OLD.id OR NEW.stock_item_id<>OLD.stock_item_id OR NEW.supplier_id<>OLD.supplier_id
+ OR NEW.supplier_invoice_id IS NOT OLD.supplier_invoice_id OR NEW.quantity<>OLD.quantity
+ OR NEW.expected_credit_cents<>OLD.expected_credit_cents OR NEW.reason<>OLD.reason
+ OR NEW.idempotency_key<>OLD.idempotency_key OR NEW.request_fingerprint<>OLD.request_fingerprint
+ OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status='requested' AND NEW.status IN ('approved','cancelled'))
+   OR (OLD.status='approved' AND NEW.status IN ('dispatched','cancelled'))
+   OR (OLD.status='dispatched' AND NEW.status IN ('accepted','rejected'))
+   OR (OLD.status='accepted' AND NEW.status IN ('credited','rejected'))
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier return transition or attempted modification of immutable return details'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_return_events_validate_insert
+BEFORE INSERT ON stock_return_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.note IS NULL OR LENGTH(NEW.note)>1000
+ OR NOT EXISTS(SELECT 1 FROM stock_returns r WHERE r.id=NEW.stock_return_id AND r.status=NEW.to_status)
+ OR EXISTS(SELECT 1 FROM stock_return_events e WHERE e.stock_return_id=NEW.stock_return_id AND e.to_status=NEW.to_status)
+ OR (NEW.from_status IS NULL AND EXISTS(SELECT 1 FROM stock_return_events e WHERE e.stock_return_id=NEW.stock_return_id))
+ OR (NEW.from_status IS NOT NULL AND NOT EXISTS(SELECT 1 FROM stock_return_events e WHERE e.stock_return_id=NEW.stock_return_id AND e.to_status=NEW.from_status))
+ OR NOT (
+   (NEW.from_status IS NULL AND NEW.to_status='requested')
+   OR (NEW.from_status='requested' AND NEW.to_status IN ('approved','cancelled'))
+   OR (NEW.from_status='approved' AND NEW.to_status IN ('dispatched','cancelled'))
+   OR (NEW.from_status='dispatched' AND NEW.to_status IN ('accepted','rejected'))
+   OR (NEW.from_status='accepted' AND NEW.to_status IN ('credited','rejected'))
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier return event'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_events_immutable_update BEFORE UPDATE ON stock_return_events
+BEGIN SELECT RAISE(ABORT,'supplier return events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_events_immutable_delete BEFORE DELETE ON stock_return_events
+BEGIN SELECT RAISE(ABORT,'supplier return events are append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_return_credit_links_validate_insert
+BEFORE INSERT ON stock_return_credit_links
+WHEN NEW.id IS NULL OR NEW.amount_cents<=0
+ OR NOT EXISTS(
+   SELECT 1 FROM stock_returns r
+   JOIN supplier_credit_notes cn ON cn.id=NEW.supplier_credit_note_id
+   WHERE r.id=NEW.stock_return_id AND r.status='accepted'
+     AND r.supplier_id=cn.supplier_id
+     AND (r.supplier_invoice_id IS NULL OR r.supplier_invoice_id=cn.supplier_invoice_id)
+     AND NEW.amount_cents<=r.expected_credit_cents
+     AND NEW.amount_cents<=cn.total_cents
+ )
+BEGIN SELECT RAISE(ABORT,'supplier credit note does not match accepted return'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_credit_links_immutable_update BEFORE UPDATE ON stock_return_credit_links
+BEGIN SELECT RAISE(ABORT,'supplier return credit links are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_credit_links_immutable_delete BEFORE DELETE ON stock_return_credit_links
+BEGIN SELECT RAISE(ABORT,'supplier return credit links are immutable'); END;
+
+DROP TRIGGER IF EXISTS stock_adjustments_validate_insert;
+CREATE TRIGGER stock_adjustments_validate_insert
+BEFORE INSERT ON stock_adjustments
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.quantity_after < COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.stock_item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)
+   +COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('requested','approved')),0)
+ OR NEW.quantity_before <> COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.stock_item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.stock_item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.stock_item_id AND r.status IN ('dispatched','accepted','credited')),0)
+BEGIN SELECT RAISE(ABORT,'stock adjustment would make on-hand quantity negative or lower than allocated/reserved stock'); END;
+
+DROP TRIGGER IF EXISTS stock_allocations_validate_insert;
+CREATE TRIGGER stock_allocations_validate_insert
+BEFORE INSERT ON stock_allocations
+WHEN NEW.quantity < 1 OR NEW.courier_cost_cents < 0
+ OR COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)
+   +COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.item_id AND r.status IN ('requested','approved')),0)+NEW.quantity >
+    COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.item_id),0)
+   +COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.item_id),0)
+   -COALESCE((SELECT SUM(r.quantity) FROM stock_returns r WHERE r.stock_item_id=NEW.item_id AND r.status IN ('dispatched','accepted','credited')),0)
+ OR COALESCE((SELECT SUM(a.courier_cost_cents) FROM stock_allocations a WHERE a.item_id=NEW.item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)+NEW.courier_cost_cents > COALESCE((SELECT courier_allocated_cents FROM stock_items WHERE id=NEW.item_id),0)
+ OR NOT EXISTS(SELECT 1 FROM clients WHERE id=NEW.client_id)
+ OR NEW.invoice_id IS NULL OR NOT EXISTS(SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id)
+BEGIN SELECT RAISE(ABORT,'invalid stock allocation quantity, courier share, client, or invoice'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create supplier return workflow and stock reservations: %w", err)
 	}
 	return nil
 }

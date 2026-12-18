@@ -159,3 +159,30 @@ test('MockApi reverses stock allocation once and retains reversal history', asyn
   assert.equal((await api.listStockItems())[0].quantityAvailable, 2);
   assert.equal(assigned.document.lines.length, 1);
 });
+
+test('MockApi reserves supplier returns, releases rejected goods and preserves status history', async () => {
+  const api = new MockApi(undefined, '2026-11-08');
+  const [item] = await api.createStockIntake({
+    source: 'purchase', supplier: 'Return Supplier', couriered: false, courierCostCents: 0,
+    items: [{ description: 'Return SSD', quantity: 5, unitCostCents: 10000, markupPercent: 9 }],
+  });
+  const input = { stockItemId: item.id, quantity: 2, reason: 'Incorrect model supplied' };
+  const first = await api.createSupplierReturn(input, 'supplier-return-mock-001');
+  const replay = await api.createSupplierReturn(input, 'supplier-return-mock-001');
+  assert.equal(first.id, replay.id);
+  assert.equal((await api.listStockItems())[0].quantityAvailable, 3);
+  await assert.rejects(api.createSupplierReturn({ ...input, quantity: 4 }, 'supplier-return-mock-002'), /unallocated stock/i);
+  await api.setSupplierReturnStatus(first.id, 'approved', 'RMA approved');
+  await api.setSupplierReturnStatus(first.id, 'dispatched', 'Courier collected parcel');
+  let stock = (await api.listStockItems())[0];
+  assert.equal(stock.quantityReceived, 3);
+  assert.equal(stock.quantityAvailable, 3);
+  await api.setSupplierReturnStatus(first.id, 'rejected', 'Supplier returned goods');
+  stock = (await api.listStockItems())[0];
+  assert.equal(stock.quantityReceived, 5);
+  assert.equal(stock.quantityAvailable, 5);
+  const history = await api.listSupplierReturns();
+  assert.equal(history[0].status, 'rejected');
+  assert.equal(history[0].events.length, 4);
+  await assert.rejects(api.setSupplierReturnStatus(first.id, 'approved', 'Invalid rewind'), /transition/i);
+});

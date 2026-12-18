@@ -371,8 +371,8 @@ SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.courier
        CASE WHEN (SELECT COUNT(DISTINCT a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)>1 THEN 'mixed'
             WHEN EXISTS(SELECT 1 FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id) THEN (SELECT MIN(a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)
             ELSE t.courier_allocation_basis END,
-       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0),i.unit_cost_cents,i.markup_percent,i.weight_grams,
-       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE(SUM(a.quantity),0),t.created_at
+       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,i.weight_grams,
+       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0)-COALESCE(SUM(a.quantity),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('requested','approved')),0),t.created_at
 FROM stock_items i
 JOIN stock_intakes t ON t.id=i.intake_id
 LEFT JOIN stock_allocations a ON a.item_id=i.id
@@ -507,7 +507,7 @@ func (s *Service) AllocateStockWithIdempotency(itemID, clientID string, quantity
 	if pendingShipment > 0 {
 		return StockAllocationResult{}, appErr(http.StatusConflict, "SHIPMENT_NOT_LANDED", "Wait for the purchase shipment to be delivered before allocating this stock")
 	}
-	available := item.QuantityReceived - allocatedQuantity
+	available := item.QuantityAvailable
 	if quantity > available {
 		return StockAllocationResult{}, appErr(http.StatusConflict, "INSUFFICIENT_STOCK", "Requested quantity exceeds available stock")
 	}
@@ -615,7 +615,7 @@ func getStockItem(q queryer, id string) (StockItem, int, int64, error) {
 	var allocatedCourier int64
 	err := q.QueryRow(`
 SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,
-       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0),i.unit_cost_cents,i.markup_percent,
+       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE((SELECT SUM(sr.quantity) FROM stock_returns sr WHERE sr.stock_item_id=i.id AND sr.status IN ('dispatched','accepted','credited')),0),i.unit_cost_cents,i.markup_percent,
        i.courier_allocated_cents,t.created_at,
        COALESCE(SUM(a.quantity),0),COALESCE(SUM(a.courier_cost_cents),0)
 FROM stock_items i
@@ -635,7 +635,11 @@ GROUP BY i.id`, id).Scan(
 		return StockItem{}, 0, 0, err
 	}
 	item.Couriered = couriered != 0
-	item.QuantityAvailable = item.QuantityReceived - allocatedQuantity
+	var reservedReturns int
+	if err := q.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_returns WHERE stock_item_id=? AND status IN ('requested','approved')", id).Scan(&reservedReturns); err != nil {
+		return StockItem{}, 0, 0, err
+	}
+	item.QuantityAvailable = item.QuantityReceived - allocatedQuantity - reservedReturns
 	return item, allocatedQuantity, item.CourierAllocatedCents - allocatedCourier, nil
 }
 
@@ -1002,7 +1006,7 @@ func (s *Service) AdjustStock(itemID string, in StockAdjustmentInput) (StockAdju
 		return StockAdjustmentResult{}, err
 	}
 	var before int
-	if err := tx.QueryRow("SELECT i.quantity_received+COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=i.id),0) FROM stock_items i WHERE i.id=?", itemID).Scan(&before); err != nil {
+	if err := tx.QueryRow("SELECT i.quantity_received+COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=i.id),0)-COALESCE((SELECT SUM(quantity) FROM stock_returns WHERE stock_item_id=i.id AND status IN ('dispatched','accepted','credited')),0) FROM stock_items i WHERE i.id=?", itemID).Scan(&before); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return StockAdjustmentResult{}, notFound("Stock item", itemID)
 		}
@@ -1018,6 +1022,13 @@ func (s *Service) AdjustStock(itemID string, in StockAdjustmentInput) (StockAdju
 	}
 	if after < allocated {
 		return StockAdjustmentResult{}, appErr(http.StatusConflict, "STOCK_ALREADY_ALLOCATED", "The adjustment cannot reduce on-hand stock below quantities already allocated to clients")
+	}
+	var reservedReturns int
+	if err := tx.QueryRow("SELECT COALESCE(SUM(quantity),0) FROM stock_returns WHERE stock_item_id=? AND status IN ('requested','approved')", itemID).Scan(&reservedReturns); err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	if after < allocated+reservedReturns {
+		return StockAdjustmentResult{}, appErr(http.StatusConflict, "STOCK_RESERVED_FOR_RETURN", "The adjustment cannot reduce stock below quantities reserved for supplier returns")
 	}
 	id := newID("stock-adjustment")
 	now := nowISO()
