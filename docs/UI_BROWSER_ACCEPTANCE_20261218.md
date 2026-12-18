@@ -329,3 +329,15 @@ To validate the actual converter in the same Windows session used by the configu
 - The server's client-folder PDF copy matched the browser download byte-for-byte by SHA-256. PDF text extraction confirmed invoice number, synthetic client, financial total, payments, balance, payment instructions and technician sign-off. The file contains two pages.
 
 This closes the PDF converter and browser-download functional acceptance for the isolated synthetic invoice. Visual review of the PDF layout and template content remains open, as does confirmation in a normal interactive browser. The isolated preview and Edge debugging session were stopped after this acceptance pass; ports 18102 and 9225 are closed. The isolated database integrity scan returned 0 findings. The configured application on port 8080 remained untouched and returned HTTP 200; production database, production client/template folders and Cloudflare configuration were not modified.
+
+
+### Combined search/filter browser acceptance (2026-12-18)
+
+Read-only filter combinations were exercised in the isolated Windows preview on port 18104 using the continued E2E dataset:
+- Register: search INV-2026-009 + client E2E CLIENT 2026-12-18 001 + status Paid + issue-date range 2026-12-18 to 2026-12-18 returned exactly one row. Changing only the status to Overdue returned zero rows and the explicit **No matching documents found** empty state. Evidence: C:\\Temp\\JOBCARD-E2E-20261218-1745\\Evidence\\register-combined-filter-acceptance.json.
+- Suppliers: searching E2E Remittance Supplier returned the matching supplier; a deliberately unmatched query displayed **No suppliers found**.
+- Couriers: searching E2E Local Courier returned the matching courier; a deliberately unmatched query displayed **No couriers found**.
+- Purchases: combined search PO-2026-003, status Received, and supplier E2E Remittance Supplier returned exactly the matching purchase-order row. Changing status to Draft returned zero register rows and **No purchase orders match these filters**.
+- Client-directory search was not counted as passed in the continued dataset because its isolated Clients folder was empty. Contracts also had no records in this fixture, so contract-filter acceptance remains open.
+
+All filter actions were read-only; no records were created, edited, archived or deleted. The Purchases split-view retained the previously selected PO-2026-005 in its detail pane while the register filter showed PO-2026-003, and still retained it when the register returned zero rows. The detail pane identifies its selected order; confirm during human visual review whether retaining an out-of-filter selection is the intended UX. Evidence: C:\\Temp\\JOBCARD-E2E-CONTINUED-20261218\\Evidence\\multi-screen-filter-acceptance.json. The isolated preview and Edge session were stopped after this test; the configured port 8080 was not used.
