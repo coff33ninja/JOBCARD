@@ -96,3 +96,9 @@ The archive verification reported 12 entries and a valid SQLite database. The cu
 - [HTTP API network access](../security/http-api-network-access.md)
 - [Remote API TLS acceptance](../security/remote-api-acceptance.md)
 - [Backup and recovery](../backup-and-recovery.md)
+
+## Public DNS and unauthenticated edge check (2026-12-18)
+
+A read-only check from KUSANAGI resolved `ideagazm.dpdns.org` to Cloudflare anycast IPv4 addresses `104.21.84.240` and `172.67.198.229`, plus Cloudflare IPv6 addresses `2606:4700:3036::ac43:c6e5` and `2606:4700:3036::6815:54f0`. The parent `dpdns.org` delegation resolves to DigitalPlat nameservers (`ns1` through `ns4.digitalplat.org`). TCP/443 was reachable. An unauthenticated HTTPS HEAD request returned HTTP 302 with a Cloudflare Access challenge and redirected to the configured `dragohnlab.cloudflareaccess.com` login host. No authenticated session was attempted and no DNS, tunnel, Access policy or origin setting was changed.
+
+This establishes current public DNS resolution, TLS reachability and anonymous Access enforcement from KUSANAGI. It does not establish a successful user sign-in, second-device browser workflow, mailbox delivery/recovery, or ownership/control of the DigitalPlat DNS zone. The second-device acceptance remains required.
