@@ -201,3 +201,16 @@ Verified through the actual Purchases UI:
 - The isolated executable was stopped and its integrity scan reported **0 findings**. The configured experimental port 8080 remained listening and returned HTTP 200; test ports 18100 and 9223 were closed.
 
 Evidence: `create-courier-ui.json`, `create-shipment-ui.json`, `shipment-created-ui.json`, `shipment-in-transit-ui.json`, `shipment-delivered-ui.json`, `stock-landed-cost-ui.json` and `stock-landed-cost-api.json`. Courier and shipment lifecycle actions were performed in the browser UI; the purchase/receipt fixture was prepared through the isolated API. This does not yet test parcel splitting, exception handling, cancellation/replacement, or courier rate-card administration in the UI.
+
+
+### Multi-parcel split and independent delivery acceptance (2026-12-18)
+
+A synthetic two-unit purchase/receipt (`PO-2026-003`) was prepared through the isolated API. The shipment group and both parcel records were then created and advanced through the actual Purchases UI.
+
+- Created parcel one for one of the two units: `E2E-WAYBILL-201`, freight R80.00.
+- Used **Add parcel** to assign the remaining unit to parcel two: `E2E-WAYBILL-202`, freight R40.00. The UI showed two independent parcels, each containing one unit, under one receipt/shipment group.
+- Advanced parcel one through in-transit to delivered while parcel two remained booked. The shipment group remained not fully delivered and only R80.00 was posted to stock at that point.
+- Advanced parcel two through in-transit to delivered. The shipment group then displayed **DELIVERED**, both parcel histories retained their independent transitions, and the UI posted R120.00 total landed freight across both units.
+- Verified the stock API returned quantity received 2, original unit cost 50,000 cents and courier allocation 12,000 cents. The isolated database integrity scan returned **0 findings**. The configured experimental app remained on port 8080 and returned HTTP 200; only port 8080 remained listening.
+
+Evidence: `seed-two-parcel-purchase.json`, `create-first-parcel-ui.json`, `create-second-parcel-ui.json`, `first-parcel-delivered-ui.json` and `second-parcel-delivered-ui.json`. The purchase and receipt fixture was created through the isolated API; parcel creation, split assignment and both independent delivery transitions were browser UI actions. Parcel exception, cancellation/replacement and courier rate-card administration remain untested in the UI.
