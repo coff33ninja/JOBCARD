@@ -133,3 +133,22 @@ Evidence files are in `C:\Temp\JOBCARD-E2E-20261218-1745\Evidence`, including `n
 ### Procurement reference-label clarification (2026-12-18)
 
 Source inspection confirmed the purchase-order header's optional `supplierInvoiceNumber` field is separate from the formal supplier invoice ledger. The Purchases UI previously called both concepts “Supplier invoice”, which made an empty order-header reference look like a missing ledger invoice. The create/edit form now labels this field **Supplier reference (optional)** and the issued-order summary calls it **Order reference**, with “Not supplied” as the empty value. The separately recorded supplier invoice ledger remains displayed in its own section. The rebuilt desktop bundle and preview executable compiled successfully; headless Edge confirmed the new create-form label. The broader supplier invoice/payment-batch workflow is still open for full browser acceptance.
+
+
+### Procurement remittance, reversal, credit and attachment UI acceptance (2026-12-18)
+
+This pass used a fresh isolated Windows executable at `127.0.0.1:18100`, with its own disposable Data, Clients and Templates folders under `C:\\Temp\\JOBCARD-E2E-CONTINUED-20261218`. One synthetic supplier was created through the actual Suppliers UI. Two purchase orders, receipts and supplier invoices were then prepared through the isolated HTTP API so the browser could exercise cross-purchase supplier-wide payment allocation. All subsequent remittance, reversal, credit-note and attachment actions below were performed through the actual Purchases UI.
+
+Verified:
+- The Purchases UI loaded both invoices across two separate purchase orders for the same supplier, including their balances and references.
+- Opened **Record combined payment**, entered one EFT remittance reference and allocated R1,000 to invoice `E2E-SUP-INV-1` and R1,500 to `E2E-SUP-INV-2`. The UI calculated R2,500.00 before posting. After posting, the remittance history displayed one R2,500 batch with both allocations; invoice 2 showed R1,500 paid and R800 outstanding before the next step.
+- Opened the payment reversal form for the batched child payment and recorded a R250 partial reversal with a reason. The original R1,500 payment and R2,500 remittance remained in history; the payment showed R250 reversed and R1,250 net paid, and invoice 2 recalculated to R1,050 outstanding.
+- Recorded credit note `E2E-CN-2026-001` for R130.43 subtotal plus R19.57 VAT against invoice 1's R150 outstanding balance. The invoice displayed R150 credited, R0 outstanding and the explicit **Settled with credit** state.
+- Uploaded a synthetic supplier-invoice PDF and a separate synthetic payment-proof PDF through their respective Purchases UI file controls. Both metadata records appeared in the UI.
+- Retrieved both private files through their authenticated local HTTP endpoints. Each returned HTTP 200, `application/pdf`, `private, no-store`, and the downloaded bytes exactly matched the stored SHA-256 and 609-byte metadata.
+- At 390x844, the Purchases detail rendered with document/body width exactly 390px and no page-level horizontal overflow. Its wider table remained inside a horizontally scrollable container. At 1440px, page-level overflow was also absent.
+- Stopped only the isolated preview executable and its dedicated Edge profile. The isolated database integrity scan reported **0 findings**. The configured experimental `jobcard.exe` process remained running on port 8080 and returned HTTP 200.
+
+Evidence is under `C:\\Temp\\JOBCARD-E2E-CONTINUED-20261218\\Evidence`, including `seed-two-supplier-invoices.json`, `post-batch-remittance-ui.json`, `partial-payment-adjustment-ui.json`, `credit-note-full-settlement-ui.json`, `attachment-download-verification.json` and `purchases-responsive-widths.json`. Setup of the two purchase/invoice fixtures used the isolated HTTP API; the supplier creation, combined remittance, payment reversal, credit note and both uploads were browser UI actions. No production database, live Cloudflare configuration, DNS or Tunnel ingress was touched.
+
+Automated regression verification after the UI pass: `bun run typecheck`, `bun test` (101/101), `bun run build`, `go test ./...` and `go vet ./...` all passed.
