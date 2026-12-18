@@ -297,6 +297,6 @@ Measured the built Tailwind CSS status-palette foreground/background pairs used 
 | rose-700 on rose-50 | 5.51:1 |
 | indigo-700 on indigo-50 | 7.22:1 |
 
-The Purchases refresh action was exercised in the empty dataset and emitted **“Purchase and supplier return records refreshed.”** inside a `role="status"` region. PurchasesView also renders validation failures in a `role="alert"` region in source. A runtime alert announcement was not triggered in this empty-data run because the supplier-required create form prevented submission while no suppliers existed; that specific runtime announcement still needs verification with a valid synthetic supplier. Non-text contrast, complete screen-reader announcements and full assistive-technology sign-off remain open.
+The Purchases refresh action was exercised in the empty dataset and emitted **“Purchase and supplier return records refreshed.”** inside a `role="status"` region. PurchasesView also renders validation failures in a `role="alert"` region in source. A separate isolated Procurement UI run selected an existing synthetic supplier and attempted to create a purchase with an incomplete line. The page announced “Complete every purchase line with a description, quantity, unit cost and 8–10% markup.” in its role=alert region; the purchase count remained 5 before and after, proving no mutation. Non-text contrast, complete screen-reader announcements and full assistive-technology sign-off remain open.
 
-Evidence: `C:\Temp\JOBCARD-E2E-EMPTY-20261218\Evidence\status-contrast-announcement-audit.json`.
+Evidence: `C:\Temp\JOBCARD-E2E-EMPTY-20261218\Evidence\status-contrast-announcement-audit.json` and `C:\Temp\JOBCARD-E2E-CONTINUED-20261218\Evidence\purchases-runtime-error-announcement.json`.
