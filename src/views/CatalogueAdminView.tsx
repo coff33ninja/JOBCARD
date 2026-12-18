@@ -271,7 +271,7 @@ export const CatalogueAdminView: React.FC = () => {
           <div className="border-b border-slate-200 p-4">
             <label className="relative block">
               <span className="sr-only">Search catalogue</span>
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
               <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search code, name or description" className="w-full rounded-md border border-slate-300 py-2 pl-9 pr-3 text-sm" />
             </label>
             <label className="mt-3 flex items-center gap-2 text-xs text-slate-600">

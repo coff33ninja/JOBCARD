@@ -448,7 +448,7 @@ export const SettingsView: React.FC = () => {
                 <option value="0">0% (Non-VAT Vendor)</option>
                 <option value="0.15">15% (Standard South Africa VAT)</option>
               </select>
-              <span className="text-[10px] text-slate-400 mt-1 block">
+              <span className="text-[10px] text-slate-500 mt-1 block">
                 Non-VAT vendors display "VAT (Non-VAT Vendor): R0.00"
               </span>
             </div>
@@ -616,7 +616,7 @@ export const SettingsView: React.FC = () => {
           <div className="space-y-2.5 text-xs font-mono">
             <div className="p-2.5 bg-slate-50 rounded border border-slate-200 flex items-center justify-between">
               <div className="truncate mr-2">
-                <span className="text-[10px] text-slate-400 block uppercase font-sans font-semibold">
+                <span className="text-[10px] text-slate-500 block uppercase font-sans font-semibold">
                   Application Data Directory
                 </span>
                 <span className="text-slate-800 font-bold text-[11px] truncate">{storage.dataDir}</span>
@@ -633,7 +633,7 @@ export const SettingsView: React.FC = () => {
 
             <div className="p-2.5 bg-slate-50 rounded border border-slate-200 flex items-center justify-between">
               <div className="truncate mr-2">
-                <span className="text-[10px] text-slate-400 block uppercase font-sans font-semibold">
+                <span className="text-[10px] text-slate-500 block uppercase font-sans font-semibold">
                   SQLite Database Path
                 </span>
                 <span className="text-slate-800 font-bold text-[11px] truncate">{storage.dbPath}</span>
@@ -650,7 +650,7 @@ export const SettingsView: React.FC = () => {
 
             <div className="p-2.5 bg-slate-50 rounded border border-slate-200 flex items-center justify-between">
               <div className="truncate mr-2">
-                <span className="text-[10px] text-slate-400 block uppercase font-sans font-semibold">
+                <span className="text-[10px] text-slate-500 block uppercase font-sans font-semibold">
                   Client Documents Export Directory
                 </span>
                 <span className="text-slate-800 font-bold text-[11px] truncate">{storage.clientsDir}</span>

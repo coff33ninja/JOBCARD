@@ -67,3 +67,8 @@ This is a headless browser and DOM/keyboard acceptance pass, not a human visual 
 - SHA-256: `2F7060088D48BBB1F709F4FB4CD231E4CDF16E2CE9558FB451326665A01094C9`.
 - Size: 19,625,984 bytes.
 - Earlier migration-v39-only preview: `C:\Temp\jobcard-preview-v39.exe`, SHA-256 `1CDA506F0DB7ED23D96B91F3FA057AFC444CA53F5E24B2147C3F10FABA1F9E49`.
+
+
+## Contrast follow-up: muted text
+
+A source-level contrast improvement was applied after the browser pass. All 86 occurrences of Tailwind `text-slate-400` across 17 frontend source files were raised to `text-slate-500`, covering muted labels, metadata, empty-state copy and secondary descriptions. This improves the foreground contrast against the light surfaces used by these components. TypeScript lint, all 100 frontend tests, desktop frontend build and `git diff --check` passed after the change. This is a palette-level remediation, not a claim of a complete WCAG contrast audit: contextual foreground/background pairs, non-text contrast, focus indicators and live screen-reader announcements still require measured/browser or assistive-technology verification.

@@ -418,7 +418,7 @@ export const InventoryView: React.FC = () => {
               </label>
             )}
             <label className="block text-sm font-medium text-slate-700">
-              Supplier or shop {source === 'purchase' ? <span className="text-red-600">*</span> : <span className="text-slate-400">(optional)</span>}
+              Supplier or shop {source === 'purchase' ? <span className="text-red-600">*</span> : <span className="text-slate-500">(optional)</span>}
               <input
                 value={supplier}
                 onChange={(event) => { setSupplier(event.target.value); setSupplierId(''); }}

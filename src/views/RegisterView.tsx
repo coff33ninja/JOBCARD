@@ -217,7 +217,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 text-xs">
           {/* Text Search */}
           <div className="md:col-span-2 relative">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
             <input
               type="text"
               aria-label="Search documents"
@@ -311,7 +311,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               className="px-2 py-1 bg-slate-50 border border-slate-200 rounded text-xs"
             />
           </div>
-          <span className="text-[11px] text-slate-400 ml-auto">
+          <span className="text-[11px] text-slate-500 ml-auto">
             Showing {filteredDocs.length} of {documents.length} documents
           </span>
         </div>
@@ -320,10 +320,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       {/* Main Register Table */}
       <div className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-slate-400">Loading register...</div>
+          <div className="p-12 text-center text-slate-500">Loading register...</div>
         ) : filteredDocs.length === 0 ? (
           <div className="p-12 text-center space-y-3">
-            <div className="w-10 h-10 bg-slate-100 text-slate-400 rounded-full flex items-center justify-center mx-auto">
+            <div className="w-10 h-10 bg-slate-100 text-slate-500 rounded-full flex items-center justify-center mx-auto">
               <Inbox className="w-5 h-5" />
             </div>
             <h3 className="text-sm font-bold text-slate-800">No matching documents found</h3>
@@ -380,9 +380,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       {/* Document Number & Type */}
                       <td className="py-3 px-4">
                         <span className="font-mono font-bold text-slate-900 group-hover:text-indigo-600">
-                          {doc.number || <span className="text-slate-400 italic">Draft</span>}
+                          {doc.number || <span className="text-slate-500 italic">Draft</span>}
                         </span>
-                        <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                        <span className="text-[10px] text-slate-500 uppercase font-semibold block">
                           {doc.type}
                         </span>
                         {doc.archivedAt && (
@@ -432,7 +432,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       {/* Balance */}
                       <td className="py-3 px-4 text-right font-mono font-bold whitespace-nowrap">
                         {doc.type === 'invoice' ? (
-                          <span className={balance > 0 ? (derivedStatus === 'overdue' ? 'text-rose-700' : 'text-slate-900') : 'text-slate-400'}>
+                          <span className={balance > 0 ? (derivedStatus === 'overdue' ? 'text-rose-700' : 'text-slate-900') : 'text-slate-500'}>
                             {formatCents(balance)}
                           </span>
                         ) : (
@@ -446,7 +446,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       </td>
 
                       {/* Action Arrow */}
-                      <td className="py-3 pr-4 text-right text-slate-400 group-hover:text-slate-700">
+                      <td className="py-3 pr-4 text-right text-slate-500 group-hover:text-slate-700">
                         <ChevronRight className="w-4 h-4 ml-auto" />
                       </td>
                     </tr>

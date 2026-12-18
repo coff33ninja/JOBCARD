@@ -63,7 +63,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
               <div>
                 <span className="font-black text-lg tracking-tight uppercase">JobCard</span>
-                <span className="text-[10px] text-slate-400 block -mt-1 font-mono tracking-wider">
+                <span className="text-[10px] text-slate-500 block -mt-1 font-mono tracking-wider">
                   IT REPAIR DESK
                 </span>
               </div>
@@ -117,7 +117,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
                     >
                       <span className="font-semibold text-slate-800">New Invoice</span>
-                      <span className="text-[10px] font-mono text-slate-400">INV</span>
+                      <span className="text-[10px] font-mono text-slate-500">INV</span>
                     </button>
                     <button
                       onClick={() => {
@@ -127,7 +127,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
                     >
                       <span className="font-semibold text-slate-800">New Quotation</span>
-                      <span className="text-[10px] font-mono text-slate-400">QUO</span>
+                      <span className="text-[10px] font-mono text-slate-500">QUO</span>
                     </button>
                     <button
                       onClick={() => {
@@ -137,7 +137,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
                     >
                       <span className="font-semibold text-slate-800">New Job Card</span>
-                      <span className="text-[10px] font-mono text-slate-400">JC</span>
+                      <span className="text-[10px] font-mono text-slate-500">JC</span>
                     </button>
                   </div>
                 </>

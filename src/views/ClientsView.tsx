@@ -174,7 +174,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         <div className="lg:col-span-5 space-y-3">
           {/* Search */}
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
             <input
               type="text"
               aria-label="Search clients"
@@ -187,9 +187,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
           <div className="bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden divide-y divide-slate-100">
             {loading ? (
-              <div className="p-8 text-center text-xs text-slate-400">Loading clients...</div>
+              <div className="p-8 text-center text-xs text-slate-500">Loading clients...</div>
             ) : filteredClients.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400">
+              <div className="p-8 text-center text-xs text-slate-500">
                 {showArchived ? 'No archived clients found' : 'No clients found'}
               </div>
             ) : (
@@ -209,7 +209,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                       {client.contact && (
                         <p className="text-[11px] text-slate-500">{client.contact}</p>
                       )}
-                      <div className="flex items-center gap-3 text-[10px] text-slate-400 font-mono">
+                      <div className="flex items-center gap-3 text-[10px] text-slate-500 font-mono">
                         <span>{metrics.docCount} docs</span>
                         {metrics.balanceCents > 0 && (
                           <span className="font-bold text-rose-600">
@@ -218,7 +218,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                         )}
                       </div>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
                   </button>
                 );
               })
@@ -235,7 +235,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 <div className="flex items-start justify-between pb-3 border-b border-slate-100">
                   <div>
                     <h2 className="text-base font-bold text-slate-900">{selectedClient.name}</h2>
-                    <span className="text-[11px] text-slate-400 font-mono">ID: {selectedClient.id}</span>
+                    <span className="text-[11px] text-slate-500 font-mono">ID: {selectedClient.id}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -279,25 +279,25 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   {selectedClient.contact && (
                     <div className="flex items-center gap-2 text-slate-700">
-                      <Users className="w-4 h-4 text-slate-400 shrink-0" />
+                      <Users className="w-4 h-4 text-slate-500 shrink-0" />
                       <span>{selectedClient.contact}</span>
                     </div>
                   )}
                   {selectedClient.phone && (
                     <div className="flex items-center gap-2 text-slate-700">
-                      <Phone className="w-4 h-4 text-slate-400 shrink-0" />
+                      <Phone className="w-4 h-4 text-slate-500 shrink-0" />
                       <span className="font-mono">{selectedClient.phone}</span>
                     </div>
                   )}
                   {selectedClient.email && (
                     <div className="flex items-center gap-2 text-slate-700">
-                      <Mail className="w-4 h-4 text-slate-400 shrink-0" />
+                      <Mail className="w-4 h-4 text-slate-500 shrink-0" />
                       <span>{selectedClient.email}</span>
                     </div>
                   )}
                   {selectedClient.address && (
                     <div className="flex items-center gap-2 text-slate-700 sm:col-span-2">
-                      <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+                      <MapPin className="w-4 h-4 text-slate-500 shrink-0" />
                       <span>{selectedClient.address}</span>
                     </div>
                   )}
@@ -339,7 +339,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                             <span className="font-mono font-bold text-slate-900 shrink-0">
                               {d.number || 'Draft'}
                             </span>
-                            <span className="text-[10px] uppercase font-semibold text-slate-400 shrink-0">
+                            <span className="text-[10px] uppercase font-semibold text-slate-500 shrink-0">
                               {d.type}
                             </span>
                           </span>
@@ -351,7 +351,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                           <span className="font-mono font-semibold text-slate-800 block">
                             {formatCents(d.totalCents)}
                           </span>
-                          <span className="text-[10px] text-slate-400 capitalize block">
+                          <span className="text-[10px] text-slate-500 capitalize block">
                             {d.status.replace('_', ' ')}
                           </span>
                         </span>
@@ -359,14 +359,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-400 italic py-4 text-center">
+                  <p className="text-xs text-slate-500 italic py-4 text-center">
                     No documents created for this client yet.
                   </p>
                 )}
               </div>
             </>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-lg p-12 text-center text-slate-400 text-xs">
+            <div className="bg-white border border-slate-200 rounded-lg p-12 text-center text-slate-500 text-xs">
               Select a client to view details.
             </div>
           )}

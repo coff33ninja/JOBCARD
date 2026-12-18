@@ -224,7 +224,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
               title={opt.disabledReason || opt.label}
               className={`flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-md border text-left transition-colors ${
                 opt.disabled
-                  ? 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
+                  ? 'bg-slate-50 text-slate-500 border-slate-200 cursor-not-allowed opacity-60'
                   : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 shadow-xs active:bg-slate-100'
               }`}
             >

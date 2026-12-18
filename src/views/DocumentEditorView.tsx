@@ -712,7 +712,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             )}
           </div>
           {intakeItems.length === 0 ? (
-            <p className="text-xs text-slate-400 italic">No intake items recorded.</p>
+            <p className="text-xs text-slate-500 italic">No intake items recorded.</p>
           ) : (
             <div className="space-y-2">
               {intakeItems.map((item, idx) => (
@@ -739,7 +739,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleRemoveIntakeItem(idx)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                      className="p-1.5 text-slate-500 hover:text-rose-600 rounded"
                       aria-label={`Remove intake item ${idx + 1}`}
                     >
                       <Trash2 className="w-4 h-4" />
@@ -773,7 +773,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 Required Deposit (Rands)
               </label>
               <div className="relative">
-                <span className="absolute left-3 top-2 text-slate-400 font-mono text-sm">R</span>
+                <span className="absolute left-3 top-2 text-slate-500 font-mono text-sm">R</span>
                 <input
                   id="document-deposit"
                   type="text"
@@ -811,7 +811,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
           </div>
 
           {workItems.length === 0 ? (
-            <p className="text-xs text-slate-400 italic">No work items added yet.</p>
+            <p className="text-xs text-slate-500 italic">No work items added yet.</p>
           ) : (
             <div className="space-y-2">
               {workItems.map((item, idx) => (
@@ -838,7 +838,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleRemoveWorkItem(idx)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                      className="p-1.5 text-slate-500 hover:text-rose-600 rounded"
                       aria-label={`Remove work item ${idx + 1}`}
                     >
                       <Trash2 className="w-4 h-4" />
@@ -940,7 +940,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleRemoveLine(idx)}
-                            className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                            className="p-1 text-slate-500 hover:text-rose-600 rounded"
                             aria-label={`Remove line item ${idx + 1}`}
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1005,7 +1005,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               )}
             </div>
             {diagnosticSections.length === 0 ? (
-              <p className="text-xs text-slate-400 italic">No diagnostic findings recorded.</p>
+              <p className="text-xs text-slate-500 italic">No diagnostic findings recorded.</p>
             ) : (
               <div className="space-y-3">
                 {diagnosticSections.map((section, idx) => (
@@ -1032,7 +1032,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRemoveDiagnosticSection(idx)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded justify-self-end"
+                        className="p-1.5 text-slate-500 hover:text-rose-600 rounded justify-self-end"
                         aria-label="Remove diagnostic section"
                       >
                         <Trash2 className="w-4 h-4" />

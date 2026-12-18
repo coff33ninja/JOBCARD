@@ -114,7 +114,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             onClick={onClose}
             disabled={isSubmitting}
             aria-label="Close payment dialog"
-            className="text-slate-400 hover:text-slate-600 p-1 rounded-md"
+            className="text-slate-500 hover:text-slate-600 p-1 rounded-md"
           >
             <X className="w-5 h-5" />
           </button>
@@ -156,7 +156,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               Amount (Rands)
             </label>
             <div className="relative">
-              <span className="absolute left-3 top-2 text-slate-400 font-mono text-sm">R</span>
+              <span className="absolute left-3 top-2 text-slate-500 font-mono text-sm">R</span>
               <input
                 id="payment-amount"
                 type="text"

@@ -157,7 +157,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
             {formatCents(summary.totals.invoicedCents)}
           </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">Total billed across issued invoices</span>
+          <span className="text-[11px] text-slate-500 mt-1 block">Total billed across issued invoices</span>
         </div>
 
         {/* Paid */}
@@ -171,7 +171,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="text-xl sm:text-2xl font-black text-emerald-700 font-mono">
             {formatCents(summary.totals.paidCents)}
           </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">Total payments collected</span>
+          <span className="text-[11px] text-slate-500 mt-1 block">Total payments collected</span>
         </div>
 
         {/* Outstanding */}
@@ -185,7 +185,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="text-xl sm:text-2xl font-black text-amber-700 font-mono">
             {formatCents(summary.totals.outstandingCents)}
           </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">Awaiting payment</span>
+          <span className="text-[11px] text-slate-500 mt-1 block">Awaiting payment</span>
         </div>
 
         {/* Overdue */}
@@ -255,7 +255,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Layers className="w-4 h-4 text-indigo-600" />
               <h3 className="text-sm font-bold text-slate-800">Overdue Ageing Buckets</h3>
             </div>
-            <span className="text-[11px] text-slate-400 font-mono">ZAR</span>
+            <span className="text-[11px] text-slate-500 font-mono">ZAR</span>
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-xs">
@@ -293,7 +293,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Hash className="w-4 h-4 text-emerald-600" />
               <h3 className="text-sm font-bold text-slate-800">Next Document Sequences</h3>
             </div>
-            <span className="text-[10px] font-medium text-slate-400">Server Controlled</span>
+            <span className="text-[10px] font-medium text-slate-500">Server Controlled</span>
           </div>
 
           <div className="space-y-2 text-xs">
@@ -347,7 +347,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs space-y-3">
         <div className="flex items-center justify-between pb-2 border-b border-slate-100">
           <h3 className="text-sm font-bold text-slate-800">Monthly Revenue & Jobs ({selectedYear})</h3>
-          <span className="text-xs text-slate-400">12 Months</span>
+          <span className="text-xs text-slate-500">12 Months</span>
         </div>
 
         <div className="overflow-x-auto">

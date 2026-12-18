@@ -667,12 +667,12 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-medium text-slate-800">{p.method} Payment</div>
-                          <div className="text-[11px] text-slate-400">{p.date} {p.reference ? `• Ref: ${p.reference}` : ''}</div>
+                          <div className="text-[11px] text-slate-500">{p.date} {p.reference ? `• Ref: ${p.reference}` : ''}</div>
                         </div>
                         <span className="font-mono font-bold text-emerald-700">{formatCents(p.amountCents)}</span>
                       </div>
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        {(p.proofs || []).length === 0 ? <span className="text-[11px] text-slate-400">No proof attached</span> : (p.proofs || []).map((proof) => (
+                        {(p.proofs || []).length === 0 ? <span className="text-[11px] text-slate-500">No proof attached</span> : (p.proofs || []).map((proof) => (
                           <span key={proof.id} className="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-slate-50 px-2 py-1">
                             <span className="max-w-[180px] break-all text-[11px] text-slate-600">{proof.originalFilename}</span>
                             <button type="button" onClick={() => void previewPaymentProof(proof)} title="Preview proof" className="rounded p-1 text-indigo-700 hover:bg-indigo-50"><Eye className="h-3.5 w-3.5"/></button>
@@ -704,7 +704,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                 </div>}
                 </>
               ) : (
-                <p className="text-xs text-slate-400 italic py-2 text-center">
+                <p className="text-xs text-slate-500 italic py-2 text-center">
                   No payments recorded for this invoice.
                 </p>
               )}

@@ -265,7 +265,7 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
                 ))
               ) : (
                 <tr>
-                  <td colSpan={5} className="py-4 text-center text-slate-400 italic">
+                  <td colSpan={5} className="py-4 text-center text-slate-500 italic">
                     No line items specified
                   </td>
                 </tr>
@@ -476,15 +476,15 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-3 border-t border-slate-200 text-slate-600 text-[11px]">
               <div>
                 <span className="block border-b border-slate-400 pb-4">Client Representative:</span>
-                <span className="text-[10px] text-slate-400 mt-1 block">Name & Designation</span>
+                <span className="text-[10px] text-slate-500 mt-1 block">Name & Designation</span>
               </div>
               <div>
                 <span className="block border-b border-slate-400 pb-4">Signature / PO Ref:</span>
-                <span className="text-[10px] text-slate-400 mt-1 block">Authorised Signature</span>
+                <span className="text-[10px] text-slate-500 mt-1 block">Authorised Signature</span>
               </div>
               <div>
                 <span className="block border-b border-slate-400 pb-4">Date:</span>
-                <span className="text-[10px] text-slate-400 mt-1 block">YYYY-MM-DD</span>
+                <span className="text-[10px] text-slate-500 mt-1 block">YYYY-MM-DD</span>
               </div>
             </div>
           </div>

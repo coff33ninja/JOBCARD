@@ -77,7 +77,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({ doc, onSave }) => 
         </button>
       </div>
       {error && <p className="text-xs text-red-600">{error}</p>}
-      <p className="text-[11px] text-slate-400">
+      <p className="text-[11px] text-slate-500">
         A reminder to chase payment. It shows in the dashboard's follow-ups due once the date is reached and money is still owed.
       </p>
     </div>
