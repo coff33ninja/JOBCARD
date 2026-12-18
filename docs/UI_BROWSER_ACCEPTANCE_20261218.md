@@ -244,3 +244,18 @@ Verified:
 Evidence in `C:\Temp\JOBCARD-E2E-CONTINUED-20261218\Evidence`: `individual-payment-ui-idempotent-retry.json`, `individual-reversal-ui-idempotent-retry.json`, `individual-credit-note-ui-idempotent-retry.json`, `purchases-keyboard-enter-390.json`, `purchases-keyboard-tab-order-390.json` and `payment-form-accessibility-tree-390.json`.
 
 The isolated preview and Edge debugging session were stopped. The isolated database integrity scan returned **0 findings**. Only configured port 8080 remained listening and returned HTTP 200. No production database, live process configuration, Cloudflare Access or Tunnel settings were changed. Individual payment, reversal and credit-note UI retry acceptance is complete. Broader keyboard traversal and full screen-reader/assistive-technology acceptance remain open.
+
+
+### Payment-form keyboard focus correction (2026-12-18)
+
+The focused keyboard pass initially found that opening the inline supplier-payment editor left focus on the trigger button. Tab then traversed invoice attachments and existing payment-reversal controls before reaching the new form. The Purchases view now holds a ref to the amount input and focuses it when `payingInvoiceId` changes. This keeps the editor inline without introducing an inappropriate modal focus trap.
+
+After rebuilding the desktop bundle and isolated Windows preview executable, the real-browser retest at 390x844 passed:
+- Keyboard Enter on **Record payment** opened the form and moved focus directly to **Amount (R)**.
+- Tab order was **Method → Reference → Notes → Close → Save payment**.
+- Enter on **Close** dismissed the form without posting a payment.
+- Viewport, document and body widths remained 390px throughout.
+- Frontend typecheck, all 101 Bun tests, desktop Vite build, Go tests and Go vet passed. The rebuilt isolated preview executable was generated separately from the configured live process.
+- Final isolated integrity scan: **0 findings**. Configured port 8080 remained on PID 31808 and returned HTTP 200; ports 18100 and 9223 were stopped.
+
+Evidence: `C:\Temp\JOBCARD-E2E-CONTINUED-20261218\Evidence\payment-form-keyboard-tab-sequence-390.json`, `payment-form-accessibility-tree-390.json` and `purchases-keyboard-tab-order-390.json`. This is targeted keyboard/accessibility-tree acceptance. Full screen-reader and broader whole-application accessibility acceptance remain open.

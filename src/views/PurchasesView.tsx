@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, Plus, RefreshCw, Save, Truck } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
 import {
@@ -100,6 +100,10 @@ export const PurchasesView: React.FC = () => {
   const [reversalKeys, setReversalKeys] = useState<Record<string, { fingerprint: string; key: string }>>({});
   const [creditNoteKeys, setCreditNoteKeys] = useState<Record<string, { fingerprint: string; key: string }>>({});
   const [payingInvoiceId, setPayingInvoiceId] = useState('');
+  const paymentAmountInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (payingInvoiceId) paymentAmountInputRef.current?.focus();
+  }, [payingInvoiceId]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -1116,7 +1120,7 @@ export const PurchasesView: React.FC = () => {
                           <h4 className="mb-3 text-xs font-bold">Record payment against {invoice.invoiceNumber}</h4>
                           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                             <label><span className={label}>Payment date</span><input type="date" className={field} value={paymentForm.date} onChange={(event) => updatePaymentForm({ date: event.target.value })} /></label>
-                            <label><span className={label}>Amount (R)</span><input inputMode="decimal" className={field} value={paymentAmount} onChange={(event) => { setPaymentAmount(event.target.value); setPaymentKey(keyFor('supplier-payment')); }} /></label>
+                            <label><span className={label}>Amount (R)</span><input ref={paymentAmountInputRef} inputMode="decimal" className={field} value={paymentAmount} onChange={(event) => { setPaymentAmount(event.target.value); setPaymentKey(keyFor('supplier-payment')); }} /></label>
                             <label><span className={label}>Method</span><select className={field} value={paymentForm.method} onChange={(event) => updatePaymentForm({ method: event.target.value as SupplierPaymentMethod })}><option value="EFT">EFT</option><option value="Cash">Cash</option><option value="Card">Card</option><option value="SnapScan">SnapScan</option><option value="Zapper">Zapper</option><option value="Other">Other</option></select></label>
                             <label><span className={label}>Reference</span><input className={field} value={paymentForm.reference} onChange={(event) => updatePaymentForm({ reference: event.target.value })} /></label>
                             <label className="sm:col-span-2"><span className={label}>Notes</span><input className={field} value={paymentForm.notes} onChange={(event) => updatePaymentForm({ notes: event.target.value })} /></label>
