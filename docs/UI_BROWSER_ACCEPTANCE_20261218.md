@@ -152,3 +152,16 @@ Verified:
 Evidence is under `C:\\Temp\\JOBCARD-E2E-CONTINUED-20261218\\Evidence`, including `seed-two-supplier-invoices.json`, `post-batch-remittance-ui.json`, `partial-payment-adjustment-ui.json`, `credit-note-full-settlement-ui.json`, `attachment-download-verification.json` and `purchases-responsive-widths.json`. Setup of the two purchase/invoice fixtures used the isolated HTTP API; the supplier creation, combined remittance, payment reversal, credit note and both uploads were browser UI actions. No production database, live Cloudflare configuration, DNS or Tunnel ingress was touched.
 
 Automated regression verification after the UI pass: `bun run typecheck`, `bun test` (101/101), `bun run build`, `go test ./...` and `go vet ./...` all passed.
+
+
+### Procurement overpayment and reasoned void UI acceptance (2026-12-18)
+
+Continued against the same isolated Windows executable and disposable dataset after restarting only the isolated preview process and its dedicated Edge profile.
+
+Verified through the actual Purchases UI:
+- Opened the supplier payment form for `E2E-SUP-INV-2`, whose outstanding balance was R1,050 after the recorded partial reversal.
+- Entered R1,100 and attempted to save. The UI rejected the overpayment with an accessible `role=alert`: “Payment must be greater than zero and cannot exceed the outstanding balance.” No payment was added; paid remained R1,250 and outstanding remained R1,050.
+- Created a separate unpaid synthetic invoice `E2E-SUP-INV-3` through the isolated HTTP API, then opened **Void invoice** in the Purchases UI. The accessible reason form was completed and submitted. The invoice changed to **VOIDED**, the full reason was retained and shown in the invoice detail, and the status history recorded the void event. No payment or stock posting was involved.
+- Stopped the isolated preview and Edge profile again. A second isolated integrity scan reported **0 findings**. The configured experimental app remained on port 8080 and returned HTTP 200; only port 8080 remained listening among the test ports.
+
+Evidence: `supplier-overpayment-rejected-ui.json`, `create-voidable-invoice.json`, `third-invoice-ui-loaded.json`, `void-invoice-form-open.json` and `reasoned-invoice-void-ui.json` in the same Evidence directory. The procurement acceptance item remains open for UI-level idempotent retries, narrow-width batch allocation, keyboard/assistive-technology review and complete courier shipment/delivery acceptance.
