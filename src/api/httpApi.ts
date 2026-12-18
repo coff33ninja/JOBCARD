@@ -66,6 +66,7 @@ import {
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
   SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
+  SupplierReturnDispatch, SupplierReturnDispatchInput, SupplierReturnDispatchStatus, SupplierReturnDispatchProof, SupplierReturnDispatchProofType,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -309,6 +310,9 @@ const SupplierReturnSchema = z.object({
   creditNoteId:z.string().nullable(),creditNoteNumber:z.string().nullable(),creditAmountCents:z.number(),createdAt:z.string(),updatedAt:z.string(),
   events:z.array(z.object({id:z.string(),fromStatus:SupplierReturnStatusSchema.nullable(),toStatus:SupplierReturnStatusSchema,note:z.string(),occurredAt:z.string()})),
 });
+const SupplierReturnDispatchStatusSchema=z.enum(['booked','collected','in_transit','delivered','exception','cancelled']);
+const SupplierReturnDispatchProofSchema=z.object({id:z.string(),dispatchId:z.string(),proofType:z.enum(['dispatch','receipt']),originalFilename:z.string(),mimeType:z.string(),sizeBytes:z.number(),sha256:z.string(),uploadedAt:z.string()});
+const SupplierReturnDispatchSchema=z.object({id:z.string(),supplierReturnId:z.string(),courierId:z.string(),courierName:z.string(),courierServiceId:z.string().nullable(),courierServiceName:z.string().nullable(),waybill:z.string(),status:SupplierReturnDispatchStatusSchema,bookedAt:z.string(),dispatchedAt:z.string().nullable(),expectedDeliveryAt:z.string().nullable(),deliveredAt:z.string().nullable(),notes:z.string(),createdAt:z.string(),updatedAt:z.string(),events:z.array(z.object({id:z.string(),fromStatus:SupplierReturnDispatchStatusSchema.nullable(),toStatus:SupplierReturnDispatchStatusSchema,note:z.string(),occurredAt:z.string()})),proofs:z.array(SupplierReturnDispatchProofSchema)});
 
 const SupplierPaymentBatchSchema = z.object({
   id: z.string(), supplierId: z.string(), supplierName: z.string(), date: z.string(),
@@ -552,9 +556,10 @@ export class HttpApi implements ApiClient {
   }
 
 
-  private async uploadFile<T>(path: string, file: File, schema: z.ZodType<T>): Promise<T> {
+  private async uploadFile<T>(path: string, file: File, schema: z.ZodType<T>, fields: Record<string,string> = {}): Promise<T> {
     const form = new FormData();
     form.append('file', file, file.name);
+    for(const [key,value] of Object.entries(fields))form.append(key,value);
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
@@ -885,6 +890,26 @@ export class HttpApi implements ApiClient {
 
   async linkSupplierReturnCreditNote(id: string, input: SupplierReturnCreditInput): Promise<SupplierReturn> {
     return this.request('/stock/returns/' + encodeURIComponent(id) + '/credit-note', { method: 'POST', body: JSON.stringify(input) }, SupplierReturnSchema);
+  }
+
+  async listSupplierReturnDispatches():Promise<SupplierReturnDispatch[]>{
+    return this.request('/stock/return-dispatches',{method:'GET'},z.array(SupplierReturnDispatchSchema));
+  }
+
+  async createSupplierReturnDispatch(returnId:string,input:SupplierReturnDispatchInput,idempotencyKey:string):Promise<SupplierReturnDispatch>{
+    return this.request('/stock/returns/'+encodeURIComponent(returnId)+'/dispatch',{method:'POST',headers:{'Idempotency-Key':idempotencyKey},body:JSON.stringify(input)},SupplierReturnDispatchSchema);
+  }
+
+  async setSupplierReturnDispatchStatus(id:string,status:SupplierReturnDispatchStatus,note:string):Promise<SupplierReturnDispatch>{
+    return this.request('/stock/return-dispatches/'+encodeURIComponent(id)+'/status',{method:'POST',body:JSON.stringify({status,note})},SupplierReturnDispatchSchema);
+  }
+
+  async uploadSupplierReturnDispatchProof(id:string,proofType:SupplierReturnDispatchProofType,file:File):Promise<SupplierReturnDispatchProof>{
+    return this.uploadFile('/stock/return-dispatches/'+encodeURIComponent(id)+'/proofs',file,SupplierReturnDispatchProofSchema,{proofType});
+  }
+
+  async downloadSupplierReturnDispatchProof(id:string):Promise<Blob>{
+    return this.downloadFile('/stock/return-dispatch-proofs/'+encodeURIComponent(id)+'/download');
   }
 
   async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {

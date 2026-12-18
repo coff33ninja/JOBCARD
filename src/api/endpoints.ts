@@ -486,6 +486,11 @@ export const ENDPOINTS: EndpointDefinition[] = [
     method: 'POST', path: '/stock/returns/:id/credit-note', clientMethod: 'linkSupplierReturnCreditNote', mcpTool: 'not_exposed',
     doc: 'docs/api/stock/supplier-return-credit-link.md', summary: 'Link a supplier credit note to an accepted stock return',
   },
+  { method:'GET',path:'/stock/return-dispatches',clientMethod:'listSupplierReturnDispatches',mcpTool:'not_exposed',doc:'docs/api/stock/supplier-return-dispatch-list.md',summary:'List courier bookings, dispatch events and proof files for supplier returns' },
+  { method:'POST',path:'/stock/returns/:id/dispatch',clientMethod:'createSupplierReturnDispatch',mcpTool:'not_exposed',doc:'docs/api/stock/supplier-return-dispatch-create.md',summary:'Book a courier and waybill for an approved supplier return' },
+  { method:'POST',path:'/stock/return-dispatches/:id/status',clientMethod:'setSupplierReturnDispatchStatus',mcpTool:'not_exposed',doc:'docs/api/stock/supplier-return-dispatch-status.md',summary:'Track courier collection, transit, delivery, exception and cancellation' },
+  { method:'POST',path:'/stock/return-dispatches/:id/proofs',clientMethod:'uploadSupplierReturnDispatchProof',mcpTool:'not_exposed',doc:'docs/api/stock/supplier-return-dispatch-proofs.md',summary:'Upload private courier handover or delivery proof' },
+  { method:'GET',path:'/stock/return-dispatch-proofs/:id/download',clientMethod:'downloadSupplierReturnDispatchProof',mcpTool:'not_exposed',doc:'docs/api/stock/supplier-return-dispatch-proofs.md',summary:'Download a verified private courier proof file' },
   {
     method: 'GET',
     path: '/stock/adjustments',

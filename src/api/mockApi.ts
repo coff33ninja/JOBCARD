@@ -68,6 +68,7 @@ import {
   SupplierCreditNoteInput,
   SupplierCreditNote,
   SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
+  SupplierReturnDispatch, SupplierReturnDispatchInput, SupplierReturnDispatchStatus, SupplierReturnDispatchProof, SupplierReturnDispatchProofType,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -121,6 +122,9 @@ export class MockApi implements ApiClient {
   private readonly supplierCreditNoteIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private supplierReturns: SupplierReturn[] = [];
   private readonly supplierReturnIdempotency = new Map<string, { fingerprint: string; returnId: string }>();
+  private supplierReturnDispatches:SupplierReturnDispatch[]=[];
+  private readonly supplierReturnDispatchIdempotency=new Map<string,{fingerprint:string;dispatchId:string}>();
+  private readonly supplierReturnDispatchProofFiles=new Map<string,Blob>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
   private readonly stockAdjustmentIdempotency = new Map<string, { fingerprint: string; result: StockAdjustmentResult }>();
@@ -1590,6 +1594,10 @@ export class MockApi implements ApiClient {
     if(!value)throw new ApiError(404,'NOT_FOUND','Supplier return not found');
     const allowed:Record<SupplierReturnStatus,SupplierReturnStatus[]>={requested:['approved','cancelled'],approved:['dispatched','cancelled'],dispatched:['accepted','rejected'],accepted:['credited','rejected'],credited:[],rejected:[],cancelled:[]};
     if(!allowed[value.status].includes(status)||!note.trim()||note.trim().length>1000)throw new ApiError(409,'INVALID_RETURN_TRANSITION','Invalid supplier return status transition or missing note');
+    const dispatch=this.supplierReturnDispatches.find(row=>row.supplierReturnId===id);
+    if(status==='dispatched'&&(!dispatch||!['collected','in_transit','delivered','exception'].includes(dispatch.status)))throw new ApiError(409,'COURIER_DISPATCH_REQUIRED','Record courier collection before marking the return dispatched');
+    if((status==='accepted'||status==='rejected')&&dispatch?.status!=='delivered')throw new ApiError(409,'RETURN_NOT_DELIVERED','Supplier acceptance or rejection requires confirmed courier delivery');
+    if(status==='cancelled'&&dispatch?.status==='booked')throw new ApiError(409,'CANCEL_DISPATCH_FIRST','Cancel the booked courier dispatch first');
     const previous=value.status;
     const item=this.stockItems.find(row=>row.id===value.stockItemId);
     if(!item)throw new ApiError(404,'NOT_FOUND','Stock item not found');
@@ -1616,6 +1624,74 @@ export class MockApi implements ApiClient {
     const previous=value.status;value.status='credited';value.updatedAt=new Date().toISOString();
     value.events.push({id:'mock-return-event-'+this.nextMockId++,fromStatus:previous,toStatus:'credited',note:'Supplier credit note linked',occurredAt:value.updatedAt});
     return JSON.parse(JSON.stringify(value));
+  }
+
+  async listSupplierReturnDispatches():Promise<SupplierReturnDispatch[]>{
+    return JSON.parse(JSON.stringify(this.supplierReturnDispatches));
+  }
+
+  async createSupplierReturnDispatch(returnId:string,input:SupplierReturnDispatchInput,idempotencyKey:string):Promise<SupplierReturnDispatch>{
+    const key=idempotencyKey.trim();
+    if(!key||key!==idempotencyKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(key))throw new ApiError(400,'VALIDATION_FAILED','A valid courier dispatch idempotency key is required');
+    const normalized={courierId:input.courierId.trim(),courierServiceId:input.courierServiceId?.trim()||'',waybill:input.waybill.trim(),expectedDeliveryAt:input.expectedDeliveryAt||'',notes:(input.notes||'').trim()};
+    if(!normalized.courierId||!normalized.waybill||normalized.waybill.length>160||normalized.notes.length>1000)throw new ApiError(400,'VALIDATION_FAILED','An active courier and waybill are required');
+    const fingerprint=JSON.stringify({returnId,...normalized});
+    const previous=this.supplierReturnDispatchIdempotency.get(key);
+    if(previous){if(previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_KEY_REUSED','This key was used for a different courier dispatch');const found=this.supplierReturnDispatches.find(row=>row.id===previous.dispatchId);if(!found)throw new ApiError(409,'IDEMPOTENCY_TARGET_DELETED','Original dispatch no longer exists');return JSON.parse(JSON.stringify(found));}
+    const supplierReturn=this.supplierReturns.find(row=>row.id===returnId);
+    if(!supplierReturn)throw new ApiError(404,'NOT_FOUND','Supplier return not found');
+    if(supplierReturn.status!=='approved')throw new ApiError(409,'RETURN_NOT_APPROVED','Approve the supplier return before booking a courier');
+    if(this.supplierReturnDispatches.some(row=>row.supplierReturnId===returnId))throw new ApiError(409,'DISPATCH_ALREADY_EXISTS','A courier dispatch already exists for this return');
+    const courier=this.couriers.find(row=>row.id===normalized.courierId&&!row.archivedAt);
+    if(!courier)throw new ApiError(400,'VALIDATION_FAILED','Choose an active courier');
+    const service=normalized.courierServiceId?courier.services.find(row=>row.id===normalized.courierServiceId&&!row.archivedAt):undefined;
+    if(normalized.courierServiceId&&!service)throw new ApiError(400,'VALIDATION_FAILED','Courier service does not belong to the selected active courier');
+    if(this.supplierReturnDispatches.some(row=>row.courierId===courier.id&&row.waybill.toLowerCase()===normalized.waybill.toLowerCase()))throw new ApiError(409,'WAYBILL_ALREADY_USED','This waybill is already assigned to another supplier return');
+    const now=new Date().toISOString();
+    const value:SupplierReturnDispatch={id:'mock-supplier-return-dispatch-'+this.nextMockId++,supplierReturnId:returnId,courierId:courier.id,courierName:courier.name,courierServiceId:service?.id||null,courierServiceName:service?.name||null,waybill:normalized.waybill,status:'booked',bookedAt:now,dispatchedAt:null,expectedDeliveryAt:normalized.expectedDeliveryAt||null,deliveredAt:null,notes:normalized.notes,createdAt:now,updatedAt:now,events:[{id:'mock-supplier-return-dispatch-event-'+this.nextMockId++,fromStatus:null,toStatus:'booked',note:'Courier dispatch booked: '+normalized.waybill,occurredAt:now}],proofs:[]};
+    this.supplierReturnDispatches.unshift(value);
+    this.supplierReturnDispatchIdempotency.set(key,{fingerprint,dispatchId:value.id});
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  async setSupplierReturnDispatchStatus(id:string,status:SupplierReturnDispatchStatus,note:string):Promise<SupplierReturnDispatch>{
+    const value=this.supplierReturnDispatches.find(row=>row.id===id);
+    if(!value)throw new ApiError(404,'NOT_FOUND','Supplier return dispatch not found');
+    const normalizedNote=note.trim();
+    if(value.status===status){const previous=value.events[value.events.length-1];if(previous?.note===normalizedNote)return JSON.parse(JSON.stringify(value));throw new ApiError(409,'INVALID_DISPATCH_TRANSITION','Dispatch is already in this status with a different note');}
+    const allowed:Record<SupplierReturnDispatchStatus,SupplierReturnDispatchStatus[]>={booked:['collected','cancelled'],collected:['in_transit','delivered','exception'],in_transit:['delivered','exception'],delivered:[],exception:['in_transit','delivered'],cancelled:[]};
+    if(!allowed[value.status].includes(status)||!normalizedNote||normalizedNote.length>1000)throw new ApiError(409,'INVALID_DISPATCH_TRANSITION','Invalid courier dispatch transition or missing note');
+    const previous=value.status;
+    const now=new Date().toISOString();
+    value.status=status;value.updatedAt=now;
+    if(status==='collected'){value.dispatchedAt=now;await this.setSupplierReturnStatus(value.supplierReturnId,'dispatched','Courier collected return: '+note.trim());}
+    if(status==='delivered')value.deliveredAt=now;
+    if(status==='cancelled')await this.setSupplierReturnStatus(value.supplierReturnId,'cancelled','Courier dispatch cancelled: '+note.trim());
+    value.events.push({id:'mock-supplier-return-dispatch-event-'+this.nextMockId++,fromStatus:previous,toStatus:status,note:note.trim(),occurredAt:now});
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  async uploadSupplierReturnDispatchProof(id:string,proofType:SupplierReturnDispatchProofType,file:File):Promise<SupplierReturnDispatchProof>{
+    const dispatch=this.supplierReturnDispatches.find(row=>row.id===id);
+    if(!dispatch)throw new ApiError(404,'NOT_FOUND','Supplier return dispatch not found');
+    if(proofType!=='dispatch'&&proofType!=='receipt'||proofType==='receipt'&&dispatch.status!=='delivered'||dispatch.status==='cancelled')throw new ApiError(409,'INVALID_PROOF_STAGE','This proof cannot be added at the current dispatch stage');
+    if(file.size<1||file.size>10*1024*1024)throw new ApiError(413,'UPLOAD_TOO_LARGE','Proof files must be between 1 byte and 10 MB');
+    const accepted:Record<string,string>={'application/pdf':'.pdf','image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp'};
+    if(!accepted[file.type])throw new ApiError(415,'UNSUPPORTED_MEDIA_TYPE','Only PDF, PNG, JPEG and WebP proofs are accepted');
+    const bytes=await file.arrayBuffer();
+    const digest=await crypto.subtle.digest('SHA-256',bytes);
+    const hash=Array.from(new Uint8Array(digest)).map(value=>value.toString(16).padStart(2,'0')).join('');
+    const duplicate=dispatch.proofs.find(proof=>proof.proofType===proofType&&proof.sha256===hash);
+    if(duplicate)return JSON.parse(JSON.stringify(duplicate));
+    const proof:SupplierReturnDispatchProof={id:'mock-supplier-return-proof-'+this.nextMockId++,dispatchId:id,proofType,originalFilename:file.name,mimeType:file.type,sizeBytes:file.size,sha256:hash,uploadedAt:new Date().toISOString()};
+    dispatch.proofs.unshift(proof);this.supplierReturnDispatchProofFiles.set(proof.id,file);
+    return JSON.parse(JSON.stringify(proof));
+  }
+
+  async downloadSupplierReturnDispatchProof(id:string):Promise<Blob>{
+    const file=this.supplierReturnDispatchProofFiles.get(id);
+    if(!file)throw new ApiError(404,'NOT_FOUND','Supplier return dispatch proof not found');
+    return file;
   }
 
   async reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice> {

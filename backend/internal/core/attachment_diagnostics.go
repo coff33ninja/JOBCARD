@@ -33,7 +33,8 @@ func (s *Service) DiagnoseAttachments() (AttachmentDiagnostics, error) {
 	rows, err := s.DB.Query(`SELECT 'contract',id,storage_path,size_bytes,sha256 FROM contract_documents
         UNION ALL SELECT 'payment_proof',id,storage_path,size_bytes,sha256 FROM payment_proofs
         UNION ALL SELECT 'supplier_invoice_document',id,storage_path,size_bytes,sha256 FROM supplier_invoice_documents
-        UNION ALL SELECT 'supplier_payment_proof',id,storage_path,size_bytes,sha256 FROM supplier_payment_proofs`)
+        UNION ALL SELECT 'supplier_payment_proof',id,storage_path,size_bytes,sha256 FROM supplier_payment_proofs
+        UNION ALL SELECT 'supplier_return_dispatch_proof',id,storage_path,size_bytes,sha256 FROM stock_return_dispatch_proofs`)
 	if err != nil {
 		return result, err
 	}

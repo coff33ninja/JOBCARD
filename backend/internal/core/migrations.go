@@ -194,6 +194,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "stock_serials_and_warranty_history",
 		Apply:   migrateStockSerialsAndWarranty,
 	},
+	{
+		Version: 37,
+		Name:    "supplier_return_courier_dispatch_and_proofs",
+		Apply:   migrateSupplierReturnCourierDispatch,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -3596,6 +3601,122 @@ BEGIN SELECT RAISE(ABORT,'serial-tracked stock must be changed through its seria
 `)
 	if err != nil {
 		return fmt.Errorf("protect serial-tracked inventory adjustments: %w", err)
+	}
+	return nil
+}
+
+func migrateSupplierReturnCourierDispatch(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS stock_return_dispatches(
+  id TEXT PRIMARY KEY,
+  stock_return_id TEXT NOT NULL UNIQUE REFERENCES stock_returns(id) ON DELETE RESTRICT,
+  courier_id TEXT NOT NULL REFERENCES couriers(id) ON DELETE RESTRICT,
+  courier_service_id TEXT REFERENCES courier_services(id) ON DELETE RESTRICT,
+  waybill TEXT NOT NULL COLLATE NOCASE CHECK(LENGTH(TRIM(waybill)) BETWEEN 1 AND 160),
+  status TEXT NOT NULL CHECK(status IN ('booked','collected','in_transit','delivered','exception','cancelled')),
+  booked_at TEXT NOT NULL,
+  dispatched_at TEXT,
+  expected_delivery_at TEXT,
+  delivered_at TEXT,
+  notes TEXT NOT NULL DEFAULT '' CHECK(LENGTH(notes)<=1000),
+  idempotency_key TEXT NOT NULL UNIQUE CHECK(LENGTH(idempotency_key) BETWEEN 8 AND 128),
+  request_fingerprint TEXT NOT NULL CHECK(LENGTH(request_fingerprint)=64),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(courier_id,waybill),
+  CHECK(expected_delivery_at IS NULL OR datetime(expected_delivery_at) IS NOT NULL),
+  CHECK(dispatched_at IS NULL OR datetime(dispatched_at) IS NOT NULL),
+  CHECK(delivered_at IS NULL OR datetime(delivered_at) IS NOT NULL),
+  CHECK((status IN ('booked','cancelled') AND dispatched_at IS NULL AND delivered_at IS NULL) OR status NOT IN ('booked','cancelled')),
+  CHECK((status='delivered' AND delivered_at IS NOT NULL AND dispatched_at IS NOT NULL) OR (status<>'delivered' AND delivered_at IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_stock_return_dispatches_courier ON stock_return_dispatches(courier_id,status,created_at);
+CREATE TABLE IF NOT EXISTS stock_return_dispatch_events(
+  id TEXT PRIMARY KEY,
+  dispatch_id TEXT NOT NULL REFERENCES stock_return_dispatches(id) ON DELETE RESTRICT,
+  from_status TEXT,
+  to_status TEXT NOT NULL CHECK(to_status IN ('booked','collected','in_transit','delivered','exception','cancelled')),
+  note TEXT NOT NULL CHECK(LENGTH(note) BETWEEN 1 AND 1000),
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_return_dispatch_events_dispatch ON stock_return_dispatch_events(dispatch_id,occurred_at);
+CREATE TABLE IF NOT EXISTS stock_return_dispatch_proofs(
+  id TEXT PRIMARY KEY,
+  dispatch_id TEXT NOT NULL REFERENCES stock_return_dispatches(id) ON DELETE RESTRICT,
+  proof_type TEXT NOT NULL CHECK(proof_type IN ('dispatch','receipt')),
+  original_filename TEXT NOT NULL CHECK(LENGTH(original_filename) BETWEEN 1 AND 180),
+  storage_path TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL CHECK(mime_type IN ('application/pdf','image/png','image/jpeg','image/webp')),
+  size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 10485760),
+  sha256 TEXT NOT NULL CHECK(LENGTH(sha256)=64),
+  uploaded_at TEXT NOT NULL,
+  UNIQUE(dispatch_id,proof_type,sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_stock_return_dispatch_proofs_dispatch ON stock_return_dispatch_proofs(dispatch_id,proof_type,uploaded_at);
+
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatches_validate_insert
+BEFORE INSERT ON stock_return_dispatches
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.status<>'booked'
+ OR NEW.idempotency_key IS NULL OR LENGTH(NEW.idempotency_key) NOT BETWEEN 8 AND 128
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR NOT EXISTS(SELECT 1 FROM stock_returns r WHERE r.id=NEW.stock_return_id AND r.status='approved')
+ OR NOT EXISTS(SELECT 1 FROM couriers c WHERE c.id=NEW.courier_id AND c.archived_at IS NULL)
+ OR (NEW.courier_service_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM courier_services cs WHERE cs.id=NEW.courier_service_id AND cs.courier_id=NEW.courier_id AND cs.archived_at IS NULL))
+BEGIN SELECT RAISE(ABORT,'invalid supplier return courier dispatch'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatches_validate_update
+BEFORE UPDATE ON stock_return_dispatches
+WHEN NEW.id<>OLD.id OR NEW.stock_return_id<>OLD.stock_return_id OR NEW.courier_id<>OLD.courier_id
+ OR NEW.courier_service_id IS NOT OLD.courier_service_id OR NEW.waybill<>OLD.waybill OR NEW.booked_at<>OLD.booked_at
+ OR NEW.expected_delivery_at IS NOT OLD.expected_delivery_at OR NEW.notes<>OLD.notes
+ OR NEW.idempotency_key<>OLD.idempotency_key OR NEW.request_fingerprint<>OLD.request_fingerprint OR NEW.created_at<>OLD.created_at
+ OR NOT (
+   (OLD.status='booked' AND NEW.status IN ('collected','cancelled'))
+   OR (OLD.status='collected' AND NEW.status IN ('in_transit','delivered','exception'))
+   OR (OLD.status='in_transit' AND NEW.status IN ('delivered','exception'))
+   OR (OLD.status='exception' AND NEW.status IN ('in_transit','delivered'))
+ )
+ OR (OLD.status='booked' AND NEW.status='collected' AND (OLD.dispatched_at IS NOT NULL OR NEW.dispatched_at IS NULL))
+ OR (NOT (OLD.status='booked' AND NEW.status='collected') AND NEW.dispatched_at IS NOT OLD.dispatched_at)
+ OR (NEW.status='delivered' AND (NEW.delivered_at IS NULL OR OLD.delivered_at IS NOT NULL))
+ OR (NEW.status<>'delivered' AND NEW.delivered_at IS NOT OLD.delivered_at)
+ OR NOT EXISTS(SELECT 1 FROM stock_return_dispatch_events e WHERE e.dispatch_id=OLD.id AND e.from_status=OLD.status AND e.to_status=NEW.status)
+BEGIN SELECT RAISE(ABORT,'invalid supplier return dispatch transition or immutable detail change'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatch_events_validate_insert
+BEFORE INSERT ON stock_return_dispatch_events
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR LENGTH(TRIM(NEW.note)) NOT BETWEEN 1 AND 1000
+ OR NOT EXISTS(SELECT 1 FROM stock_return_dispatches d WHERE d.id=NEW.dispatch_id AND ((NEW.from_status IS NULL AND d.status=NEW.to_status) OR (NEW.from_status IS NOT NULL AND d.status=NEW.from_status)))
+ OR (NEW.from_status IS NULL AND EXISTS(SELECT 1 FROM stock_return_dispatch_events e WHERE e.dispatch_id=NEW.dispatch_id))
+ OR (NEW.from_status IS NOT NULL AND NOT EXISTS(SELECT 1 FROM stock_return_dispatch_events e WHERE e.dispatch_id=NEW.dispatch_id AND e.to_status=NEW.from_status))
+ OR NOT (
+   (NEW.from_status IS NULL AND NEW.to_status='booked')
+   OR (NEW.from_status='booked' AND NEW.to_status IN ('collected','cancelled'))
+   OR (NEW.from_status='collected' AND NEW.to_status IN ('in_transit','delivered','exception'))
+   OR (NEW.from_status='in_transit' AND NEW.to_status IN ('delivered','exception'))
+   OR (NEW.from_status='exception' AND NEW.to_status IN ('in_transit','delivered'))
+ )
+BEGIN SELECT RAISE(ABORT,'invalid supplier return dispatch event'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatch_events_immutable_update BEFORE UPDATE ON stock_return_dispatch_events BEGIN SELECT RAISE(ABORT,'supplier return dispatch events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatch_events_immutable_delete BEFORE DELETE ON stock_return_dispatch_events BEGIN SELECT RAISE(ABORT,'supplier return dispatch events are append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatch_proofs_validate_insert
+BEFORE INSERT ON stock_return_dispatch_proofs
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.storage_path NOT LIKE 'attachments/supplier-returns/%'
+ OR NEW.storage_path LIKE '%..%' OR NEW.storage_path LIKE '%\\%'
+ OR NOT EXISTS(SELECT 1 FROM stock_return_dispatches d WHERE d.id=NEW.dispatch_id AND ((NEW.proof_type='dispatch' AND d.status<>'cancelled') OR (NEW.proof_type='receipt' AND d.status='delivered')))
+BEGIN SELECT RAISE(ABORT,'invalid supplier return dispatch proof'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatch_proofs_immutable_update BEFORE UPDATE ON stock_return_dispatch_proofs BEGIN SELECT RAISE(ABORT,'supplier return dispatch proofs are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stock_return_dispatch_proofs_immutable_delete BEFORE DELETE ON stock_return_dispatch_proofs BEGIN SELECT RAISE(ABORT,'supplier return dispatch proofs are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS stock_returns_require_courier_dispatch
+BEFORE UPDATE ON stock_returns
+WHEN OLD.status='approved' AND NEW.status='dispatched'
+ AND NOT EXISTS(SELECT 1 FROM stock_return_dispatches d WHERE d.stock_return_id=OLD.id AND d.status IN ('collected','in_transit','delivered','exception'))
+BEGIN SELECT RAISE(ABORT,'supplier return cannot be dispatched before courier collection is recorded'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create supplier return courier dispatch and proof schema: %w", err)
 	}
 	return nil
 }

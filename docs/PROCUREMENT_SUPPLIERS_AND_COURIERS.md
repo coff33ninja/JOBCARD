@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migrations v21-v36 provide supplier/courier master data, purchase orders, partial/complete receiving, multi-parcel shipment tracking, selectable value/quantity/weight/equal landed-cost allocation, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents/payment proofs, immutable supplier invoice-line reconciliation, immutable supplier payment batches with multi-invoice allocations, append-only stock adjustments, supplier returns with reserved stock and credit-note reconciliation, customer stock reservations with expiry and conversion to invoice allocation, and optional serial/warranty lifecycle tracking. Supplier, courier, courier-service, purchase, shipment, parcel, invoice, payment, batch, reversal, credit-note, reconciliation, stock-adjustment, supplier-return, stock-reservation and serial/warranty APIs are implemented with audit coverage. Purchases includes order editing, receiving, courier tracking, invoice/payment management and the supplier return lifecycle. Inventory supports stock write-offs, physical count corrections, customer reservations, conversion/release, serial capture, warranty/repair events and immutable unit history. Complete browser acceptance remains open.
+Status: partially implemented. Migrations v21-v37 provide supplier/courier master data, purchase orders, partial/complete receiving, multi-parcel shipment tracking, selectable value/quantity/weight/equal landed-cost allocation, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents/payment proofs, immutable supplier invoice-line reconciliation, immutable supplier payment batches with multi-invoice allocations, append-only stock adjustments, supplier returns with reserved stock and credit-note reconciliation, customer stock reservations with expiry and conversion to invoice allocation, optional serial/warranty lifecycle tracking, and courier-tracked supplier-return dispatches with private proof files. Supplier, courier, courier-service, purchase, shipment, parcel, invoice, payment, batch, reversal, credit-note, reconciliation, stock-adjustment, supplier-return, courier-dispatch/proof, stock-reservation and serial/warranty APIs are implemented with audit coverage. Purchases includes order editing, receiving, courier tracking, invoice/payment management and the supplier return lifecycle. Inventory supports stock write-offs, physical count corrections, customer reservations, conversion/release, serial capture, warranty/repair events and immutable unit history. Complete browser acceptance remains open.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -28,6 +28,9 @@ Scope: supplier and courier records, purchase and delivery costs, landed cost pe
 | `stock_reservation_events` | Reservation, from/to status, note and timestamp | Migration v35 append-only status and expiry history |
 | `stock_returns` | Stock item, supplier, optional supplier invoice, quantity, estimated credit, reason, lifecycle status, idempotency fingerprint | Migration v34; requested/approved quantities reserve stock, dispatch removes on-hand quantity, rejection restores stock |
 | `stock_return_events` / `stock_return_credit_links` | Append-only status events and one-to-one supplier credit-note reconciliation | Migration v34; status transitions and supplier/credit-note relationships are database-guarded |
+| `stock_return_dispatches` | Courier/service, waybill, booked/collected/expected/delivered timestamps, dispatch status and idempotency fingerprint | Migration v37; one courier dispatch per approved supplier return; collection is the stock-dispatch boundary |
+| `stock_return_dispatch_events` | Append-only courier status transitions and notes | Migration v37; immutable event trail for booking, collection, transit, delivery, exception and cancellation |
+| `stock_return_dispatch_proofs` | Private handover/receipt file metadata, relative path, MIME, size and SHA-256 | Migration v37; immutable, deduplicated, verified on download and included in attachment diagnostics |
 | `stock_invoice_links` | `client_id` PK, `invoice_id` | One open draft per client |
 
 Relevant code:
@@ -43,7 +46,7 @@ Consequences of the current model:
 3. Freight was originally split pro-rata by item value. Migration v31 now supports value, quantity, weight and equal-per-line allocation, with the selected basis and per-item weights retained in the immutable shipment allocation ledger. Manual allocation is not implemented.
 4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
 5. Markup is restricted to 8, 9, or 10 percent by a `CHECK` constraint. A pass-through part at cost, or an accessory at 25%, cannot be recorded.
-6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs, payment reversals, supplier credit notes, invoice-line reconciliation, multi-invoice remittance batches, multiple parcels per receipt, append-only stock adjustments, supplier returns, client stock reservations and serial/warranty history are now recorded. Supplier returns reserve quantities, reduce on-hand stock on dispatch, restore returned goods on rejection, and reconcile a matching supplier credit note. Client reservations expire/release or convert to allocation; serialized units retain their own allocation and warranty history.
+6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs, payment reversals, supplier credit notes, invoice-line reconciliation, multi-invoice remittance batches, multiple parcels per receipt, append-only stock adjustments, supplier returns, courier dispatches/proofs, client stock reservations and serial/warranty history are now recorded. Supplier returns reserve quantities, reduce on-hand stock only when courier collection is recorded, retain waybill/status/proof history, and restore returned goods on supplier rejection. Credit notes remain linked through the existing supplier invoice ledger. Client reservations expire/release or convert to allocation; serialized units retain their own allocation and warranty history.
 7. Damaged, lost and internally consumed stock can be written off, and physical stock counts can correct on-hand quantity. Supplier returns can be requested, approved, dispatched, accepted or rejected. Pending returns reserve available quantity; dispatch reduces on-hand quantity; rejection restores stock. Return history is append-only and an existing matching supplier credit note can be linked after acceptance. Database guards protect both client allocations and pending supplier-return reservations.
 8. Optional serial tracking now identifies the exact SSD, battery or other serialized unit and retains its allocation, warranty and repair history. Non-serialized consumables remain quantity-tracked.
 
@@ -254,9 +257,15 @@ The Inventory view exposes serial intake fields, a unit register, warranty dates
 
 The implemented schema uses `stock_returns`, `stock_return_events` and `stock_return_credit_links`. A return references a purchased stock item and supplier, optionally references the exact supplier invoice/purchase, and records quantity, estimated credit value, reason, idempotency fingerprint and lifecycle status.
 
-Lifecycle: `requested → approved → dispatched → accepted → credited`, with cancellation before dispatch and rejection after dispatch. Requested/approved quantities reserve available stock; dispatch reduces effective on-hand stock; rejection restores the goods to inventory. Status events and credit links are append-only. A matching existing supplier credit note can be linked once the supplier accepts the return. The Purchases view exposes the lifecycle and history. Courier waybill-level outbound return tracking remains a future enhancement; the dispatch event note is currently the operational dispatch record.
+Lifecycle: `requested → approved → dispatched → accepted → credited`, with cancellation before dispatch and rejection after dispatch. Requested/approved quantities reserve available stock; dispatch reduces effective on-hand stock; rejection restores the goods to inventory. Status events and credit links are append-only. A matching existing supplier credit note can be linked once the supplier accepts the return. The Purchases view exposes the lifecycle and history. Migration v37 adds courier/service, waybill, expected/delivered timestamps, immutable shipment events, private handover/receipt proofs and a rule that stock cannot leave on-hand until courier collection is recorded.
 
-### 2.9 Customer stock reservations (implemented migration v35)
+### 2.9 Supplier-return courier dispatch (implemented migration v37)
+
+The implemented schema uses `stock_return_dispatches`, `stock_return_dispatch_events` and `stock_return_dispatch_proofs`. An approved supplier return can have one courier booking with an active courier, optional active courier service, unique waybill, expected delivery timestamp and dispatch notes. Booking leaves stock reserved. Recording courier collection atomically moves the supplier return to `dispatched`, removes the quantity from on-hand stock and transitions any linked serials. Subsequent courier events track in-transit, delivery and exception handling. A booked dispatch can be cancelled; that also cancels the approved return and releases its reservation. Supplier acceptance/rejection is a separate decision and is allowed only after delivery is confirmed.
+
+Dispatch and receipt evidence is uploaded as private PDF/PNG/JPEG/WebP files (maximum 10 MB). Proof metadata, SHA-256 and relative storage paths are retained; file paths are not exposed to the client. Duplicate uploads are deduplicated, downloads verify file size, MIME and hash, and attachment diagnostics include return proofs. Dispatch events and proof metadata are immutable. API references: `docs/api/stock/supplier-return-dispatch-list.md`, `supplier-return-dispatch-create.md`, `supplier-return-dispatch-status.md` and `supplier-return-dispatch-proofs.md`.
+
+### 2.10 Customer stock reservations (implemented migration v35)
 
 The implemented schema uses `stock_reservations` and `stock_reservation_events`, with a nullable `stock_allocations.reservation_id` link. A reservation belongs to a stock item and active client, and may optionally reference a job card. It records quantity, reason, optional RFC3339 expiry, status and idempotency fingerprint.
 
@@ -264,7 +273,7 @@ Statuses are `reserved`, `converted`, `released` and `expired`. Active reservati
 
 Available-to-promise is effective on-hand stock minus active allocations, supplier-return reservations and customer reservations. A reservation is consumed when it is converted into an allocation.
 
-### 2.10 Link documents to the purchase
+### 2.11 Link documents to the purchase
 
 Only if you want a job card to show "part ordered, awaiting delivery":
 
@@ -376,7 +385,12 @@ Follow the existing `/api/v1` shape and the `/stock` grouping.
 - `POST /stock/items/{id}/reserve` / `DELETE /stock/reservations/{id}`
 - `GET /stock/serials` - list serial-tracked units and their complete history.
 - `POST /stock/serials/{id}/events` - record idempotent warranty, repair, replacement, failure, closure or note events.
-- `POST /stock/returns` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â supplier return and credit
+- `POST /stock/returns`
+- `GET /stock/return-dispatches`
+- `POST /stock/returns/{id}/dispatch`
+- `POST /stock/return-dispatches/{id}/status`
+- `POST /stock/return-dispatches/{id}/proofs`
+- `GET /stock/return-dispatch-proofs/{id}/download` ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â supplier return and credit
 
 `POST /stock/intakes` stays. It becomes the shortcut for "simple purchase, one delivery", and internally writes a `purchases` row with one line and one shipment.
 
@@ -438,7 +452,7 @@ Show a "Parts" block: `Ordered 12 Nov ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚
 
 ## 7. Migration
 
-Migrations v21-v36 are registered in the append-only schema migration ledger. Migration v22 creates purchase orders and purchase lines; v23 adds receiving and stock provenance; v24-v32 add shipment, parcel, supplier invoice/payment and landed-cost workflows; v33 adds append-only stock adjustments; v34 adds supplier returns and credit-note reconciliation; v35 adds customer stock reservations, expiry, release and atomic conversion to stock allocation; v36 adds optional serial tracking and immutable warranty/repair history. These are additive migrations and preserve legacy intake/stock rows. The markup CHECK relaxation remains a separate planned table rebuild and must be backed up and tested before use.
+Migrations v21-v37 are registered in the append-only schema migration ledger. Migration v22 creates purchase orders and purchase lines; v23 adds receiving and stock provenance; v24-v32 add shipment, parcel, supplier invoice/payment and landed-cost workflows; v33 adds append-only stock adjustments; v34 adds supplier returns and credit-note reconciliation; v35 adds customer stock reservations, expiry, release and atomic conversion to stock allocation; v36 adds optional serial tracking and immutable warranty/repair history; v37 adds courier dispatches, immutable status events and private dispatch/receipt proofs for supplier returns. These are additive migrations and preserve legacy intake/stock rows. The markup CHECK relaxation remains a separate planned table rebuild and must be backed up and tested before use.
 
 ---
 
@@ -553,7 +567,7 @@ The InventoryView stock-purchase form now loads active supplier master records a
 
 The selected supplier ID is sent with the stock-intake request and persists on the resulting stock item. Browser acceptance against an isolated database selected an existing supplier, recorded a purchase, and verified the stock item retained that exact supplier ID and name. MockApi and real HttpApi contract tests cover explicit supplier-ID linking; mismatch rejection remains covered by the procurement API tests.
 
-Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. Migrations v26-v35 add payment reversals/refunds, credit notes, invoice-line reconciliation, multi-invoice remittance, multi-parcel tracking, stock adjustments, supplier returns and customer stock reservations. The Procurement Purchases tab and Inventory view now integrate these workflows. Serial/warranty tracking is implemented in migration v36; remaining inventory enhancements include reorder levels, categories and complete browser acceptance.
+Purchase orders and lines were added in migration v22; receiving in v23; shipment tracking and landed-cost allocation in v24; supplier invoice and payment ledger in v25. Migrations v26-v37 add payment reversals/refunds, credit notes, invoice-line reconciliation, multi-invoice remittance, multi-parcel tracking, stock adjustments, supplier returns, customer stock reservations, serial/warranty tracking and supplier-return courier dispatch/proof records. The Procurement Purchases tab and Inventory view now integrate these workflows. Remaining enhancements include reorder levels, categories, complete supplier/courier CRUD accessibility and browser acceptance.
 
 ## Shipment tracking and landed-cost posting: 17 December 2026
 

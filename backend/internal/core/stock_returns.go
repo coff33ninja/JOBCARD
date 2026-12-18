@@ -200,6 +200,54 @@ func (s *Service) ListSupplierReturns() ([]SupplierReturn, error) {
 	return out, nil
 }
 
+func setSupplierReturnStatusTx(tx *sql.Tx, id, status, note, now string) error {
+	var current string
+	if err := tx.QueryRow("SELECT status FROM stock_returns WHERE id=?", id).Scan(&current); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFound("Supplier return", id)
+		}
+		return err
+	}
+	if current == status {
+		return appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return is already in this status")
+	}
+	if status == "dispatched" {
+		var dispatchStatus string
+		if err := tx.QueryRow("SELECT status FROM stock_return_dispatches WHERE stock_return_id=?", id).Scan(&dispatchStatus); err != nil || dispatchStatus != "collected" && dispatchStatus != "in_transit" && dispatchStatus != "delivered" && dispatchStatus != "exception" {
+			return appErr(http.StatusConflict, "COURIER_DISPATCH_REQUIRED", "Record courier collection before marking the supplier return dispatched")
+		}
+	}
+	if status == "accepted" || status == "rejected" {
+		var dispatchStatus string
+		if err := tx.QueryRow("SELECT status FROM stock_return_dispatches WHERE stock_return_id=?", id).Scan(&dispatchStatus); err != nil || dispatchStatus != "delivered" {
+			return appErr(http.StatusConflict, "RETURN_NOT_DELIVERED", "Supplier acceptance or rejection can only be recorded after courier delivery is confirmed")
+		}
+	}
+	if status == "cancelled" {
+		var dispatchStatus sql.NullString
+		if err := tx.QueryRow("SELECT status FROM stock_return_dispatches WHERE stock_return_id=?", id).Scan(&dispatchStatus); err == nil && dispatchStatus.String == "booked" {
+			return appErr(http.StatusConflict, "CANCEL_DISPATCH_FIRST", "Cancel the booked courier dispatch before cancelling this supplier return")
+		}
+	}
+	result, err := tx.Exec("UPDATE stock_returns SET status=?,updated_at=? WHERE id=?", status, now, id)
+	if err != nil {
+		return appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return cannot move from "+current+" to "+status)
+	}
+	affected, _ := result.RowsAffected()
+	if affected != 1 {
+		return appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return status did not change")
+	}
+	if _, err := tx.Exec("INSERT INTO stock_return_events(id,stock_return_id,from_status,to_status,note,occurred_at) VALUES(?,?,?,?,?,?)", newID("srete"), id, current, status, note, now); err != nil {
+		return err
+	}
+	if err := transitionSupplierReturnSerials(tx, id, status, now); err != nil {
+		return err
+	}
+	detail, _ := json.Marshal(map[string]any{"fromStatus": current, "toStatus": status, "note": note})
+	_, err = tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "supplier_return_status_changed", id, string(detail))
+	return err
+}
+
 func (s *Service) SetSupplierReturnStatus(id, status, note string) (SupplierReturn, error) {
 	id = strings.TrimSpace(id)
 	status = strings.TrimSpace(status)
@@ -233,23 +281,7 @@ func (s *Service) SetSupplierReturnStatus(id, status, note string) (SupplierRetu
 		}
 		return SupplierReturn{}, appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return is already in this status with a different event note")
 	}
-	now := nowISO()
-	result, err := tx.Exec("UPDATE stock_returns SET status=?,updated_at=? WHERE id=?", status, now, id)
-	if err != nil {
-		return SupplierReturn{}, appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return cannot move from "+current+" to "+status)
-	}
-	affected, _ := result.RowsAffected()
-	if affected != 1 {
-		return SupplierReturn{}, appErr(http.StatusConflict, "INVALID_RETURN_TRANSITION", "The supplier return status did not change")
-	}
-	if _, err := tx.Exec("INSERT INTO stock_return_events(id,stock_return_id,from_status,to_status,note,occurred_at) VALUES(?,?,?,?,?,?)", newID("srete"), id, current, status, note, now); err != nil {
-		return SupplierReturn{}, err
-	}
-	if err := transitionSupplierReturnSerials(tx, id, status, now); err != nil {
-		return SupplierReturn{}, err
-	}
-	detail, _ := json.Marshal(map[string]any{"fromStatus": current, "toStatus": status, "note": note})
-	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "supplier_return_status_changed", id, string(detail)); err != nil {
+	if err := setSupplierReturnStatusTx(tx, id, status, note, nowISO()); err != nil {
 		return SupplierReturn{}, err
 	}
 	value, err := getSupplierReturn(tx, id)

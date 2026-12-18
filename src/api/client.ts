@@ -64,6 +64,7 @@ import {
   SupplierPaymentReversalInput,
   SupplierCreditNoteInput,
   SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
+  SupplierReturnDispatch, SupplierReturnDispatchInput, SupplierReturnDispatchStatus, SupplierReturnDispatchProof, SupplierReturnDispatchProofType,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -189,6 +190,11 @@ export interface ApiClient {
   createSupplierReturn(input: SupplierReturnInput, idempotencyKey: string): Promise<SupplierReturn>;
   setSupplierReturnStatus(id: string, status: SupplierReturnStatus, note: string): Promise<SupplierReturn>;
   linkSupplierReturnCreditNote(id: string, input: SupplierReturnCreditInput): Promise<SupplierReturn>;
+  listSupplierReturnDispatches(): Promise<SupplierReturnDispatch[]>;
+  createSupplierReturnDispatch(returnId: string, input: SupplierReturnDispatchInput, idempotencyKey: string): Promise<SupplierReturnDispatch>;
+  setSupplierReturnDispatchStatus(id: string, status: SupplierReturnDispatchStatus, note: string): Promise<SupplierReturnDispatch>;
+  uploadSupplierReturnDispatchProof(id: string, proofType: SupplierReturnDispatchProofType, file: File): Promise<SupplierReturnDispatchProof>;
+  downloadSupplierReturnDispatchProof(id: string): Promise<Blob>;
   reverseSupplierPayment(invoiceId: string, paymentId: string, input: SupplierPaymentReversalInput, idempotencyKey: string): Promise<SupplierInvoice>;
   voidSupplierInvoice(invoiceId: string, reason: string): Promise<SupplierInvoice>;
   listSupplierInvoiceDocuments(invoiceId: string): Promise<SupplierInvoiceDocument[]>;

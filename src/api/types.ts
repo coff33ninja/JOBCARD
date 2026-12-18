@@ -499,6 +499,12 @@ export interface SupplierReturn {
   supplierInvoiceId: string | null; quantity: number; expectedCreditCents: Cents; reason: string; status: SupplierReturnStatus;
   creditNoteId: string | null; creditNoteNumber: string | null; creditAmountCents: Cents; createdAt: string; updatedAt: string; events: SupplierReturnEvent[];
 }
+export type SupplierReturnDispatchStatus = 'booked' | 'collected' | 'in_transit' | 'delivered' | 'exception' | 'cancelled';
+export type SupplierReturnDispatchProofType = 'dispatch' | 'receipt';
+export interface SupplierReturnDispatchInput { courierId: string; courierServiceId?: string; waybill: string; expectedDeliveryAt?: string; notes?: string; }
+export interface SupplierReturnDispatchEvent { id: string; fromStatus: SupplierReturnDispatchStatus | null; toStatus: SupplierReturnDispatchStatus; note: string; occurredAt: string; }
+export interface SupplierReturnDispatchProof { id: string; dispatchId: string; proofType: SupplierReturnDispatchProofType; originalFilename: string; mimeType: string; sizeBytes: number; sha256: string; uploadedAt: string; }
+export interface SupplierReturnDispatch { id: string; supplierReturnId: string; courierId: string; courierName: string; courierServiceId: string | null; courierServiceName: string | null; waybill: string; status: SupplierReturnDispatchStatus; bookedAt: string; dispatchedAt: string | null; expectedDeliveryAt: string | null; deliveredAt: string | null; notes: string; createdAt: string; updatedAt: string; events: SupplierReturnDispatchEvent[]; proofs: SupplierReturnDispatchProof[]; }
 
 export interface SupplierCreditNoteInput {
   creditNoteNumber: string;

@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, ClipboardList, ExternalLink, PackageCheck, P
 import { getApiClient } from '../api/factory.ts';
 import {
   Courier, Purchase, PurchaseInput, PurchaseLineInput, PurchaseReceipt, PurchaseShipment,
-  PurchaseShipmentInput, PurchaseShipmentParcelInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput, SupplierPaymentBatch, SupplierPaymentBatchInput, StockItem, SupplierReturn, SupplierReturnStatus, SupplierReturnInput,
+  PurchaseShipmentInput, PurchaseShipmentParcelInput, PurchaseShipmentStatus, Supplier, SupplierInvoice, SupplierInvoiceInput, SupplierPaymentInput, SupplierPaymentReversalInput, SupplierCreditNoteInput, SupplierPaymentMethod, SupplierInvoiceDocument, SupplierPaymentProof, SupplierInvoiceReconciliation, SupplierInvoiceReconciliationLineInput, SupplierPaymentBatch, SupplierPaymentBatchInput, StockItem, SupplierReturn, SupplierReturnStatus, SupplierReturnInput, SupplierReturnDispatch, SupplierReturnDispatchInput, SupplierReturnDispatchStatus, SupplierReturnDispatchProofType,
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -71,6 +71,9 @@ export const PurchasesView: React.FC = () => {
   const [supplierPaymentBatches, setSupplierPaymentBatches] = useState<SupplierPaymentBatch[]>([]);
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [supplierReturns, setSupplierReturns] = useState<SupplierReturn[]>([]);
+  const [returnDispatches,setReturnDispatches]=useState<SupplierReturnDispatch[]>([]);
+  const [returnDispatchDrafts,setReturnDispatchDrafts]=useState<Record<string,SupplierReturnDispatchInput>>({});
+  const [returnDispatchKeys,setReturnDispatchKeys]=useState<Record<string,{fingerprint:string;key:string}>>({});
   const [returnInvoices, setReturnInvoices] = useState<SupplierInvoice[]>([]);
   const [returnForm, setReturnForm] = useState<SupplierReturnInput>({ stockItemId: '', supplierInvoiceId: '', quantity: 1, reason: '' });
   const [returnKey, setReturnKey] = useState(() => keyFor('supplier-return'));
@@ -177,12 +180,12 @@ export const PurchasesView: React.FC = () => {
   const load = useCallback(async (preferredId = selectedId) => {
     setLoading(true); setError('');
     try {
-      const [purchaseRows, supplierRows, courierRows, stockRows, returnRows] = await Promise.all([
-        api.listPurchases(), api.listSuppliers(), api.listCouriers(), api.listStockItems(), api.listSupplierReturns(),
+      const [purchaseRows, supplierRows, courierRows, stockRows, returnRows, returnDispatchRows] = await Promise.all([
+        api.listPurchases(), api.listSuppliers(), api.listCouriers(), api.listStockItems(), api.listSupplierReturns(), api.listSupplierReturnDispatches(),
       ]);
       const invoiceRows = (await Promise.all(supplierRows.map((supplier) => api.listSupplierInvoices(supplier.id)))).flat();
       setPurchases(purchaseRows); setSuppliers(supplierRows); setCouriers(courierRows);
-      setStockItems(stockRows); setSupplierReturns(returnRows); setReturnInvoices(invoiceRows);
+      setStockItems(stockRows); setSupplierReturns(returnRows); setReturnDispatches(returnDispatchRows); setReturnInvoices(invoiceRows);
       setReturnForm((current) => ({ ...current, stockItemId: stockRows.some((item) => item.id === current.stockItemId && item.source === 'purchase' && item.supplierId && item.quantityAvailable > 0) ? current.stockItemId : stockRows.find((item) => item.source === 'purchase' && item.supplierId && item.quantityAvailable > 0)?.id || '' }));
       const next = purchaseRows.find((purchase) => purchase.id === preferredId) || purchaseRows[0] || null;
       await loadDetails(next);
@@ -236,6 +239,54 @@ export const PurchasesView: React.FC = () => {
       setSupplierReturns(rows); setStockItems(items); setNotice('Return ' + item.id + ' moved to ' + status.replaceAll('_', ' ') + '.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not update supplier return.'); }
     finally { setSaving(false); }
+  };
+
+  const saveReturnDispatch = async (item:SupplierReturn) => {
+    const draft=returnDispatchDrafts[item.id]||{courierId:activeCouriers[0]?.id||'',waybill:'',expectedDeliveryAt:'',notes:''};
+    if(!draft.courierId||!draft.waybill.trim()){setError('Choose a courier and enter its waybill before booking this return.');return;}
+    let expectedDeliveryAt:string|undefined;
+    if(draft.expectedDeliveryAt){const parsed=new Date(draft.expectedDeliveryAt);if(Number.isNaN(parsed.getTime())){setError('Enter a valid expected delivery date and time.');return;}expectedDeliveryAt=parsed.toISOString();}
+    const input={...draft,waybill:draft.waybill.trim(),expectedDeliveryAt};
+    const fingerprint=JSON.stringify(input);
+    const previous=returnDispatchKeys[item.id];
+    const key=previous?.fingerprint===fingerprint?previous.key:keyFor('supplier-return-dispatch');
+    if(previous?.fingerprint!==fingerprint)setReturnDispatchKeys((current)=>({...current,[item.id]:{fingerprint,key}}));
+    setSaving(true);setError('');setNotice('');
+    try{
+      const dispatch=await api.createSupplierReturnDispatch(item.id,input,key);
+      setReturnDispatchKeys((current)=>{const next={...current};delete next[item.id];return next;});
+      const [rows,dispatchRows]=await Promise.all([api.listSupplierReturns(),api.listSupplierReturnDispatches()]);
+      setSupplierReturns(rows);setReturnDispatches(dispatchRows);
+      setNotice(`Courier booking ${dispatch.waybill} recorded. Stock remains reserved until collection.`);
+    }catch(err){setError(err instanceof Error?err.message:'Could not book courier dispatch.');}
+    finally{setSaving(false);}
+  };
+
+  const updateReturnDispatchStatus = async (dispatch:SupplierReturnDispatch,status:SupplierReturnDispatchStatus) => {
+    if(!returnStatusNote.trim()){setError('Enter a note for the courier status event.');return;}
+    setSaving(true);setError('');
+    try{
+      await api.setSupplierReturnDispatchStatus(dispatch.id,status,returnStatusNote.trim());
+      const [rows,dispatchRows,items]=await Promise.all([api.listSupplierReturns(),api.listSupplierReturnDispatches(),api.listStockItems()]);
+      setSupplierReturns(rows);setReturnDispatches(dispatchRows);setStockItems(items);
+      setNotice(`Courier ${dispatch.waybill} updated to ${status.replaceAll('_',' ')}.`);
+    }catch(err){setError(err instanceof Error?err.message:'Could not update courier dispatch.');}
+    finally{setSaving(false);}
+  };
+
+  const uploadReturnDispatchProof = async (dispatch:SupplierReturnDispatch,proofType:SupplierReturnDispatchProofType,file:File) => {
+    setSaving(true);setError('');
+    try{
+      const proof=await api.uploadSupplierReturnDispatchProof(dispatch.id,proofType,file);
+      setReturnDispatches(await api.listSupplierReturnDispatches());
+      setNotice(`${proofType==='dispatch'?'Courier handover':'Supplier receipt'} proof saved: ${proof.originalFilename}.`);
+    }catch(err){setError(err instanceof Error?err.message:'Could not upload courier proof.');}
+    finally{setSaving(false);}
+  };
+
+  const downloadReturnDispatchProof = async (proofId:string,filename:string) => {
+    try{const blob=await api.downloadSupplierReturnDispatchProof(proofId);saveBlob(blob,filename);}
+    catch(err){setError(err instanceof Error?err.message:'Could not download courier proof.');}
   };
 
   const linkReturnCredit = async (item: SupplierReturn) => {
@@ -747,6 +798,10 @@ export const PurchasesView: React.FC = () => {
         </div>
         <div className="mt-4 space-y-3">
           {supplierReturns.length === 0 ? <p className="rounded-md bg-slate-50 px-3 py-5 text-center text-xs text-slate-500">No supplier returns recorded.</p> : supplierReturns.map((item) => {
+            const dispatch=returnDispatches.find((row)=>row.supplierReturnId===item.id);
+            const dispatchDraft=returnDispatchDrafts[item.id]||{courierId:activeCouriers[0]?.id||'',courierServiceId:'',waybill:'',expectedDeliveryAt:'',notes:''};
+            const dispatchCourier=activeCouriers.find((courier)=>courier.id===dispatchDraft.courierId);
+            const dispatchServices=dispatchCourier?.services.filter((service)=>!service.archivedAt)||[];
             const creditOptions = returnInvoices.filter((invoice) => invoice.supplierId === item.supplierId && (!item.supplierInvoiceId || invoice.id === item.supplierInvoiceId)).flatMap((invoice) => invoice.creditNotes.map((credit) => ({ credit, invoice })));
             const draft = returnCreditDrafts[item.id] || { creditNoteId: '', amount: (item.expectedCreditCents / 100).toFixed(2) };
             return <article key={item.id} className="rounded-md border border-slate-200 p-3">
@@ -757,8 +812,33 @@ export const PurchasesView: React.FC = () => {
               {item.creditNoteNumber && <p className="mt-2 rounded bg-emerald-50 px-2 py-1.5 text-[10px] font-semibold text-emerald-800">Credit note {item.creditNoteNumber} linked · {formatCents(item.creditAmountCents)}</p>}
               <div className="mt-3 flex flex-wrap gap-2">
                 {item.status === 'requested' && <><button type="button" onClick={() => void updateSupplierReturn(item, 'approved')} disabled={saving} className="rounded border border-indigo-200 px-3 py-1.5 text-[10px] font-semibold text-indigo-700 disabled:opacity-50">Approve RMA</button><button type="button" onClick={() => void updateSupplierReturn(item, 'cancelled')} disabled={saving} className="rounded border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Cancel & release stock</button></>}
-                {item.status === 'approved' && <><button type="button" onClick={() => void updateSupplierReturn(item, 'dispatched')} disabled={saving} className="rounded bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Mark dispatched</button><button type="button" onClick={() => void updateSupplierReturn(item, 'cancelled')} disabled={saving} className="rounded border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Cancel & release stock</button></>}
-                {item.status === 'dispatched' && <><button type="button" onClick={() => void updateSupplierReturn(item, 'accepted')} disabled={saving} className="rounded bg-emerald-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Supplier accepted</button><button type="button" onClick={() => void updateSupplierReturn(item, 'rejected')} disabled={saving} className="rounded border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Supplier rejected / goods returned</button></>}
+
+                {item.status === 'approved' && !dispatch && <div className="mt-2 grid w-full gap-2 rounded-md bg-indigo-50/60 p-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <label><span className={label}>Courier *</span><select className={field} value={dispatchDraft.courierId} onChange={(event)=>setReturnDispatchDrafts((current)=>({...current,[item.id]:{...dispatchDraft,courierId:event.target.value,courierServiceId:''}}))}><option value="">Choose courier…</option>{activeCouriers.map((courier)=><option key={courier.id} value={courier.id}>{courier.name}</option>)}</select></label>
+                  <label><span className={label}>Courier service</span><select className={field} value={dispatchDraft.courierServiceId||''} onChange={(event)=>setReturnDispatchDrafts((current)=>({...current,[item.id]:{...dispatchDraft,courierServiceId:event.target.value}}))}><option value="">No specific service</option>{dispatchServices.map((service)=><option key={service.id} value={service.id}>{service.name}</option>)}</select></label>
+                  <label><span className={label}>Waybill / tracking number *</span><input className={field} maxLength={160} value={dispatchDraft.waybill} onChange={(event)=>setReturnDispatchDrafts((current)=>({...current,[item.id]:{...dispatchDraft,waybill:event.target.value}}))} placeholder="Courier waybill" /></label>
+                  <label><span className={label}>Expected delivery</span><input type="datetime-local" className={field} value={dispatchDraft.expectedDeliveryAt||''} onChange={(event)=>setReturnDispatchDrafts((current)=>({...current,[item.id]:{...dispatchDraft,expectedDeliveryAt:event.target.value}}))} /></label>
+                  <label className="sm:col-span-2 lg:col-span-3"><span className={label}>Dispatch notes</span><input className={field} maxLength={1000} value={dispatchDraft.notes||''} onChange={(event)=>setReturnDispatchDrafts((current)=>({...current,[item.id]:{...dispatchDraft,notes:event.target.value}}))} placeholder="RMA reference, parcel contents, collection instructions…" /></label>
+                  <div className="flex items-end"><button type="button" onClick={()=>void saveReturnDispatch(item)} disabled={saving||!activeCouriers.length} className="w-full rounded bg-indigo-600 px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50">Book courier dispatch</button></div>
+                  <div className="sm:col-span-2 lg:col-span-4"><button type="button" onClick={()=>void updateSupplierReturn(item,'cancelled')} disabled={saving} className="rounded border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Cancel return & release stock</button></div>
+                  {!activeCouriers.length&&<p className="sm:col-span-2 lg:col-span-4 text-[10px] text-amber-700">Add an active courier in Procurement administration before booking dispatch.</p>}
+                </div>}
+                {dispatch && <div className="mt-3 w-full space-y-3 rounded-md border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-xs font-bold text-slate-800">{dispatch.courierName}{dispatch.courierServiceName && <span className="font-normal"> · {dispatch.courierServiceName}</span>}</p><p className="mt-1 text-[10px] text-slate-600">Waybill <strong className="font-mono">{dispatch.waybill}</strong> · Booked {dateTime(dispatch.bookedAt)}</p>{dispatch.dispatchedAt&&<p className="text-[10px] text-slate-600">Collected {dateTime(dispatch.dispatchedAt)}</p>}{dispatch.expectedDeliveryAt&&<p className="text-[10px] text-slate-600">Expected {dateTime(dispatch.expectedDeliveryAt)}</p>}{dispatch.deliveredAt&&<p className="text-[10px] text-slate-600">Delivered {dateTime(dispatch.deliveredAt)}</p>}</div><StatusPill status={dispatch.status}/></div>
+                  <div className="flex flex-wrap gap-2">
+                    {dispatch.status==='booked'&&<><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'collected')} disabled={saving} className="rounded bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Mark collected</button><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'cancelled')} disabled={saving} className="rounded border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Cancel dispatch & release stock</button></>}
+                    {dispatch.status==='collected'&&<><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'in_transit')} disabled={saving} className="rounded bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">In transit</button><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'delivered')} disabled={saving} className="rounded bg-emerald-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Delivered to supplier</button><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'exception')} disabled={saving} className="rounded border border-amber-300 px-3 py-1.5 text-[10px] font-semibold text-amber-800 disabled:opacity-50">Courier exception</button></>}
+                    {dispatch.status==='in_transit'&&<><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'delivered')} disabled={saving} className="rounded bg-emerald-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Delivered to supplier</button><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'exception')} disabled={saving} className="rounded border border-amber-300 px-3 py-1.5 text-[10px] font-semibold text-amber-800 disabled:opacity-50">Courier exception</button></>}
+                    {dispatch.status==='exception'&&<><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'in_transit')} disabled={saving} className="rounded bg-indigo-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Resume transit</button><button type="button" onClick={()=>void updateReturnDispatchStatus(dispatch,'delivered')} disabled={saving} className="rounded bg-emerald-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Confirm delivery</button></>}
+                    {item.status==='dispatched'&&dispatch.status==='delivered'&&<><button type="button" onClick={()=>void updateSupplierReturn(item,'accepted')} disabled={saving} className="rounded bg-emerald-600 px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Supplier accepted</button><button type="button" onClick={()=>void updateSupplierReturn(item,'rejected')} disabled={saving} className="rounded border border-rose-200 px-3 py-1.5 text-[10px] font-semibold text-rose-700 disabled:opacity-50">Supplier rejected / goods returned</button></>}
+                  </div>
+                  {dispatch.status!=='cancelled'&&<div className="grid gap-2 sm:grid-cols-2">
+                    <label className="block rounded border border-dashed border-slate-300 bg-white p-2"><span className={label}>Courier handover proof</span><input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" disabled={saving} onChange={(event)=>{const file=event.target.files?.[0];if(file)void uploadReturnDispatchProof(dispatch,'dispatch',file);event.currentTarget.value='';}} className="block w-full text-[10px] text-slate-600" /></label>
+                    {dispatch.status==='delivered'&&<label className="block rounded border border-dashed border-slate-300 bg-white p-2"><span className={label}>Supplier receipt proof</span><input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" disabled={saving} onChange={(event)=>{const file=event.target.files?.[0];if(file)void uploadReturnDispatchProof(dispatch,'receipt',file);event.currentTarget.value='';}} className="block w-full text-[10px] text-slate-600" /></label>}
+                  </div>}
+                  {dispatch.proofs.length>0&&<div className="flex flex-wrap gap-2">{dispatch.proofs.map((proof)=><button key={proof.id} type="button" onClick={()=>void downloadReturnDispatchProof(proof.id,proof.originalFilename)} className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50">{proof.proofType==='dispatch'?'Handover':'Receipt'}: {proof.originalFilename} · Download</button>)}</div>}
+                  <div className="border-t border-slate-200 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Courier event history</p>{dispatch.events.map((event)=><p key={event.id} className="text-[10px] text-slate-600"><strong>{event.toStatus.replaceAll('_',' ')}</strong> · {event.note} · {dateTime(event.occurredAt)}</p>)}</div>
+                </div>}
                 {item.status === 'accepted' && <><label className="min-w-[220px] flex-1"><span className={label}>Supplier credit note</span><select className={field} value={draft.creditNoteId} onChange={(event) => setReturnCreditDrafts((current) => ({ ...current, [item.id]: { ...draft, creditNoteId: event.target.value } }))}><option value="">Choose recorded credit note…</option>{creditOptions.map(({ credit, invoice }) => <option key={credit.id} value={credit.id}>{invoice.invoiceNumber} · {credit.creditNoteNumber} · {formatCents(credit.totalCents)}</option>)}</select></label><label className="w-32"><span className={label}>Credit amount (R)</span><input inputMode="decimal" className={field} value={draft.amount} onChange={(event) => setReturnCreditDrafts((current) => ({ ...current, [item.id]: { ...draft, amount: event.target.value } }))} /></label><div className="flex items-end"><button type="button" onClick={() => void linkReturnCredit(item)} disabled={saving || creditOptions.length === 0} className="rounded bg-emerald-600 px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50">Link credit note</button></div>{creditOptions.length === 0 && <p className="self-end text-[10px] text-amber-700">Record a supplier credit note against this supplier first.</p>}</>}
               </div>
               <div className="mt-3 border-t border-slate-100 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Return history</p><div className="space-y-1">{item.events.map((event) => <div key={event.id} className="flex flex-wrap justify-between gap-2 text-[10px] text-slate-500"><span><strong className="text-slate-700">{event.toStatus.replaceAll('_', ' ')}</strong> · {event.note}</span><span>{dateTime(event.occurredAt)}</span></div>)}</div></div>

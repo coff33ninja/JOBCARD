@@ -46,7 +46,18 @@ func TestSupplierReturnLedgerAndStatusEventsAreImmutable(t *testing.T) {
 	if _, err := svc.SetSupplierReturnStatus(ret.ID, "approved", "Supplier approved RMA"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SetSupplierReturnStatus(ret.ID, "dispatched", "Courier collected"); err != nil {
+	courier, err := svc.CreateCourier(CourierInput{Name: "Return Courier", TrackingURL: "https://track.example/{waybill}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetSupplierReturnStatus(ret.ID, "dispatched", "Courier collected"); err == nil {
+		t.Fatal("supplier return dispatched without a courier dispatch")
+	}
+	dispatch, err := svc.CreateSupplierReturnDispatch(ret.ID, SupplierReturnDispatchInput{CourierID: courier.ID, Waybill: "RET-001", IdempotencyKey: "return-dispatch-core-001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchCollected, "Courier collected"); err != nil {
 		t.Fatal(err)
 	}
 	stock, err := svc.ListStockItems()

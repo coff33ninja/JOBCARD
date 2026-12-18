@@ -138,7 +138,21 @@ func TestStockSerialReceiptAllocationReversalWarrantyAndSupplierReturn(t *testin
 	if _, err := svc.SetSupplierReturnStatus(returned.ID, "approved", "Supplier approved RMA"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SetSupplierReturnStatus(returned.ID, "dispatched", "Courier collected return"); err != nil {
+	courier, err := svc.CreateCourier(CourierInput{Name: "Serial Return Courier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch, err := svc.CreateSupplierReturnDispatch(returned.ID, SupplierReturnDispatchInput{CourierID: courier.ID, Waybill: "SERIAL-RETURN-001", IdempotencyKey: "serial-return-dispatch-001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchCollected, "Courier collected return"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchInTransit, "Courier scan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchDelivered, "Supplier received parcel"); err != nil {
 		t.Fatal(err)
 	}
 	serials, err = svc.ListStockSerials()

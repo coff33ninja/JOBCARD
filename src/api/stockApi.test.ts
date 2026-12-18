@@ -173,7 +173,17 @@ test('MockApi reserves supplier returns, releases rejected goods and preserves s
   assert.equal((await api.listStockItems())[0].quantityAvailable, 3);
   await assert.rejects(api.createSupplierReturn({ ...input, quantity: 4 }, 'supplier-return-mock-002'), /unallocated stock/i);
   await api.setSupplierReturnStatus(first.id, 'approved', 'RMA approved');
-  await api.setSupplierReturnStatus(first.id, 'dispatched', 'Courier collected parcel');
+  const courier=await api.createCourier({name:'Return Courier',phone:'',email:'',accountNumber:'',trackingUrl:'',notes:''});
+  const dispatch=await api.createSupplierReturnDispatch(first.id,{courierId:courier.id,waybill:'RET-MOCK-001'},'supplier-return-dispatch-mock-001');
+  assert.equal(dispatch.status,'booked');
+  const proof=await api.uploadSupplierReturnDispatchProof(dispatch.id,'dispatch',new File(['%PDF-1.4 mock proof'],'dispatch.pdf',{type:'application/pdf'}));
+  assert.equal(proof.proofType,'dispatch');
+  assert.equal((await api.downloadSupplierReturnDispatchProof(proof.id)).size,proof.sizeBytes);
+  const collectedDispatch=await api.setSupplierReturnDispatchStatus(dispatch.id,'collected','Courier collected parcel');
+  const collectedReplay=await api.setSupplierReturnDispatchStatus(dispatch.id,'collected','Courier collected parcel');
+  assert.equal(collectedReplay.events.length,collectedDispatch.events.length);
+  await api.setSupplierReturnDispatchStatus(dispatch.id,'in_transit','Courier scan received');
+  await api.setSupplierReturnDispatchStatus(dispatch.id,'delivered','Supplier received parcel');
   let stock = (await api.listStockItems())[0];
   assert.equal(stock.quantityReceived, 3);
   assert.equal(stock.quantityAvailable, 3);

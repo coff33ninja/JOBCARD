@@ -1,14 +1,45 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"testing"
 
 	"jobcard/internal/core"
 )
+
+func uploadReturnDispatchProof(t *testing.T, client *http.Client, url, proofType, filename string, data []byte) *http.Response {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("proofType", proofType); err != nil {
+		t.Fatal(err)
+	}
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
 
 func TestSupplierReturnHTTPWorkflowReservesAndReconcilesStock(t *testing.T) {
 	ts := testServer(t, "")
@@ -21,6 +52,15 @@ func TestSupplierReturnHTTPWorkflowReservesAndReconcilesStock(t *testing.T) {
 	supplierResponse.Body.Close()
 	if supplierResponse.StatusCode != http.StatusCreated {
 		t.Fatalf("supplier status=%d", supplierResponse.StatusCode)
+	}
+	courierResponse := do(t, http.MethodPost, base+"/couriers", `{"name":"Return Dispatch Courier","trackingUrl":"https://track.example/{waybill}"}`, jsonHdr)
+	var courier core.Courier
+	if err := json.NewDecoder(courierResponse.Body).Decode(&courier); err != nil {
+		t.Fatal(err)
+	}
+	courierResponse.Body.Close()
+	if courierResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("courier status=%d", courierResponse.StatusCode)
 	}
 	intakePayload := `{"source":"purchase","supplier":"Return Workflow Supplier","supplierId":"` + supplier.ID + `","couriered":false,"courierCostCents":0,"items":[{"description":"Return SSD","quantity":5,"unitCostCents":10000,"markupPercent":9}]}`
 	intakeResponse := do(t, http.MethodPost, base+"/intakes", intakePayload, jsonHdr)
@@ -111,7 +151,93 @@ func TestSupplierReturnHTTPWorkflowReservesAndReconcilesStock(t *testing.T) {
 	if len(approved.Events) != 2 || len(approvedReplay.Events) != 2 {
 		t.Fatalf("status retry appended a duplicate event: first=%d replay=%d", len(approved.Events), len(approvedReplay.Events))
 	}
-	status("dispatched", "Handed parcel to courier")
+	directDispatch := do(t, http.MethodPost, base+"/returns/"+ret.ID+"/status", `{"status":"dispatched","note":"Manual dispatch without courier"}`, jsonHdr)
+	directDispatch.Body.Close()
+	if directDispatch.StatusCode != http.StatusConflict {
+		t.Fatalf("manual dispatch without courier details status=%d", directDispatch.StatusCode)
+	}
+	dispatchRequest, _ := http.NewRequest(http.MethodPost, base+"/returns/"+ret.ID+"/dispatch", strings.NewReader(`{"courierId":"`+courier.ID+`","waybill":"RET-HTTP-001","expectedDeliveryAt":"2026-12-20T12:00:00Z"}`))
+	dispatchRequest.Header.Set("Content-Type", "application/json")
+	dispatchRequest.Header.Set("Idempotency-Key", "return-dispatch-http-001")
+	dispatchResponse, err := ts.Client().Do(dispatchRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dispatch core.SupplierReturnDispatch
+	if err := json.NewDecoder(dispatchResponse.Body).Decode(&dispatch); err != nil {
+		t.Fatal(err)
+	}
+	dispatchResponse.Body.Close()
+	if dispatchResponse.StatusCode != http.StatusCreated || dispatch.Waybill != "RET-HTTP-001" || dispatch.Status != "booked" {
+		t.Fatalf("dispatch booking status=%d dispatch=%+v", dispatchResponse.StatusCode, dispatch)
+	}
+	dispatchProofData := []byte("%PDF-1.7\\nCourier handover proof\\n")
+	invalidReceipt := uploadReturnDispatchProof(t, ts.Client(), base+"/return-dispatches/"+dispatch.ID+"/proofs", "receipt", "early-receipt.pdf", dispatchProofData)
+	invalidReceipt.Body.Close()
+	if invalidReceipt.StatusCode != http.StatusConflict {
+		t.Fatalf("receipt proof before delivery status=%d", invalidReceipt.StatusCode)
+	}
+	dispatchProofResponse := uploadReturnDispatchProof(t, ts.Client(), base+"/return-dispatches/"+dispatch.ID+"/proofs", "dispatch", "handover.pdf", dispatchProofData)
+	var dispatchProof core.SupplierReturnDispatchProof
+	if err := json.NewDecoder(dispatchProofResponse.Body).Decode(&dispatchProof); err != nil {
+		t.Fatal(err)
+	}
+	dispatchProofResponse.Body.Close()
+	if dispatchProofResponse.StatusCode != http.StatusCreated || dispatchProof.ProofType != "dispatch" {
+		t.Fatalf("dispatch proof upload status=%d proof=%+v", dispatchProofResponse.StatusCode, dispatchProof)
+	}
+	duplicateProof := uploadReturnDispatchProof(t, ts.Client(), base+"/return-dispatches/"+dispatch.ID+"/proofs", "dispatch", "handover-copy.pdf", dispatchProofData)
+	var duplicate core.SupplierReturnDispatchProof
+	if err := json.NewDecoder(duplicateProof.Body).Decode(&duplicate); err != nil {
+		t.Fatal(err)
+	}
+	duplicateProof.Body.Close()
+	if duplicateProof.StatusCode != http.StatusOK || duplicate.ID != dispatchProof.ID {
+		t.Fatalf("duplicate proof was not deduplicated: status=%d proof=%+v", duplicateProof.StatusCode, duplicate)
+	}
+	collected := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"collected","note":"Courier collected parcel"}`, jsonHdr)
+	collected.Body.Close()
+	if collected.StatusCode != http.StatusOK {
+		t.Fatalf("courier collection status=%d", collected.StatusCode)
+	}
+	inTransit := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"in_transit","note":"Courier scan received"}`, jsonHdr)
+	inTransit.Body.Close()
+	if inTransit.StatusCode != http.StatusOK {
+		t.Fatalf("in-transit status=%d", inTransit.StatusCode)
+	}
+	delivered := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"delivered","note":"Supplier received parcel"}`, jsonHdr)
+	delivered.Body.Close()
+	if delivered.StatusCode != http.StatusOK {
+		t.Fatalf("delivery status=%d", delivered.StatusCode)
+	}
+	receiptProofData := []byte("%PDF-1.7\\nSupplier receipt proof\\n")
+	receiptProofResponse := uploadReturnDispatchProof(t, ts.Client(), base+"/return-dispatches/"+dispatch.ID+"/proofs", "receipt", "supplier-receipt.pdf", receiptProofData)
+	var receiptProof core.SupplierReturnDispatchProof
+	if err := json.NewDecoder(receiptProofResponse.Body).Decode(&receiptProof); err != nil {
+		t.Fatal(err)
+	}
+	receiptProofResponse.Body.Close()
+	if receiptProofResponse.StatusCode != http.StatusCreated || receiptProof.ProofType != "receipt" {
+		t.Fatalf("receipt proof upload status=%d proof=%+v", receiptProofResponse.StatusCode, receiptProof)
+	}
+	dispatchList := do(t, http.MethodGet, base+"/return-dispatches", "", nil)
+	var dispatches []core.SupplierReturnDispatch
+	if err := json.NewDecoder(dispatchList.Body).Decode(&dispatches); err != nil {
+		t.Fatal(err)
+	}
+	dispatchList.Body.Close()
+	if dispatchList.StatusCode != http.StatusOK || len(dispatches) != 1 || len(dispatches[0].Proofs) != 2 || dispatches[0].Status != "delivered" {
+		t.Fatalf("dispatch register mismatch: %+v", dispatches)
+	}
+	download := do(t, http.MethodGet, base+"/return-dispatch-proofs/"+receiptProof.ID+"/download", "", nil)
+	downloaded, err := io.ReadAll(download.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download.Body.Close()
+	if download.StatusCode != http.StatusOK || !bytes.Equal(downloaded, receiptProofData) {
+		t.Fatalf("receipt proof download status=%d bytes=%q", download.StatusCode, downloaded)
+	}
 	stockList := func() core.StockItem {
 		response := do(t, http.MethodGet, base, "", nil)
 		var values []core.StockItem
@@ -153,6 +279,12 @@ func TestSupplierReturnCreditNoteLinkRequiresAcceptanceAndMatchesSupplierInvoice
 		t.Fatal(err)
 	}
 	supplierResponse.Body.Close()
+	courierResponse := do(t, http.MethodPost, base+"/couriers", `{"name":"Credit Return Courier"}`, jsonHdr)
+	var courier core.Courier
+	if err := json.NewDecoder(courierResponse.Body).Decode(&courier); err != nil {
+		t.Fatal(err)
+	}
+	courierResponse.Body.Close()
 	purchasePayload := `{"supplierId":"` + supplier.ID + `","orderDate":"2026-12-18","notes":"Return credit test","lines":[{"description":"SSD","quantity":2,"unitCostCents":10000,"markupPercent":9}]}`
 	purchaseResponse := do(t, http.MethodPost, base+"/purchases", purchasePayload, jsonHdr)
 	var purchase core.Purchase
@@ -232,13 +364,45 @@ func TestSupplierReturnCreditNoteLinkRequiresAcceptanceAndMatchesSupplierInvoice
 	if early.StatusCode != http.StatusConflict {
 		t.Fatalf("credit linked before supplier acceptance: %d", early.StatusCode)
 	}
-	for _, step := range []string{"approved", "dispatched", "accepted"} {
-		payload := fmt.Sprintf(`{"status":%q,"note":%q}`, step, "Supplier return "+step)
-		response := do(t, http.MethodPost, base+"/returns/"+ret.ID+"/status", payload, jsonHdr)
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("transition %s status=%d", step, response.StatusCode)
-		}
+	approved := do(t, http.MethodPost, base+"/returns/"+ret.ID+"/status", `{"status":"approved","note":"Supplier return approved"}`, jsonHdr)
+	approved.Body.Close()
+	if approved.StatusCode != http.StatusOK {
+		t.Fatalf("approval status=%d", approved.StatusCode)
+	}
+	dispatchReq, _ := http.NewRequest(http.MethodPost, base+"/returns/"+ret.ID+"/dispatch", strings.NewReader(`{"courierId":"`+courier.ID+`","waybill":"RET-CREDIT-WB-001"}`))
+	dispatchReq.Header.Set("Content-Type", "application/json")
+	dispatchReq.Header.Set("Idempotency-Key", "return-credit-dispatch-001")
+	dispatchResp, err := ts.Client().Do(dispatchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dispatch core.SupplierReturnDispatch
+	if err := json.NewDecoder(dispatchResp.Body).Decode(&dispatch); err != nil {
+		t.Fatal(err)
+	}
+	dispatchResp.Body.Close()
+	if dispatchResp.StatusCode != http.StatusCreated {
+		t.Fatalf("courier dispatch status=%d", dispatchResp.StatusCode)
+	}
+	collected := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"collected","note":"Courier collected return"}`, jsonHdr)
+	collected.Body.Close()
+	if collected.StatusCode != http.StatusOK {
+		t.Fatalf("courier collection status=%d", collected.StatusCode)
+	}
+	inTransit := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"in_transit","note":"Courier scan received"}`, jsonHdr)
+	inTransit.Body.Close()
+	if inTransit.StatusCode != http.StatusOK {
+		t.Fatalf("in-transit status=%d", inTransit.StatusCode)
+	}
+	delivered := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"delivered","note":"Supplier received parcel"}`, jsonHdr)
+	delivered.Body.Close()
+	if delivered.StatusCode != http.StatusOK {
+		t.Fatalf("delivery status=%d", delivered.StatusCode)
+	}
+	accepted := do(t, http.MethodPost, base+"/returns/"+ret.ID+"/status", `{"status":"accepted","note":"Supplier accepted return"}`, jsonHdr)
+	accepted.Body.Close()
+	if accepted.StatusCode != http.StatusOK {
+		t.Fatalf("supplier acceptance status=%d", accepted.StatusCode)
 	}
 	linked := link(ret.ID)
 	var final core.SupplierReturn

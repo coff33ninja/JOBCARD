@@ -40,7 +40,8 @@ func (s *Server) secure(next http.Handler) http.Handler {
 				multipartUpload = strings.HasPrefix(path, "/api/v1/contracts/") && strings.HasSuffix(path, "/documents") ||
 					strings.HasPrefix(path, "/api/v1/payments/") && strings.HasSuffix(path, "/proofs") ||
 					strings.HasPrefix(path, "/api/v1/stock/supplier-invoices/") && strings.HasSuffix(path, "/documents") ||
-					strings.HasPrefix(path, "/api/v1/stock/supplier-invoices/") && strings.HasSuffix(path, "/proofs")
+					strings.HasPrefix(path, "/api/v1/stock/supplier-invoices/") && strings.HasSuffix(path, "/proofs") ||
+					strings.HasPrefix(path, "/api/v1/stock/return-dispatches/") && strings.HasSuffix(path, "/proofs")
 			}
 			if err != nil || (mt != "application/json" && !multipartUpload) {
 				writeErr(w, &core.AppError{Status: 415, Code: "UNSUPPORTED_MEDIA_TYPE", Message: "Request bodies must be application/json or a supported multipart upload"})
