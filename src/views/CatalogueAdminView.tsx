@@ -4,6 +4,7 @@ import { getApiClient } from '../api/factory.ts';
 import { CatalogueService, CreateCatalogueServiceInput, ServiceCategory, ServicePriceHistory, UpdateCatalogueServiceInput } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
+import { usePromptForm } from '../hooks/usePromptForm.tsx';
 
 const emptyForm = (): UpdateCatalogueServiceInput => ({
   name: '', category: '', deliveryMode: 'remote', priceBasis: 'fixed', priceCents: 0,
@@ -14,6 +15,7 @@ const emptyForm = (): UpdateCatalogueServiceInput => ({
 export const CatalogueAdminView: React.FC = () => {
   const api = getApiClient();
   const { confirm, dialog } = useConfirmAction();
+  const { prompt: promptForm, dialog: promptDialog } = usePromptForm();
   const [services, setServices] = useState<CatalogueService[]>([]);
   const [categories, setCategories] = useState<ServiceCategory[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -155,7 +157,9 @@ export const CatalogueAdminView: React.FC = () => {
   };
 
   const renameCategory = async (category: ServiceCategory) => {
-    const label = window.prompt('Category display name', category.label)?.trim();
+    const values = await promptForm({ title: 'Rename category', message: 'Enter the category display name.', submitLabel: 'Save name', fields: [{ label: 'Category display name', initialValue: category.label, required: true, maxLength: 100 }] });
+    if (!values) return;
+    const label = values[0].trim();
     if (!label || label === category.label) return;
     setCategoryBusy(true); setError(''); setNotice('');
     try {
@@ -383,6 +387,7 @@ export const CatalogueAdminView: React.FC = () => {
         </section>
       </div>
       {dialog}
+      {promptDialog}
     </div>
   );
 };

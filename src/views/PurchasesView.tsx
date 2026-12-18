@@ -8,6 +8,7 @@ import {
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
 import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
+import { usePromptForm } from '../hooks/usePromptForm.tsx';
 
 const keyFor = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
 const emptyLine = (): PurchaseLineInput => ({ description: '', quantity: 1, unitCostCents: 0, markupPercent: 8, weightGrams: 0, notes: '' });
@@ -61,6 +62,7 @@ function saveBlob(blob: Blob, filename: string) {
 export const PurchasesView: React.FC = () => {
   const api = getApiClient();
   const { confirm, dialog } = useConfirmAction();
+  const { prompt: promptForm, dialog: promptDialog } = usePromptForm();
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [couriers, setCouriers] = useState<Courier[]>([]);
@@ -630,24 +632,23 @@ export const PurchasesView: React.FC = () => {
 
   const createSupplierCreditNote = async (invoice: SupplierInvoice) => {
     if (invoice.balanceCents <= 0 || invoice.status === 'voided') return;
-    const creditNoteNumber = window.prompt('Supplier credit note number:');
-    if (creditNoteNumber === null) return;
+    const values = await promptForm({ title: 'Record supplier credit note', message: `Enter the credit note details for invoice ${invoice.invoiceNumber}. The total cannot exceed the outstanding balance of ${formatCents(invoice.balanceCents)}.`, submitLabel: 'Continue', fields: [{ label: 'Supplier credit note number', required: true, maxLength: 100 }, { label: 'Credit note subtotal (R)', initialValue: '0.00', required: true, inputMode: 'decimal' }, { label: 'Credit note VAT amount (R)', initialValue: '0.00', required: true, inputMode: 'decimal' }, { label: 'Reason', required: true, type: 'textarea', maxLength: 1000 }] });
+    if (!values) return;
+    const [creditNoteNumber, subtotalText, taxText, reason] = values;
     const normalizedNumber = creditNoteNumber.trim();
     if (!normalizedNumber || normalizedNumber.length > 100) { setError('A credit note number of 1 to 100 characters is required.'); return; }
-    const subtotalText = window.prompt('Credit note subtotal (R):', '0.00');
-    if (subtotalText === null) return;
-    const subtotalCents = parseRandsToCents(subtotalText.trim().replace(/^R\s*/i, ''));
-    const taxText = window.prompt('Credit note VAT amount (R):', '0.00');
-    if (taxText === null) return;
-    const taxCents = parseRandsToCents(taxText.trim().replace(/^R\s*/i, ''));
+    let subtotalCents: number;
+    let taxCents: number;
+    try {
+      subtotalCents = parseRandsToCents(subtotalText.trim().replace(/^R\s*/i, ''));
+      taxCents = parseRandsToCents(taxText.trim().replace(/^R\s*/i, ''));
+    } catch { setError('Enter valid subtotal and VAT amounts in rand.'); return; }
     if (!Number.isSafeInteger(subtotalCents) || !Number.isSafeInteger(taxCents) || subtotalCents < 0 || taxCents < 0 || subtotalCents + taxCents <= 0) {
       setError('Enter valid non-negative subtotal and VAT amounts with a positive total.');
       return;
     }
     const totalCents = subtotalCents + taxCents;
     if (totalCents > invoice.balanceCents) { setError(`Credit note total ${formatCents(totalCents)} exceeds the outstanding balance of ${formatCents(invoice.balanceCents)}.`); return; }
-    const reason = window.prompt('Reason for this supplier credit note:');
-    if (reason === null) return;
     const normalizedReason = reason.trim();
     if (!normalizedReason || normalizedReason.length > 1000) { setError('A credit note reason of 1 to 1000 characters is required.'); return; }
     const input: SupplierCreditNoteInput = { creditNoteNumber: normalizedNumber, creditDate: getTodayISO(), subtotalCents, taxCents, reason: normalizedReason };
@@ -668,15 +669,16 @@ export const PurchasesView: React.FC = () => {
   const reverseSupplierPayment = async (invoice: SupplierInvoice, payment: SupplierInvoice['payments'][number]) => {
     const remaining = payment.amountCents - payment.reversedCents;
     if (remaining <= 0) return;
-    const amountText = window.prompt(`Amount to reverse from this payment (maximum ${formatCents(remaining)}):`, (remaining / 100).toFixed(2));
-    if (amountText === null) return;
-    const amountCents = parseRandsToCents(amountText.trim().replace(/^R\s*/i, ''));
+    const values = await promptForm({ title: 'Reverse supplier payment', message: `Enter the amount and reason. Maximum reversible amount: ${formatCents(remaining)}.`, submitLabel: 'Continue', fields: [{ label: 'Amount to reverse (R)', initialValue: (remaining / 100).toFixed(2), required: true, inputMode: 'decimal' }, { label: 'Reason for reversal', required: true, type: 'textarea', maxLength: 1000 }] });
+    if (!values) return;
+    const [amountText, reason] = values;
+    let amountCents: number;
+    try { amountCents = parseRandsToCents(amountText.trim().replace(/^R\s*/i, '')); }
+    catch { setError(`Enter a valid amount between R0.01 and ${formatCents(remaining)}.`); return; }
     if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > remaining) {
       setError(`Enter a valid amount between R0.01 and ${formatCents(remaining)}.`);
       return;
     }
-    const reason = window.prompt('Reason for reversing this supplier payment:');
-    if (reason === null) return;
     const normalizedReason = reason.trim();
     if (!normalizedReason || normalizedReason.length > 1000) { setError('A reversal reason of 1 to 1000 characters is required.'); return; }
     const input: SupplierPaymentReversalInput = { date: getTodayISO(), amountCents, reason: normalizedReason };
@@ -695,8 +697,10 @@ export const PurchasesView: React.FC = () => {
   };
 
   const voidSupplierInvoice = async (invoice: SupplierInvoice) => {
-    const reason = window.prompt(`Why are you voiding supplier invoice ${invoice.invoiceNumber}?`);
-    if (reason === null) return;
+    const values = await promptForm({ title: 'Void supplier invoice', message: `Explain why supplier invoice ${invoice.invoiceNumber} is being voided.`, submitLabel: 'Void invoice', fields: [{ label: 'Reason for voiding', required: true, type: 'textarea', maxLength: 1000 }] });
+    if (!values) return;
+    const reason = values[0].trim();
+    if (!reason || reason.length > 1000) { setError('A void reason of 1 to 1000 characters is required.'); return; }
     setSaving(true); setError(''); setNotice('');
     try {
       await api.voidSupplierInvoice(invoice.id, reason);
@@ -1143,6 +1147,7 @@ export const PurchasesView: React.FC = () => {
         </section>
       </div>
       {dialog}
+      {promptDialog}
     </div>
   );
 };
