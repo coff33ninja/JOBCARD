@@ -186,3 +186,18 @@ A second remittance attempt exercised the actual UI retry path under a simulated
 - Stopped the isolated executable and Edge profile. The final integrity scan again reported **0 findings**. The configured experimental port 8080 remained listening and returned HTTP 200; ports 18100 and 9223 were not left listening.
 
 Evidence: `batch-ui-idempotent-retry.json`. This directly verifies the combined-remittance UI retains its idempotency key after a network failure and safely retries unchanged input. Equivalent UI retry walkthroughs for individual payments, payment reversals and credit notes remain open; backend/API regression tests cover their idempotency contracts.
+
+
+### Courier shipment and landed-freight UI acceptance (2026-12-18)
+
+A synthetic courier was created in the Couriers UI with tracking template `https://tracking.example.invalid/{waybill}`. An already-received synthetic purchase/receipt was selected in Purchases; its purchase and receipt fixtures were created through the isolated HTTP API earlier in this pass.
+
+Verified through the actual Purchases UI:
+- Created the first parcel for receipt `b4c95787`, selecting the synthetic courier, waybill `E2E-WAYBILL-001`, actual freight R120.00 and value-based allocation.
+- The UI confirmed the shipment was booked and generated the tracking link `https://tracking.example.invalid/E2E-WAYBILL-001`, proving the `{waybill}` template substitution.
+- Confirmed the parcel's **In transit** transition. The shipment and parcel status changed, and the event appeared in immutable status history.
+- Confirmed **Delivered & post freight**. The shipment and parcel changed to **DELIVERED**, the delivery event appeared in history, and the UI displayed a landed-cost allocation of R120.00 to the included stock unit.
+- Verified the stock API record: original unit cost 200,000 cents, courier allocation 12,000 cents, allocation basis `value`, quantity received 1. The Inventory UI showed the item as couriered with R120.00 allocated.
+- The isolated executable was stopped and its integrity scan reported **0 findings**. The configured experimental port 8080 remained listening and returned HTTP 200; test ports 18100 and 9223 were closed.
+
+Evidence: `create-courier-ui.json`, `create-shipment-ui.json`, `shipment-created-ui.json`, `shipment-in-transit-ui.json`, `shipment-delivered-ui.json`, `stock-landed-cost-ui.json` and `stock-landed-cost-api.json`. Courier and shipment lifecycle actions were performed in the browser UI; the purchase/receipt fixture was prepared through the isolated API. This does not yet test parcel splitting, exception handling, cancellation/replacement, or courier rate-card administration in the UI.
