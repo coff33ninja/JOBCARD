@@ -259,3 +259,26 @@ After rebuilding the desktop bundle and isolated Windows preview executable, the
 - Final isolated integrity scan: **0 findings**. Configured port 8080 remained on PID 31808 and returned HTTP 200; ports 18100 and 9223 were stopped.
 
 Evidence: `C:\Temp\JOBCARD-E2E-CONTINUED-20261218\Evidence\payment-form-keyboard-tab-sequence-390.json`, `payment-form-accessibility-tree-390.json` and `purchases-keyboard-tab-order-390.json`. This is targeted keyboard/accessibility-tree acceptance. Full screen-reader and broader whole-application accessibility acceptance remain open.
+
+
+### Fresh-database empty-state and no-result filter acceptance (2026-12-18)
+
+Used a separate empty dataset at `C:\Temp\JOBCARD-E2E-EMPTY-20261218`, with its own Clients and Templates directories, preview port `18101` and Edge CDP port `9224`. This environment contained no business records.
+
+The nine primary screens were loaded fully and checked at 1440x1000, 768x1024 and 390x844:
+- Dashboard: no document activity; all financial totals and status counts were zero.
+- Register: 0 of 0 documents and the no-matching-documents empty state.
+- Clients: no clients found.
+- Inventory: 0 stock entries/units and no stock recorded.
+- Catalogue: no matching services.
+- Suppliers: no suppliers found.
+- Contracts: no contracts match the view.
+- Approvals: no pending approvals.
+- Settings: default business identity, banking, backup and document settings rendered.
+- The Suppliers/Couriers subviews separately showed no couriers found and no purchase orders/returns recorded.
+
+All nine primary screens had no page-level horizontal overflow at 768px or 390px. A Runtime exception listener recorded **zero JavaScript exceptions** during navigation. No-result search was exercised on Register, Clients, Catalogue, Suppliers and Contracts; each retained the correct empty state and did not crash. Purchase and courier empty states were also verified.
+
+Evidence: `C:\Temp\JOBCARD-E2E-EMPTY-20261218\Evidence\empty-state-screen-width-audit.json`, `empty-state-search-filter-audit.json` and `empty-courier-purchases-states.json`.
+
+The isolated empty-database integrity scan reported **0 findings**. Preview and Edge were stopped; only configured port 8080 remained listening (PID 31808, HTTP 200). The production database, production clients/templates, live application process and Cloudflare configuration were not touched. This completes the primary-screen empty-state and basic no-result search pass; broader filter combinations, document export visual review and human visual sign-off remain open.
