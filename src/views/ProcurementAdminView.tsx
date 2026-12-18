@@ -4,6 +4,7 @@ import { PurchasesView } from './PurchasesView.tsx';
 import { getApiClient } from '../api/factory.ts';
 import { Courier, CourierInput, CourierService, CourierServiceInput, Supplier, SupplierInput } from '../api/types.ts';
 import { parseRandsToCents } from '../domain/money.ts';
+import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 
 const emptySupplier = (): SupplierInput => ({
   name: '', contactPerson: '', phone: '', email: '', website: '', accountNumber: '',
@@ -22,6 +23,7 @@ const moneyValue = (value: string): number | null => value.trim() === '' ? null 
 
 export const ProcurementAdminView: React.FC = () => {
   const api = getApiClient();
+  const { confirm, dialog } = useConfirmAction();
   const [tab, setTab] = useState<'suppliers' | 'couriers' | 'purchases'>('suppliers');
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [couriers, setCouriers] = useState<Courier[]>([]);
@@ -133,7 +135,8 @@ export const ProcurementAdminView: React.FC = () => {
   const toggleSupplierArchived = async () => {
     if (!selectedSupplier) return;
     const archived = !selectedSupplier.archivedAt;
-    if (!window.confirm(archived ? 'Archive this supplier? Existing purchase history remains linked.' : 'Restore this supplier for new purchases?')) return;
+    const approved = await confirm({ title: archived ? 'Archive supplier?' : 'Restore supplier?', message: archived ? 'Existing purchase history remains linked.' : 'Restore this supplier for new purchases?', confirmLabel: archived ? 'Archive supplier' : 'Restore supplier', isDestructive: archived });
+    if (!approved) return;
     setSaving(true); setError(''); setNotice('');
     try {
       const updated = await api.setSupplierArchived(selectedSupplier.id, archived);
@@ -159,7 +162,8 @@ export const ProcurementAdminView: React.FC = () => {
   const toggleCourierArchived = async () => {
     if (!selectedCourier) return;
     const archived = !selectedCourier.archivedAt;
-    if (!window.confirm(archived ? 'Archive this courier? Existing rate cards will remain.' : 'Restore this courier?')) return;
+    const approved = await confirm({ title: archived ? 'Archive courier?' : 'Restore courier?', message: archived ? 'Existing rate cards will remain.' : 'Restore this courier?', confirmLabel: archived ? 'Archive courier' : 'Restore courier', isDestructive: archived });
+    if (!approved) return;
     setSaving(true); setError(''); setNotice('');
     try {
       const updated = await api.setCourierArchived(selectedCourier.id, archived);
@@ -196,7 +200,8 @@ export const ProcurementAdminView: React.FC = () => {
   const toggleRateArchived = async () => {
     if (!selectedService) return;
     const archived = !selectedService.archivedAt;
-    if (!window.confirm(archived ? 'Archive this rate card? It will no longer appear in active rate cards.' : 'Restore this rate card?')) return;
+    const approved = await confirm({ title: archived ? 'Archive rate card?' : 'Restore rate card?', message: archived ? 'It will no longer appear in active rate cards.' : 'Restore this rate card?', confirmLabel: archived ? 'Archive rate card' : 'Restore rate card', isDestructive: archived });
+    if (!approved) return;
     setSaving(true); setError(''); setNotice('');
     try {
       const updated = await api.setCourierServiceArchived(selectedService.id, archived);
@@ -318,6 +323,7 @@ export const ProcurementAdminView: React.FC = () => {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 };

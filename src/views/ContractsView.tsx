@@ -3,6 +3,7 @@ import { Download, Eye, FileText, Plus, RefreshCw, Save, Upload, X } from 'lucid
 import { getApiClient } from '../api/factory.ts';
 import { Client, Contract, ContractBillingCycle, ContractDocument, ContractDocumentKind, ContractInput, ContractStatus } from '../api/types.ts';
 import { parseRandsToCents } from '../domain/money.ts';
+import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 
 const emptyForm = (clientId = ''): ContractInput => ({
   clientId, title: '', status: 'draft', startDate: new Date().toISOString().slice(0, 10),
@@ -13,6 +14,7 @@ const statusLabel: Record<ContractStatus, string> = { draft: 'Draft', active: 'A
 
 export const ContractsView: React.FC = () => {
   const api = getApiClient();
+  const { confirm, dialog } = useConfirmAction();
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -182,7 +184,7 @@ export const ContractsView: React.FC = () => {
             {selected.status === 'active' && <button type="button" disabled={saving} onClick={() => void changeStatus('paused')} className="rounded-md border border-amber-300 px-3 py-2 text-sm font-semibold text-amber-800">Pause</button>}
             {selected.status === 'paused' && <button type="button" disabled={saving} onClick={() => void changeStatus('active')} className="rounded-md bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Resume</button>}
             {(selected.status === 'active' || selected.status === 'paused') && <button type="button" disabled={saving} onClick={() => void changeStatus('ended')} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold">End contract</button>}
-            {selected.status !== 'ended' && selected.status !== 'cancelled' && <button type="button" disabled={saving} onClick={() => { if (window.confirm('Cancel this contract? This status change is recorded and cannot be undone.')) void changeStatus('cancelled'); }} className="rounded-md border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700">Cancel contract</button>}
+            {selected.status !== 'ended' && selected.status !== 'cancelled' && <button type="button" disabled={saving} onClick={async () => { if (await confirm({ title: 'Cancel contract?', message: 'This status change is recorded and cannot be undone.', confirmLabel: 'Cancel contract', isDestructive: true })) void changeStatus('cancelled'); }} className="rounded-md border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700">Cancel contract</button>}
           </div>
           <section className="mt-6 border-t border-slate-100 pt-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -224,5 +226,6 @@ export const ContractsView: React.FC = () => {
         </> : <div className="flex min-h-64 flex-col items-center justify-center text-center"><FileText className="h-10 w-10 text-slate-300"/><h2 className="mt-3 font-semibold text-slate-800">No contract selected</h2><p className="mt-1 text-sm text-slate-500">Choose a contract or create a new agreement.</p></div>}
       </section>
     </div>
+    {dialog}
   </div>;
 };

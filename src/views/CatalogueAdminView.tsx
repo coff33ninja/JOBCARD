@@ -3,6 +3,7 @@ import { Archive, RefreshCw, Save, Search, Tags } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
 import { CatalogueService, CreateCatalogueServiceInput, ServiceCategory, ServicePriceHistory, UpdateCatalogueServiceInput } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
+import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 
 const emptyForm = (): UpdateCatalogueServiceInput => ({
   name: '', category: '', deliveryMode: 'remote', priceBasis: 'fixed', priceCents: 0,
@@ -12,6 +13,7 @@ const emptyForm = (): UpdateCatalogueServiceInput => ({
 
 export const CatalogueAdminView: React.FC = () => {
   const api = getApiClient();
+  const { confirm, dialog } = useConfirmAction();
   const [services, setServices] = useState<CatalogueService[]>([]);
   const [categories, setCategories] = useState<ServiceCategory[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -99,7 +101,8 @@ export const CatalogueAdminView: React.FC = () => {
     const selected = services.find((service) => service.id === selectedId);
     if (!selected) return;
     const active = !selected.active;
-    if (!window.confirm(active ? 'Restore this service to the picker?' : 'Archive this service? Existing document snapshots will remain unchanged.')) return;
+    const approved = await confirm({ title: active ? 'Archive service?' : 'Restore service?', message: active ? 'Archive this service? Existing document snapshots will remain unchanged.' : 'Restore this service to the picker?', confirmLabel: active ? 'Archive service' : 'Restore service', isDestructive: active });
+    if (!approved) return;
     setSaving(true); setError(''); setNotice('');
     try {
       const updated = await api.setServiceActive(selected.id, active);
@@ -164,7 +167,8 @@ export const CatalogueAdminView: React.FC = () => {
   };
 
   const deleteCategory = async (category: ServiceCategory) => {
-    if (!window.confirm('Delete category "' + category.label + '"? Categories containing services cannot be deleted.')) return;
+    const approved = await confirm({ title: 'Delete category?', message: `Delete category "${category.label}"? Categories containing services cannot be deleted.`, confirmLabel: 'Delete category', isDestructive: true });
+    if (!approved) return;
     setCategoryBusy(true); setError(''); setNotice('');
     try {
       await api.deleteServiceCategory(category.key);
@@ -378,6 +382,7 @@ export const CatalogueAdminView: React.FC = () => {
           )}
         </section>
       </div>
+      {dialog}
     </div>
   );
 };

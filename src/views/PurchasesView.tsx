@@ -7,6 +7,7 @@ import {
 } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
+import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 
 const keyFor = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
 const emptyLine = (): PurchaseLineInput => ({ description: '', quantity: 1, unitCostCents: 0, markupPercent: 8, weightGrams: 0, notes: '' });
@@ -59,6 +60,7 @@ function saveBlob(blob: Blob, filename: string) {
 
 export const PurchasesView: React.FC = () => {
   const api = getApiClient();
+  const { confirm, dialog } = useConfirmAction();
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [couriers, setCouriers] = useState<Courier[]>([]);
@@ -346,7 +348,8 @@ export const PurchasesView: React.FC = () => {
     const prompt = status === 'ordered'
       ? 'Place this purchase order? Its lines become locked after ordering.'
       : 'Cancel this purchase? Any stock already received will remain in inventory.';
-    if (!window.confirm(prompt)) return;
+    const approved = await confirm({ title: status === 'ordered' ? 'Place purchase order?' : 'Cancel purchase?', message: prompt, confirmLabel: status === 'ordered' ? 'Place order' : 'Cancel purchase', isDestructive: status === 'cancelled' });
+    if (!approved) return;
     setSaving(true); setError(''); setNotice('');
     try {
       const updated = await api.setPurchaseStatus(selected.id, status);
@@ -378,7 +381,9 @@ export const PurchasesView: React.FC = () => {
   };
 
   const deleteLine = async (lineId: string) => {
-    if (!selected || !window.confirm('Remove this line from the draft purchase?')) return;
+    if (!selected) return;
+    const approved = await confirm({ title: 'Remove purchase line?', message: 'Remove this line from the draft purchase?', confirmLabel: 'Remove line', isDestructive: true });
+    if (!approved) return;
     setSaving(true); setError('');
     try {
       const updated = await api.deletePurchaseLine(selected.id, lineId);
@@ -446,7 +451,8 @@ export const PurchasesView: React.FC = () => {
 
   const changeParcelStatus = async (shipment: PurchaseShipment, parcelId: string, status: PurchaseShipmentStatus) => {
     const action = status === 'delivered' ? 'Mark this parcel delivered and post its freight to the included stock quantities?' : `Change this parcel status to ${status.replaceAll('_', ' ')}?`;
-    if (!window.confirm(action)) return;
+    const approved = await confirm({ title: status === 'delivered' ? 'Mark parcel delivered?' : 'Update parcel status?', message: action, confirmLabel: status === 'delivered' ? 'Mark delivered' : 'Update status' });
+    if (!approved) return;
     setSaving(true); setError(''); setNotice('');
     try {
       await api.setPurchaseShipmentParcelStatus(shipment.id, parcelId, status, status === 'delivered' ? 'Marked delivered in JobCard' : '');
@@ -1136,6 +1142,7 @@ export const PurchasesView: React.FC = () => {
           )}
         </section>
       </div>
+      {dialog}
     </div>
   );
 };

@@ -20,6 +20,7 @@ import { ClientModal } from '../components/ClientModal.tsx';
 import { formatCents } from '../domain/money.ts';
 import { paidSum } from '../domain/payments.ts';
 import { getApiClient } from '../api/factory.ts';
+import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 
 export interface ClientsViewProps {
   navigationState: import('../navigation.ts').ClientsNavigationState;
@@ -49,6 +50,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const api = getApiClient();
+  const { confirm, dialog } = useConfirmAction();
 
   const loadData = async (archived = showArchived, preferredClientId?: string): Promise<void> => {
     try {
@@ -76,9 +78,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   }, [showArchived]);
 
   const archiveSelectedClient = async (): Promise<void> => {
-    if (!selectedClient || !window.confirm(
-      `Archive ${selectedClient.name}? Its documents will be kept, and you can restore the client later.`
-    )) return;
+    if (!selectedClient) return;
+    const approved = await confirm({ title: 'Archive client?', message: `Archive ${selectedClient.name}? Its documents will be kept, and you can restore the client later.`, confirmLabel: 'Archive client', isDestructive: true });
+    if (!approved) return;
     try {
       await api.archiveClient(selectedClient.id);
       setShowArchived(true);
@@ -374,6 +376,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       </div>
 
       {/* Client Modal (Add/Edit) */}
+      {dialog}
       <ClientModal
         key={`${isModalOpen ? 'open' : 'closed'}-${clientToEdit?.id ?? 'new'}`}
         isOpen={isModalOpen}
