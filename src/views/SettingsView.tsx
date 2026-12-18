@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Settings, Storage, BackupStatus } from '../api/types.ts';
 import { getApiClient } from '../api/factory.ts';
+import { downloadBlob } from '../utils/download.ts';
 import { getTodayISO } from '../domain/dates.ts';
 
 const MAX_BRANDING_IMAGE_BYTES = 256 * 1024;
@@ -191,16 +192,9 @@ export const SettingsView: React.FC = () => {
     try {
       setDownloading(true);
       const blob = await api.exportRegisterSpreadsheet();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `jobcard-register-${getTodayISO()}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `jobcard-register-${getTodayISO()}.xlsx`);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Spreadsheet export failed');
+      setStatusMsg({ type: 'error', text: err instanceof Error ? err.message : 'Spreadsheet export failed' });
     } finally {
       setDownloading(false);
     }
@@ -227,6 +221,8 @@ export const SettingsView: React.FC = () => {
 
       {statusMsg && (
         <div
+          role={statusMsg.type === 'error' ? 'alert' : 'status'}
+          aria-atomic="true"
           className={`flex items-center gap-2 p-3 text-xs rounded-md ${
             statusMsg.type === 'error'
               ? 'bg-rose-50 text-rose-800 border border-rose-200'

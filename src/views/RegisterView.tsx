@@ -16,6 +16,7 @@ import { paidSum } from '../domain/payments.ts';
 import { calculateDaysOverdue, getTodayISO } from '../domain/dates.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus } from '../domain/status.ts';
 import { getApiClient } from '../api/factory.ts';
+import { downloadBlob } from '../utils/download.ts';
 import type { RegisterNavigationState } from '../navigation.ts';
 
 export interface RegisterViewProps {
@@ -84,17 +85,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const handleExportSpreadsheet = async () => {
     try {
       setExporting(true);
+      setError(null);
       const blob = await api.exportRegisterSpreadsheet();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `jobcard-register-${today}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `jobcard-register-${today}.xlsx`);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Spreadsheet export failed');
+      setError(err instanceof Error ? err.message : 'Spreadsheet export failed');
     } finally {
       setExporting(false);
     }
@@ -193,6 +188,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           </button>
         </div>
       </div>
+
+      {error && (
+        <div role="alert" aria-atomic="true" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          {error}
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-xs space-y-3">

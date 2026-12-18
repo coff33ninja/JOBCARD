@@ -14,6 +14,7 @@ import {
 import { Doc, Capabilities, Client, Settings } from '../api/types.ts';
 import { exportOptions, toWhatsAppNumber, ExportOption } from '../domain/export.ts';
 import { getApiClient } from '../api/factory.ts';
+import { downloadBlob } from '../utils/download.ts';
 
 export interface ExportMenuProps {
   doc: Doc;
@@ -37,23 +38,18 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
   const options = exportOptions(capabilities, { canShare, isDraft });
   const api = getApiClient();
 
-  const handleDownloadFile = async (format: 'pdf' | 'docx') => {
+  const handleDownloadFile = async (format: 'pdf' | 'docx'): Promise<boolean> => {
     try {
       setLoadingAction(format);
       setMessage(null);
       const blob = await api.exportDocument(doc.id, format);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${doc.number || 'document'}.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `${doc.number || 'document'}.${format}`);
       setMessage({ type: 'success', text: `Downloaded ${format.toUpperCase()} successfully.` });
+      return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Export failed';
       setMessage({ type: 'error', text: msg });
+      return false;
     } finally {
       setLoadingAction(null);
     }
@@ -96,7 +92,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
       setMessage(null);
 
       // Download the PDF first as instructed
-      await handleDownloadFile('pdf');
+      if (!(await handleDownloadFile('pdf'))) return;
 
       const emailTo = client?.email || '';
       const subject = encodeURIComponent(`${doc.type === 'invoice' ? 'Invoice' : 'Quotation'} ${doc.number || ''} from ${settings?.businessName || ''}`);
@@ -123,7 +119,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
       setMessage(null);
 
       // Download the PDF first as instructed
-      await handleDownloadFile('pdf');
+      if (!(await handleDownloadFile('pdf'))) return;
 
       const phoneRaw = client?.phone || '';
       const phoneFormatted = toWhatsAppNumber(phoneRaw);
@@ -241,6 +237,8 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
 
       {message && (
         <div
+          role={message.type === 'error' ? 'alert' : 'status'}
+          aria-atomic="true"
           className={`flex items-start gap-2 p-2.5 rounded text-xs ${
             message.type === 'error'
               ? 'bg-rose-50 text-rose-800 border border-rose-200'

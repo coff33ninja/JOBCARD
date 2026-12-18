@@ -300,3 +300,19 @@ Measured the built Tailwind CSS status-palette foreground/background pairs used 
 The Purchases refresh action was exercised in the empty dataset and emitted **“Purchase and supplier return records refreshed.”** inside a `role="status"` region. PurchasesView also renders validation failures in a `role="alert"` region in source. A separate isolated Procurement UI run selected an existing synthetic supplier and attempted to create a purchase with an incomplete line. The page announced “Complete every purchase line with a description, quantity, unit cost and 8–10% markup.” in its role=alert region; the purchase count remained 5 before and after, proving no mutation. Non-text contrast, complete screen-reader announcements and full assistive-technology sign-off remain open.
 
 Evidence: `C:\Temp\JOBCARD-E2E-EMPTY-20261218\Evidence\status-contrast-announcement-audit.json` and `C:\Temp\JOBCARD-E2E-CONTINUED-20261218\Evidence\purchases-runtime-error-announcement.json`.
+
+
+### Browser download lifecycle and export re-test (2026-12-18)
+
+The first real-browser export attempt exposed a lifecycle bug: the DOCX export API returned HTTP 200 and a 3,411-byte blob, but no file appeared because the object URL was revoked immediately after the anchor click. A shared `src/utils/download.ts` helper now owns all blob downloads and delays object-URL revocation for 30 seconds. ExportMenu, RegisterView, SettingsView and Purchases attachment downloads now use the helper. A unit test verifies that the URL remains live until deferred cleanup.
+
+Rebuilt and tested the Windows preview executable:
+- **DOCX:** headless Edge with downloads explicitly allowed saved `INV-2026-009.docx` (3,411 bytes). The ZIP/OOXML package expanded successfully, contained `word/document.xml`, and the invoice number and synthetic client name were present.
+- **Register XLSX:** saved `jobcard-register-2026-12-18.xlsx` (8,449 bytes). The workbook and first worksheet parts expanded successfully, and the synthetic invoice number/client were present.
+- ExportMenu success feedback now uses `role="status"`; the PDF failure message uses `role="alert"`. Browser retest observed the DOCX success announcement and the PDF error announcement.
+- **PDF remains blocked:** `POST /api/v1/documents/{id}/export?format=pdf` returns HTTP 500 `EXPORT_FAILED: PDF conversion failed`, although `/api/v1/capabilities` currently reports `pdf: true`. A Word COM availability check has been presented for user confirmation and has not yet produced a result. Do not mark PDF export accepted until the converter/capability mismatch is resolved.
+- Headless Edge download acceptance is stronger than the earlier cancelled attempt, but normal interactive-browser confirmation and visual inspection of the generated documents remain open.
+
+Validation after the shared helper and ExportMenu announcement changes: TypeScript typecheck passed, **102 frontend tests passed**, desktop Vite build passed, Go tests and Go vet passed, and the isolated Windows preview executable rebuilt successfully. The configured live process on port 8080 was not replaced or restarted.
+
+Evidence: `C:\Temp\JOBCARD-E2E-20261218-1745\Evidence\invoice-docx-download-retest.json`, `register-xlsx-download-retest.json`, `export-download-accessibility-retest.json`, `pdf-export-failure.json`, `DOCX-EXTRACT` and `XLSX-EXTRACT`.

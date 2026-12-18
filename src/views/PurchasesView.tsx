@@ -9,6 +9,7 @@ import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
 import { useConfirmAction } from '../hooks/useConfirmAction.tsx';
 import { usePromptForm } from '../hooks/usePromptForm.tsx';
+import { downloadBlob } from '../utils/download.ts';
 
 const keyFor = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
 const emptyLine = (): PurchaseLineInput => ({ description: '', quantity: 1, unitCostCents: 0, markupPercent: 8, weightGrams: 0, notes: '' });
@@ -49,14 +50,7 @@ function addDays(date: string, days: number) {
 }
 
 function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
+  downloadBlob(blob, filename);
 }
 
 export const PurchasesView: React.FC = () => {
