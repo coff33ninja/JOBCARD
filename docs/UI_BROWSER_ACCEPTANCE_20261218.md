@@ -89,3 +89,19 @@ Verification on 2026-12-18:
 - `git diff --check`: passed.
 
 This source and automated-test evidence does not replace a real browser walkthrough of every confirmation and financial form, including cancellation paths and assistive-technology announcements.
+
+## Additional isolated Edge UI acceptance (2026-12-18)
+
+A separate Vite/Edge run used the default in-memory MockApi, not the configured database or Cloudflare endpoint. It was served only on loopback port 18091 and controlled through a temporary headless Edge profile.
+
+Verified:
+- Catalogue at 390px, 768px and 1440px; Purchases at 390px. Document/body widths did not exceed the viewport. No page-level horizontal overflow was found.
+- Catalogue category management displayed all six seeded categories and the 60 service entries. A no-data supplier screen and the Purchases no-orders/no-returns empty states displayed explanatory messages rather than blank panels.
+- Supplier creation succeeded. Archive opened the accessible alert dialog; Cancel closed it without changing the supplier; confirming Archive updated the record to archived and exposed Restore.
+- Category rename opened the accessible labelled form with focus on the input. Escape cancelled without changing the category. A rename succeeded and was then reverted to the original label.
+- A draft invoice was created from the editor with an existing seeded client, reference, scope and a R1,800 line. Save Draft opened its detail view; Issue required a confirmation and then assigned permanent sequence INV-2026-009.
+- Invoice payment validation rejected R2,000 against a R1,800 balance with a visible role=alert. A R500 partial payment and R1,300 final payment settled the invoice.
+- A R600 refund against the original R500 payment was rejected. A R200 partial refund succeeded, recorded the reason in refund history, and correctly restored R200 to the invoice balance.
+- Procurement: created a synthetic supplier and PO-2026-001 for two 1 TB NVMe SSDs at R900 each; placed the order through its confirmation dialog; received both units; recorded supplier invoice SUP-INV-001 for R1,800 plus R270 VAT; reconciled two billed units to the PO, showing R0.00 unit-cost variance.
+
+This pass did not cover supplier payment allocation/reversal, credit notes, invoice void, courier dispatch, file attachment upload/download, or the full customer job-card lifecycle. Those remain open in Stage 2/3. All data was in MockApi memory. The temporary Vite and Edge processes were stopped; ports 18091 and 19222 have no remaining listeners. Port 8080 was not listening and was not changed. No live database, Cloudflare setting, DNS record or tunnel configuration was modified.
