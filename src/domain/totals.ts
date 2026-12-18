@@ -1,5 +1,7 @@
 import { Cents, LineItem, Payment } from '../api/types.ts';
 
+import { paidSum } from './payments.ts';
+
 export function calculateLineTotal(qty: number, unitPriceCents: Cents): Cents {
   return Math.round(qty * unitPriceCents);
 }
@@ -24,7 +26,7 @@ export function calculateTotals(
 
   const taxCents = Math.round(subtotalCents * taxRate);
   const totalCents = subtotalCents + taxCents;
-  const paidCents = payments.reduce((acc, p) => acc + p.amountCents, 0);
+  const paidCents = paidSum(payments);
   const balanceCents = totalCents - paidCents;
 
   return {

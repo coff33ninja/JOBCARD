@@ -76,3 +76,7 @@ Response:
 
 ## Used by
 Document View payment dialog.
+
+## Refunds and reversals
+
+Recorded payments remain immutable. A partial or full refund is recorded separately through `POST /documents/{id}/payments/{paymentId}/reversals` using an idempotency key, refund date, positive amount and reason. The invoice's paid amount is the original payment total less cumulative reversals. The response exposes `reversedCents` and the reversal history on each payment. Refunds restore the invoice balance and can move an invoice from `paid` back to `partially_paid` or `sent`; a later payment can settle it again. See `docs/api/documents/payment-reversals.md` for the reversal contract.

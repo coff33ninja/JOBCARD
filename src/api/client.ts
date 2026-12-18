@@ -65,6 +65,7 @@ import {
   SupplierCreditNoteInput,
   SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
   SupplierReturnDispatch, SupplierReturnDispatchInput, SupplierReturnDispatchStatus, SupplierReturnDispatchProof, SupplierReturnDispatchProofType,
+  PaymentReversalInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -234,6 +235,7 @@ export interface ApiClient {
   listQuotationRevisions(id: string): Promise<DocumentRevision[]>;
   issueDocument(id: string, issueDate?: ISODate): Promise<Doc>;
   addPayment(id: string, input: AddPaymentInput): Promise<Doc>;
+  reversePayment(id:string,paymentId:string,input:PaymentReversalInput,idempotencyKey:string):Promise<Doc>;
   listPaymentProofs(paymentId: string): Promise<PaymentProof[]>;
   uploadPaymentProof(paymentId: string, file: File): Promise<PaymentProof>;
   getPaymentProofFile(id: string): Promise<Blob>;

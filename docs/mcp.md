@@ -55,6 +55,7 @@ Example:
 | `update_quotation_revision` | Revise an open issued quotation while preserving its previous version | **yes** |
 | `issue_document` | Assign the permanent number and lock the document | **yes** |
 | `add_payment` | Record a payment against an issued invoice; payments cannot be deleted | **yes** |
+| `reverse_payment` | Refund part or all of one recorded invoice payment; refund history is permanent | **yes** |
 | `convert_quotation` | Create a draft invoice and mark the source quotation converted | **yes** |
 | `update_status` | Accept/decline, update job-card progress, or cancel | only when cancelling |
 | `set_follow_up` | Set or clear a reminder date on an issued invoice | no |

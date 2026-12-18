@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+v+"/documents/{id}/issue", s.issue)
 	mux.HandleFunc("POST "+v+"/documents/{id}/follow-up", s.setFollowUp)
 	mux.HandleFunc("POST "+v+"/documents/{id}/payments", s.addPayment)
+	mux.HandleFunc("POST "+v+"/documents/{id}/payments/{paymentId}/reversals", s.reversePayment)
 	mux.HandleFunc("GET "+v+"/payments/{id}/proofs", s.listPaymentProofs)
 	mux.HandleFunc("POST "+v+"/payments/{id}/proofs", s.uploadPaymentProof)
 	mux.HandleFunc("GET "+v+"/payment-proofs/{id}/file", s.downloadPaymentProof)
@@ -526,6 +527,21 @@ func (s *Server) addPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, d)
+}
+
+func (s *Server) reversePayment(w http.ResponseWriter, r *http.Request) {
+	var in core.PaymentReversalInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	doc, err := s.Svc.ReversePayment(r.PathValue("id"), r.PathValue("paymentId"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, doc)
 }
 
 func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {

@@ -700,6 +700,14 @@ export const ENDPOINTS: EndpointDefinition[] = [
     summary: 'Record a payment for an invoice',
   },
   {
+    method: 'POST',
+    path: '/documents/:id/payments/:paymentId/reversals',
+    clientMethod: 'reversePayment',
+    mcpTool: 'reverse_payment',
+    doc: 'docs/api/documents/payment-reversals.md',
+    summary: 'Record a partial or full refund against a recorded invoice payment',
+  },
+  {
     method: 'GET',
     path: '/payments/:id/proofs',
     clientMethod: 'listPaymentProofs',

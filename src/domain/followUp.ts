@@ -1,4 +1,5 @@
 import { Doc, ISODate } from '../api/types.ts';
+import { paidSum } from './payments.ts';
 
 export type FollowUpState = 'none' | 'scheduled' | 'due';
 
@@ -15,7 +16,7 @@ export function canSetFollowUp(doc: Pick<Doc, 'type' | 'number' | 'status'>): bo
  */
 export function followUpState(doc: FollowUpDoc, today: ISODate): FollowUpState {
   if (!canSetFollowUp(doc) || !doc.followUpDate) return 'none';
-  const paid = (doc.payments || []).reduce((sum, p) => sum + p.amountCents, 0);
+  const paid = paidSum(doc.payments);
   if (doc.totalCents - paid <= 0) return 'none';
   return doc.followUpDate <= today ? 'due' : 'scheduled';
 }

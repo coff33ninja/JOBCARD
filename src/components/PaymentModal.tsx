@@ -3,6 +3,7 @@ import { X, CreditCard, AlertCircle } from 'lucide-react';
 import { Doc, Cents } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
+import { paidSum } from '../domain/payments.ts';
 
 export interface PaymentModalProps {
   isOpen: boolean;
@@ -45,7 +46,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   if (!isOpen) return null;
 
-  const currentPaid = (doc.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+  const currentPaid = paidSum(doc.payments);
   const balanceCents = doc.totalCents - currentPaid;
 
   const handleSubmit = async (e: React.FormEvent) => {

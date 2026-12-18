@@ -807,6 +807,26 @@ func (s *Service) attach(q queryer, docs []domain.Doc) error {
 	}
 	rows.Close()
 
+	reversals := map[string][]domain.PaymentReversal{}
+	reversalRows, err := q.Query("SELECT id,payment_id,date,amount_cents,reason,created_at FROM payment_reversals ORDER BY date,rowid")
+	if err != nil {
+		return err
+	}
+	for reversalRows.Next() {
+		var reversal domain.PaymentReversal
+		var paymentID string
+		if err := reversalRows.Scan(&reversal.ID, &paymentID, &reversal.Date, &reversal.AmountCents, &reversal.Reason, &reversal.CreatedAt); err != nil {
+			reversalRows.Close()
+			return err
+		}
+		reversals[paymentID] = append(reversals[paymentID], reversal)
+	}
+	if err := reversalRows.Err(); err != nil {
+		reversalRows.Close()
+		return err
+	}
+	reversalRows.Close()
+
 	proofs := map[string][]domain.PaymentProof{}
 	proofRows, err := q.Query(`SELECT id,payment_id,original_filename,storage_path,mime_type,size_bytes,sha256,uploaded_at FROM payment_proofs ORDER BY uploaded_at,rowid`)
 	if err != nil {
@@ -847,6 +867,13 @@ func (s *Service) attach(q queryer, docs []domain.Doc) error {
 				p[j].Proofs = proofs[p[j].ID]
 				if p[j].Proofs == nil {
 					p[j].Proofs = []domain.PaymentProof{}
+				}
+				p[j].Reversals = reversals[p[j].ID]
+				if p[j].Reversals == nil {
+					p[j].Reversals = []domain.PaymentReversal{}
+				}
+				for _, reversal := range p[j].Reversals {
+					p[j].ReversedCents += reversal.AmountCents
 				}
 			}
 			docs[i].Payments = p
@@ -1960,6 +1987,105 @@ func (s *Service) AddPayment(id string, in PaymentInput) (domain.Doc, error) {
 		return d, err
 	}
 	return s.GetDocument(id)
+}
+
+type PaymentReversalInput struct {
+	Date           string `json:"date"`
+	AmountCents    int64  `json:"amountCents"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"-"`
+}
+
+func (s *Service) ReversePayment(documentID, paymentID string, in PaymentReversalInput) (domain.Doc, error) {
+	documentID = strings.TrimSpace(documentID)
+	paymentID = strings.TrimSpace(paymentID)
+	in.Date = strings.TrimSpace(in.Date)
+	in.Reason = strings.TrimSpace(in.Reason)
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if documentID == "" || paymentID == "" || !domain.ValidDate(in.Date) || in.Date > s.Today() || in.AmountCents <= 0 || in.Reason == "" || len(in.Reason) > 1000 || key == "" || key != in.IdempotencyKey || !validIdempotencyKey(key) {
+		return domain.Doc{}, invalid("A valid reversal date, positive amount, reason and Idempotency-Key are required", map[string]string{"date": "Must be a valid date no later than today", "amountCents": "Must be greater than zero", "reason": "Required; maximum 1,000 characters", "idempotencyKey": "Invalid"})
+	}
+	payload, _ := json.Marshal(struct {
+		DocumentID  string `json:"documentId"`
+		PaymentID   string `json:"paymentId"`
+		Date        string `json:"date"`
+		AmountCents int64  `json:"amountCents"`
+		Reason      string `json:"reason"`
+	}{documentID, paymentID, in.Date, in.AmountCents, in.Reason})
+	sum := sha256.Sum256(payload)
+	fingerprint := hex.EncodeToString(sum[:])
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return domain.Doc{}, err
+	}
+	defer tx.Rollback()
+	var existingFingerprint, existingDocumentID string
+	err = tx.QueryRow("SELECT request_fingerprint,document_id FROM payment_reversals WHERE idempotency_key=?", key).Scan(&existingFingerprint, &existingDocumentID)
+	if err == nil {
+		if existingFingerprint != fingerprint || existingDocumentID != documentID {
+			return domain.Doc{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different payment reversal")
+		}
+		doc, err := s.getDoc(tx, documentID)
+		if err != nil {
+			return domain.Doc{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return domain.Doc{}, err
+		}
+		return doc, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return domain.Doc{}, err
+	}
+	doc, err := s.getDoc(tx, documentID)
+	if err != nil {
+		return domain.Doc{}, err
+	}
+	if doc.Type != "invoice" || doc.Number == nil || doc.Status == "cancelled" {
+		return domain.Doc{}, appErr(http.StatusConflict, "INVALID_STATE", "Refunds can only be recorded against issued, non-cancelled invoices")
+	}
+	var payment *domain.Payment
+	for i := range doc.Payments {
+		if doc.Payments[i].ID == paymentID {
+			payment = &doc.Payments[i]
+			break
+		}
+	}
+	if payment == nil {
+		return domain.Doc{}, notFound("Invoice payment", paymentID)
+	}
+	if in.Date < payment.Date {
+		return domain.Doc{}, invalid("A refund cannot be dated before its original payment", map[string]string{"date": "Cannot precede the original payment date"})
+	}
+	remaining := payment.AmountCents - payment.ReversedCents
+	if in.AmountCents > remaining {
+		return domain.Doc{}, appErr(http.StatusUnprocessableEntity, "REVERSAL_EXCEEDS_PAYMENT", fmt.Sprintf("Refund of %d cents exceeds the unreversed payment balance of %d cents", in.AmountCents, remaining))
+	}
+	now := nowISO()
+	reversalID := newID("pay-reversal")
+	if _, err := tx.Exec("INSERT INTO payment_reversals(id,payment_id,document_id,date,amount_cents,reason,idempotency_key,request_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?,?)", reversalID, paymentID, documentID, in.Date, in.AmountCents, in.Reason, key, fingerprint, now); err != nil {
+		return domain.Doc{}, err
+	}
+	netPaid := domain.PaidSum(doc.Payments) - in.AmountCents
+	if netPaid <= 0 {
+		doc.Status = "sent"
+	} else if netPaid >= doc.TotalCents {
+		doc.Status = "paid"
+	} else {
+		doc.Status = "partially_paid"
+	}
+	doc.UpdatedAt = now
+	if err := updateDoc(tx, &doc); err != nil {
+		return domain.Doc{}, err
+	}
+	detail, _ := json.Marshal(map[string]any{"paymentId": paymentID, "amountCents": in.AmountCents, "date": in.Date, "reason": in.Reason})
+	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "client_payment_reversed", reversalID, string(detail)); err != nil {
+		return domain.Doc{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Doc{}, err
+	}
+	return s.GetDocument(documentID)
 }
 
 func (s *Service) SetStatus(id, status string) (domain.Doc, error) {

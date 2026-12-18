@@ -414,6 +414,25 @@ func (s *Server) tools() []tool {
 				return requestActionApproval(svc, "add_payment", in.ID,
 					fmt.Sprintf("Record payment of R%d.%02d against %s", in.AmountCents/100, in.AmountCents%100, approvalDocumentSummary(svc, "", in.ID)), a)
 			}},
+		{Name: "reverse_payment", Description: "PERMANENT FINANCIAL ACTION. Request app approval to record a partial or full refund against one original invoice payment. Refunds are append-only and cannot be deleted. After approval, execute the returned ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Invoice ID"), "paymentId": str("Original payment ID"), "date": str("Refund date YYYY-MM-DD"), "amountCents": integer("Refund amount in cents, greater than 0"), "reason": str("Required refund reason"), "idempotencyKey": str("Stable 8-128 character retry key")}, "id", "paymentId", "date", "amountCents", "reason", "idempotencyKey"),
+			Run: func(a json.RawMessage) (any, error) {
+				var in struct {
+					ID             string `json:"id"`
+					PaymentID      string `json:"paymentId"`
+					Date           string `json:"date"`
+					AmountCents    int64  `json:"amountCents"`
+					Reason         string `json:"reason"`
+					IdempotencyKey string `json:"idempotencyKey"`
+				}
+				if err := decode(a, &in); err != nil {
+					return nil, err
+				}
+				if in.AmountCents <= 0 || in.IdempotencyKey == "" {
+					return nil, fmt.Errorf("positive refund amount and idempotencyKey are required")
+				}
+				return requestActionApproval(svc, "reverse_payment", in.ID, fmt.Sprintf("Refund R%d.%02d from invoice payment: %s", in.AmountCents/100, in.AmountCents%100, approvalDocumentSummary(svc, "", in.ID)), a)
+			}},
 		{Name: "update_status", Description: "Change a document's status. Cancellation creates a pending app approval request; after the user approves, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status")}, "id", "status"),
 			Run: func(a json.RawMessage) (any, error) {
@@ -691,6 +710,19 @@ func (s *Server) executeApprovedAction(id string) (any, error) {
 		err = decode(a.Payload, &in)
 		if err == nil {
 			result, err = s.Svc.AddPayment(in.ID, in.PaymentInput)
+		}
+	case "reverse_payment":
+		var in struct {
+			ID             string `json:"id"`
+			PaymentID      string `json:"paymentId"`
+			Date           string `json:"date"`
+			AmountCents    int64  `json:"amountCents"`
+			Reason         string `json:"reason"`
+			IdempotencyKey string `json:"idempotencyKey"`
+		}
+		err = decode(a.Payload, &in)
+		if err == nil {
+			result, err = s.Svc.ReversePayment(in.ID, in.PaymentID, core.PaymentReversalInput{Date: in.Date, AmountCents: in.AmountCents, Reason: in.Reason, IdempotencyKey: in.IdempotencyKey})
 		}
 	case "cancel_document":
 		var in struct {

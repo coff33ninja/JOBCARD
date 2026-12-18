@@ -12,6 +12,7 @@ These actions create an immutable pending request. The JobCard user must inspect
 | `allocate_stock` | Inventory / financial | Reduces available stock and allocates cost to a client's draft invoice. |
 | `issue_document` | Externally consequential | Assigns a permanent JC/QUO/INV number and locks the document. |
 | `add_payment` | Financial / irreversible | Records a payment that cannot be deleted. |
+| `reverse_payment` | Financial / irreversible | Records a partial or full refund against one original payment; refunds are append-only and require explicit app approval. |
 | `convert_quotation` | Financial / workflow | Creates an invoice and changes the quotation's lifecycle state. |
 | `update_status` to `cancelled` | Destructive / externally consequential | Cancels an issued business document. Other allowed status changes remain ordinary audited writes. |
 | `update_quotation_revision` | Financial / externally consequential | Changes an issued quotation while preserving revision history. |

@@ -299,6 +299,32 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
   });
 
 
+  test(`[${name}] Client payment refunds are partial, idempotent and restore invoice balance`,async()=>{
+    const api=createClient();
+    const client=(await api.listClients())[0];
+    const draft=await api.createDraft({type:'invoice',clientId:client.id,reference:'Payment refund test',lines:[{description:'Repair',qty:1,unitPriceCents:100000,totalCents:100000}]});
+    const issued=await api.issueDocument(draft.id,'2026-11-08');
+    const paid=await api.addPayment(issued.id,{date:'2026-11-08',amountCents:100000,method:'EFT',reference:'REFUND-ORIGINAL'});
+    const paymentId=paid.payments[0].id;
+    const firstInput={date:'2026-11-08',amountCents:25000,reason:'Part returned'};
+    const partial=await api.reversePayment(issued.id,paymentId,firstInput,'contract-refund-key-001');
+    assert.equal(partial.status,'partially_paid');
+    assert.equal(partial.payments[0].reversedCents,25000);
+    assert.equal(partial.payments[0].reversals?.length,1);
+    assert.equal(partial.payments.reduce((sum,p)=>sum+p.amountCents-(p.reversedCents||0),0),75000);
+    const replay=await api.reversePayment(issued.id,paymentId,firstInput,'contract-refund-key-001');
+    assert.equal(replay.payments[0].reversals?.length,1);
+    await assert.rejects(()=>api.reversePayment(issued.id,paymentId,{...firstInput,amountCents:20000},'contract-refund-key-001'),(err:unknown)=>err instanceof ApiError&&err.status===409);
+    await assert.rejects(()=>api.reversePayment(issued.id,paymentId,{...firstInput,amountCents:75001},'contract-refund-key-002'),(err:unknown)=>err instanceof ApiError&&err.status===422);
+    const full=await api.reversePayment(issued.id,paymentId,{date:'2026-11-08',amountCents:75000,reason:'Remaining amount refunded'},'contract-refund-key-003');
+    assert.equal(full.status,'sent');
+    assert.equal(full.payments[0].reversedCents,100000);
+    assert.equal(full.payments[0].reversals?.length,2);
+    assert.equal(full.payments.reduce((sum,p)=>sum+p.amountCents-(p.reversedCents||0),0),0);
+    const repaid=await api.addPayment(issued.id,{date:'2026-11-09',amountCents:100000,method:'Card',reference:'REPAID'});
+    assert.equal(repaid.status,'paid');
+  });
+
   test(`[${name}] Payment proof upload, listing and retrieval`, async () => {
     const api = createClient();
     const client = (await api.listClients())[0];

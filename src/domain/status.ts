@@ -1,5 +1,6 @@
 import { Doc, ISODate, Payment } from '../api/types.ts';
 import { daysBetween } from './dates.ts';
+import { paidSum } from './payments.ts';
 
 export function deriveInvoiceStatus(
   invoice: Pick<Doc, 'status' | 'number' | 'totalCents' | 'payments' | 'dueDate'>,
@@ -11,7 +12,7 @@ export function deriveInvoiceStatus(
   if (invoice.status === 'draft' || !invoice.number) return 'draft';
 
   const total = invoice.totalCents;
-  const paid = (invoice.payments || []).reduce((acc: number, p: Payment) => acc + p.amountCents, 0);
+  const paid = paidSum(invoice.payments);
   const balance = total - paid;
   const isPastDue = invoice.dueDate ? daysBetween(invoice.dueDate, today) > 0 : false;
 

@@ -4,6 +4,7 @@ import { StampBadge } from './StampBadge.tsx';
 import { stampFor } from '../domain/stamps.ts';
 import { formatCents } from '../domain/money.ts';
 import { getTodayISO } from '../domain/dates.ts';
+import { paidSum } from '../domain/payments.ts';
 import { relatedDocumentLabel } from '../domain/documentLabels.ts';
 
 export interface DocumentPreviewProps {
@@ -39,7 +40,7 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
   const clientEmail = client?.email || '';
   const clientAddress = client?.address || '';
 
-  const totalPayments = (doc.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+  const totalPayments = paidSum(doc.payments);
   const balanceCents = doc.totalCents - totalPayments;
   const isVatVendor = (settings?.taxRate || 0) > 0;
 

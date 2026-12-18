@@ -67,6 +67,7 @@ import {
   SupplierCreditNoteInput,
   SupplierReturn, SupplierReturnInput, SupplierReturnStatus, SupplierReturnCreditInput,
   SupplierReturnDispatch, SupplierReturnDispatchInput, SupplierReturnDispatchStatus, SupplierReturnDispatchProof, SupplierReturnDispatchProofType,
+  PaymentReversalInput,
   SupplierInvoiceDocument,
   SupplierPaymentProof,
   Contract,
@@ -110,13 +111,16 @@ const PaymentProofSchema = z.object({
   id: z.string(), paymentId: z.string(), originalFilename: z.string(), mimeType: z.string(),
   sizeBytes: z.number(), sha256: z.string(), uploadedAt: z.string(),
 });
+const PaymentReversalSchema=z.object({id:z.string(),date:z.string(),amountCents:z.number(),reason:z.string(),createdAt:z.string()});
 const PaymentSchema = z.object({
   id: z.string(),
   date: z.string(),
   amountCents: z.number(),
+  reversedCents:z.number().default(0),
   method: z.string(),
   reference: z.string(),
   proofs: z.array(PaymentProofSchema).default([]),
+  reversals:z.array(PaymentReversalSchema).default([]),
 });
 
 const WorkItemSchema = z.object({
@@ -1120,6 +1124,10 @@ export class HttpApi implements ApiClient {
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
       body: JSON.stringify(payment),
     }, DocSchema);
+  }
+
+  async reversePayment(id:string,paymentId:string,input:PaymentReversalInput,idempotencyKey:string):Promise<Doc>{
+    return this.request(`/documents/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reversals`,{method:'POST',headers:{'Idempotency-Key':idempotencyKey},body:JSON.stringify(input)},DocSchema);
   }
 
   async listPaymentProofs(paymentId: string): Promise<PaymentProof[]> {

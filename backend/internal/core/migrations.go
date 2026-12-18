@@ -199,6 +199,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "supplier_return_courier_dispatch_and_proofs",
 		Apply:   migrateSupplierReturnCourierDispatch,
 	},
+	{
+		Version: 38,
+		Name:    "client_payment_reversals",
+		Apply:   migrateClientPaymentReversals,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -907,7 +912,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS action_approvals_validate_insert
 BEFORE INSERT ON action_approvals
 WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
- OR NEW.action IS NULL OR NEW.action NOT IN ('allocate_stock','create_stock_intake','archive_draft','restore_draft','delete_draft','update_quotation_revision','issue_document','add_payment','cancel_document','convert_quotation')
+ OR NEW.action IS NULL OR NEW.action NOT IN ('allocate_stock','create_stock_intake','archive_draft','restore_draft','delete_draft','update_quotation_revision','issue_document','add_payment','reverse_payment','cancel_document','convert_quotation')
  OR NEW.target_id IS NULL OR LENGTH(TRIM(NEW.target_id))=0
  OR NEW.summary IS NULL OR LENGTH(TRIM(NEW.summary))=0
  OR NEW.payload IS NULL OR LENGTH(TRIM(NEW.payload))=0
@@ -3717,6 +3722,67 @@ BEGIN SELECT RAISE(ABORT,'supplier return cannot be dispatched before courier co
 `)
 	if err != nil {
 		return fmt.Errorf("create supplier return courier dispatch and proof schema: %w", err)
+	}
+	return nil
+}
+
+func migrateClientPaymentReversals(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS payment_reversals(
+  id TEXT PRIMARY KEY,
+  payment_id TEXT NOT NULL REFERENCES payments(id) ON DELETE RESTRICT,
+  document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE RESTRICT,
+  date TEXT NOT NULL CHECK(date(date) IS NOT NULL AND date(date)=date),
+  amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+  reason TEXT NOT NULL CHECK(LENGTH(TRIM(reason)) BETWEEN 1 AND 1000),
+  idempotency_key TEXT NOT NULL UNIQUE CHECK(LENGTH(idempotency_key) BETWEEN 8 AND 128),
+  request_fingerprint TEXT NOT NULL CHECK(LENGTH(request_fingerprint)=64),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payment_reversals_payment ON payment_reversals(payment_id,date,created_at);
+CREATE INDEX IF NOT EXISTS idx_payment_reversals_document ON payment_reversals(document_id,date,created_at);
+
+DROP TRIGGER IF EXISTS payments_validate_insert;
+CREATE TRIGGER payments_validate_insert
+BEFORE INSERT ON payments
+WHEN NEW.amount_cents <= 0
+  OR NOT EXISTS (SELECT 1 FROM documents WHERE id=NEW.document_id AND type='invoice' AND number IS NOT NULL AND status<>'cancelled')
+  OR NEW.amount_cents + COALESCE((SELECT SUM(amount_cents) FROM payments WHERE document_id=NEW.document_id AND amount_cents>0),0)
+     - COALESCE((SELECT SUM(r.amount_cents) FROM payment_reversals r WHERE r.document_id=NEW.document_id),0)
+     > COALESCE((SELECT total_cents FROM documents WHERE id=NEW.document_id),-1)
+BEGIN SELECT RAISE(ABORT,'payment must be positive, within net invoice balance, and belong to an issued invoice'); END;
+
+CREATE TRIGGER IF NOT EXISTS payment_reversals_validate_insert
+BEFORE INSERT ON payment_reversals
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0 OR NEW.amount_cents<=0
+ OR LENGTH(TRIM(NEW.reason)) NOT BETWEEN 1 AND 1000
+ OR NEW.idempotency_key IS NULL OR LENGTH(NEW.idempotency_key) NOT BETWEEN 8 AND 128
+ OR NEW.request_fingerprint IS NULL OR LENGTH(NEW.request_fingerprint)<>64
+ OR date(NEW.date) IS NULL OR date(NEW.date)<>NEW.date
+ OR NOT EXISTS(SELECT 1 FROM payments p JOIN documents d ON d.id=p.document_id WHERE p.id=NEW.payment_id AND p.document_id=NEW.document_id AND d.type='invoice' AND d.number IS NOT NULL AND d.status<>'cancelled' AND date(NEW.date)>=date(p.date))
+ OR NEW.amount_cents + COALESCE((SELECT SUM(amount_cents) FROM payment_reversals WHERE payment_id=NEW.payment_id),0)
+    > COALESCE((SELECT amount_cents FROM payments WHERE id=NEW.payment_id),0)
+BEGIN SELECT RAISE(ABORT,'payment reversal must be positive, dated after payment, within the original payment and linked to an issued invoice'); END;
+CREATE TRIGGER IF NOT EXISTS payment_reversals_immutable_update BEFORE UPDATE ON payment_reversals BEGIN SELECT RAISE(ABORT,'payment reversals are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS payment_reversals_immutable_delete BEFORE DELETE ON payment_reversals BEGIN SELECT RAISE(ABORT,'payment reversals are append-only'); END;
+
+DROP TRIGGER IF EXISTS action_approvals_validate_insert;
+CREATE TRIGGER action_approvals_validate_insert
+BEFORE INSERT ON action_approvals
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.action IS NULL OR NEW.action NOT IN ('allocate_stock','create_stock_intake','archive_draft','restore_draft','delete_draft','update_quotation_revision','issue_document','add_payment','reverse_payment','cancel_document','convert_quotation')
+ OR NEW.target_id IS NULL OR LENGTH(TRIM(NEW.target_id))=0
+ OR NEW.summary IS NULL OR LENGTH(TRIM(NEW.summary))=0
+ OR NEW.payload IS NULL OR LENGTH(TRIM(NEW.payload))=0
+ OR NEW.target_hash IS NULL OR LENGTH(NEW.target_hash)<>64
+ OR NEW.target_snapshot IS NULL OR LENGTH(TRIM(NEW.target_snapshot))=0
+ OR NEW.status IS NULL OR NEW.status<>'pending'
+ OR NEW.created_at IS NULL OR LENGTH(TRIM(NEW.created_at))=0
+ OR NEW.expires_at IS NULL OR LENGTH(TRIM(NEW.expires_at))=0
+BEGIN SELECT RAISE(ABORT,'invalid action approval request'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create client payment reversal ledger: %w", err)
 	}
 	return nil
 }

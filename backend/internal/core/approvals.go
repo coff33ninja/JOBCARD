@@ -42,7 +42,7 @@ type ActionApprovalReconciliation struct {
 var approvalActions = map[string]bool{
 	"allocate_stock": true, "create_stock_intake": true, "archive_draft": true, "restore_draft": true,
 	"delete_draft": true, "update_quotation_revision": true, "issue_document": true,
-	"add_payment": true, "cancel_document": true, "convert_quotation": true,
+	"add_payment": true, "reverse_payment": true, "cancel_document": true, "convert_quotation": true,
 }
 
 // approvalFingerprint captures the live record state that the user is approving.

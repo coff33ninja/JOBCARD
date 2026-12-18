@@ -113,13 +113,17 @@ export interface PaymentProof {
   sizeBytes: number; sha256: string; uploadedAt: string;
 }
 
+export interface PaymentReversal { id:string; date:ISODate; amountCents:Cents; reason:string; createdAt:string; }
+export interface PaymentReversalInput { date:ISODate; amountCents:Cents; reason:string; }
 export interface Payment {
   id: string;
   date: ISODate;
   amountCents: Cents;
+  reversedCents?: Cents;
   method: string;
   reference: string;
   proofs?: PaymentProof[];
+  reversals?: PaymentReversal[];
 }
 
 export type DocType = "quotation" | "invoice" | "jobcard";

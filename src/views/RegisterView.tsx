@@ -12,6 +12,7 @@ import {
 import { Doc, DocType, Client } from '../api/types.ts';
 import { StatusPill } from '../components/StatusPill.tsx';
 import { formatCents } from '../domain/money.ts';
+import { paidSum } from '../domain/payments.ts';
 import { calculateDaysOverdue, getTodayISO } from '../domain/dates.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus } from '../domain/status.ts';
 import { getApiClient } from '../api/factory.ts';
@@ -345,7 +346,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {filteredDocs.map((doc) => {
                   const clientName = clientMap.get(doc.clientId) || 'Unknown Client';
-                  const totalPaid = (doc.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+                  const totalPaid = paidSum(doc.payments);
                   const balance = doc.totalCents - totalPaid;
 
                   const derivedStatus = doc.type === 'invoice'

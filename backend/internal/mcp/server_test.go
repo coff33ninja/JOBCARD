@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"jobcard/internal/core"
+	"jobcard/internal/domain"
 	"jobcard/internal/export"
 )
 
@@ -103,7 +104,7 @@ func TestToolsListMatchesRegistryAndHidesSettingsWrite(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"list_clients", "list_stock_items", "create_stock_intake", "allocate_stock", "list_archived_clients", "find_duplicate_clients", "create_client", "update_client", "archive_client", "restore_client", "list_documents", "get_document", "create_draft", "update_draft",
-		"issue_document", "set_follow_up", "add_payment", "update_status", "convert_quotation", "export_document", "reveal_folder", "get_dashboard",
+		"issue_document", "set_follow_up", "add_payment", "reverse_payment", "update_status", "convert_quotation", "export_document", "reveal_folder", "get_dashboard",
 		"get_settings", "get_storage", "get_capabilities", "export_register_spreadsheet", "get_audit_log"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
@@ -482,7 +483,31 @@ func TestDraftThenConfirmedIssueAndPayment(t *testing.T) {
 		t.Fatalf("approved payment: %v %s", isErr, text)
 	}
 
-	text, isErr = call(t, s, 8, "update_status", map[string]any{"id": d.ID, "status": "cancelled"})
+	paidDoc, err := s.Svc.GetDocument(d.ID)
+	if err != nil || len(paidDoc.Payments) != 1 {
+		t.Fatalf("read payment before refund approval: %+v %v", paidDoc, err)
+	}
+	text, isErr = call(t, s, 7, "reverse_payment", map[string]any{"id": d.ID, "paymentId": paidDoc.Payments[0].ID, "date": "2026-11-08", "amountCents": 2500, "reason": "Customer refund", "idempotencyKey": "mcp-refund-key-001"})
+	if isErr {
+		t.Fatalf("refund approval request: %s", text)
+	}
+	var refundApproval approvalRequestResult
+	if err := json.Unmarshal([]byte(text), &refundApproval); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Svc.DecideActionApproval(refundApproval.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = call(t, s, 8, "execute_approved_action", map[string]any{"approvalId": refundApproval.ApprovalID})
+	if isErr || !strings.Contains(text, "client_payment_reversed") && !strings.Contains(text, "reversedCents") {
+		t.Fatalf("approved payment refund: %v %s", isErr, text)
+	}
+	refundedDoc, err := s.Svc.GetDocument(d.ID)
+	if err != nil || domain.PaidSum(refundedDoc.Payments) != 7500 || len(refundedDoc.Payments[0].Reversals) != 1 {
+		t.Fatalf("approved refund did not apply exactly once: %+v %v", refundedDoc, err)
+	}
+
+	text, isErr = call(t, s, 9, "update_status", map[string]any{"id": d.ID, "status": "cancelled"})
 	if isErr {
 		t.Fatalf("cancel request: %s", text)
 	}
@@ -531,7 +556,7 @@ func TestEveryMCPWriteToolIsAuditedAndRiskDocumented(t *testing.T) {
 	approvalGated := map[string]bool{
 		"create_stock_intake": true, "allocate_stock": true, "archive_draft": true,
 		"restore_draft": true, "delete_draft": true, "update_quotation_revision": true,
-		"issue_document": true, "add_payment": true, "convert_quotation": true,
+		"issue_document": true, "add_payment": true, "reverse_payment": true, "convert_quotation": true,
 		"update_status": true, "execute_approved_action": true,
 	}
 	for _, tool := range s.tools() {

@@ -15,14 +15,15 @@ import {
   Upload,
   Eye,
 } from 'lucide-react';
-import { Doc, Client, Settings, Capabilities, DocumentRevision, PaymentProof } from '../api/types.ts';
+import { Doc, Client, Settings, Capabilities, DocumentRevision, PaymentProof, Payment } from '../api/types.ts';
 import { DocumentPreview } from '../components/DocumentPreview.tsx';
 import { ExportMenu } from '../components/ExportMenu.tsx';
 import { PaymentModal } from '../components/PaymentModal.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { StatusPill } from '../components/StatusPill.tsx';
 import { FollowUpPanel } from '../components/FollowUpPanel.tsx';
-import { formatCents } from '../domain/money.ts';
+import { formatCents, parseRandsToCents } from '../domain/money.ts';
+import { paidSum } from '../domain/payments.ts';
 import { calculateDaysOverdue, getTodayISO } from '../domain/dates.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus } from '../domain/status.ts';
 import { relatedDocumentLabel } from '../domain/documentLabels.ts';
@@ -59,6 +60,10 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
   const [paymentProofError, setPaymentProofError] = useState<string | null>(null);
   const [paymentProofPreview, setPaymentProofPreview] = useState<{ url: string; mimeType: string; filename: string } | null>(null);
   const [paymentProofDownload, setPaymentProofDownload] = useState<{ proofId: string; url: string; filename: string } | null>(null);
+  const [paymentReversalDrafts,setPaymentReversalDrafts]=useState<Record<string,{date:string;amount:string;reason:string}>>({});
+  const [paymentReversalKeys,setPaymentReversalKeys]=useState<Record<string,{fingerprint:string;key:string}>>({});
+  const [paymentReversalError,setPaymentReversalError]=useState<string|null>(null);
+  const [paymentReversalSaving,setPaymentReversalSaving]=useState<string|null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
@@ -83,6 +88,34 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
   const api = getApiClient();
   useEffect(() => () => { if (paymentProofPreview) URL.revokeObjectURL(paymentProofPreview.url); }, [paymentProofPreview]);
   useEffect(() => () => { if (paymentProofDownload) URL.revokeObjectURL(paymentProofDownload.url); }, [paymentProofDownload]);
+
+  const beginPaymentReversal=(payment:Payment)=>{
+    const reversed=payment.reversedCents??(payment.reversals||[]).reduce((sum,row)=>sum+row.amountCents,0);
+    const remaining=Math.max(0,payment.amountCents-reversed);
+    setPaymentReversalError(null);
+    setPaymentReversalDrafts((current)=>({...current,[payment.id]:{date:getTodayISO(),amount:(remaining/100).toFixed(2),reason:''}}));
+  };
+
+  const submitPaymentReversal=async(paymentId:string)=>{
+    if(!doc)return;
+    const draft=paymentReversalDrafts[paymentId];
+    if(!draft)return;
+    const amountCents=parseRandsToCents(draft.amount);
+    const reason=draft.reason.trim();
+    if(!Number.isSafeInteger(amountCents)||amountCents<=0||!reason){setPaymentReversalError('Enter a valid refund amount and a reason.');return;}
+    const fingerprint=JSON.stringify({date:draft.date,amountCents,reason});
+    const previous=paymentReversalKeys[paymentId];
+    const key=previous?.fingerprint===fingerprint?previous.key:`payment-reversal-${Date.now()}-${Math.random().toString(36).slice(2,10)}`;
+    if(previous?.fingerprint!==fingerprint)setPaymentReversalKeys((current)=>({...current,[paymentId]:{fingerprint,key}}));
+    setPaymentReversalSaving(paymentId);setPaymentReversalError(null);
+    try{
+      const updated=await api.reversePayment(doc.id,paymentId,{date:draft.date,amountCents,reason},key);
+      setDoc(updated);
+      setPaymentReversalDrafts((current)=>{const next={...current};delete next[paymentId];return next;});
+      setPaymentReversalKeys((current)=>{const next={...current};delete next[paymentId];return next;});
+    }catch(err){setPaymentReversalError(err instanceof Error?err.message:'Could not record payment refund.');}
+    finally{setPaymentReversalSaving(null);}
+  };
 
   const uploadProofForPayment = async (paymentId: string, file: File) => {
     setPaymentProofUploading(paymentId); setPaymentProofError(null);
@@ -204,7 +237,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
 
   const isArchivedDraft = Boolean(doc.archivedAt);
   const isDraft = doc.number === null || doc.status === 'draft';
-  const totalPaid = (doc.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+  const totalPaid = paidSum(doc.payments);
   const balanceCents = doc.totalCents - totalPaid;
 
   const derivedStatus = doc.type === 'invoice'
@@ -652,6 +685,16 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
                         <input key={p.id + (paymentProofFiles[p.id]?.name || '')} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setPaymentProofFiles((current) => ({ ...current, [p.id]: event.target.files?.[0] || null }))} className="min-w-0 max-w-full text-[11px] file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1.5 file:font-semibold file:text-slate-700"/>
                         {paymentProofFiles[p.id] && <button type="button" onClick={() => void uploadProofForPayment(p.id, paymentProofFiles[p.id]!)} disabled={paymentProofUploading === p.id} className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"><Upload className="h-3 w-3"/>{paymentProofUploading === p.id ? 'Uploading…' : 'Attach proof'}</button>}
                       </div>
+                      {(p.reversedCents??(p.reversals||[]).reduce((sum,row)=>sum+row.amountCents,0))>0&&<p className="text-[11px] text-rose-700">Refunded: {formatCents(p.reversedCents??(p.reversals||[]).reduce((sum,row)=>sum+row.amountCents,0))} · Net received: {formatCents(p.amountCents-(p.reversedCents??(p.reversals||[]).reduce((sum,row)=>sum+row.amountCents,0)))}</p>}
+                      {(p.reversals||[]).length>0&&<div className="rounded-md bg-rose-50/70 p-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">Refund history</p>{p.reversals!.map((reversal)=><p key={reversal.id} className="text-[11px] text-rose-800">{reversal.date} · {formatCents(reversal.amountCents)} · {reversal.reason}</p>)}</div>}
+                      {doc.type==='invoice'&&doc.status!=='cancelled'&&p.amountCents>(p.reversedCents??(p.reversals||[]).reduce((sum,row)=>sum+row.amountCents,0))&&<button type="button" onClick={()=>beginPaymentReversal(p)} className="rounded border border-rose-200 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Refund / reverse payment</button>}
+                      {paymentReversalDrafts[p.id]&&<div className="grid gap-2 rounded-md border border-rose-200 bg-rose-50/50 p-3 sm:grid-cols-3">
+                        <label><span className="mb-1 block text-[10px] font-semibold text-slate-600">Refund date</span><input type="date" min={p.date} max={getTodayISO()} value={paymentReversalDrafts[p.id].date} onChange={(event)=>setPaymentReversalDrafts((current)=>({...current,[p.id]:{...current[p.id],date:event.target.value}}))} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"/></label>
+                        <label><span className="mb-1 block text-[10px] font-semibold text-slate-600">Amount (R)</span><input type="number" min="0.01" step="0.01" max={((p.amountCents-(p.reversedCents??(p.reversals||[]).reduce((sum,row)=>sum+row.amountCents,0)))/100).toFixed(2)} value={paymentReversalDrafts[p.id].amount} onChange={(event)=>setPaymentReversalDrafts((current)=>({...current,[p.id]:{...current[p.id],amount:event.target.value}}))} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"/></label>
+                        <label className="sm:col-span-3"><span className="mb-1 block text-[10px] font-semibold text-slate-600">Reason for refund / reversal *</span><textarea rows={2} maxLength={1000} value={paymentReversalDrafts[p.id].reason} onChange={(event)=>setPaymentReversalDrafts((current)=>({...current,[p.id]:{...current[p.id],reason:event.target.value}}))} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs" placeholder="Refund reason and supporting context…"/></label>
+                        {paymentReversalError&&<p role="alert" className="sm:col-span-3 text-[11px] text-rose-700">{paymentReversalError}</p>}
+                        <div className="flex flex-wrap gap-2 sm:col-span-3"><button type="button" onClick={()=>void submitPaymentReversal(p.id)} disabled={paymentReversalSaving===p.id} className="rounded bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">{paymentReversalSaving===p.id?'Recording…':'Record refund'}</button><button type="button" onClick={()=>{setPaymentReversalDrafts((current)=>{const next={...current};delete next[p.id];return next;});setPaymentReversalError(null);}} className="rounded border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700">Cancel</button></div>
+                      </div>}
                     </div>
                   ))}
                 </div>

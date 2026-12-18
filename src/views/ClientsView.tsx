@@ -18,6 +18,7 @@ import {
 import { Client, Doc } from '../api/types.ts';
 import { ClientModal } from '../components/ClientModal.tsx';
 import { formatCents } from '../domain/money.ts';
+import { paidSum } from '../domain/payments.ts';
 import { getApiClient } from '../api/factory.ts';
 
 export interface ClientsViewProps {
@@ -113,7 +114,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     let balance = 0;
     for (const inv of invoices) {
       if (inv.status === 'cancelled') continue;
-      const paid = (inv.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+      const paid = paidSum(inv.payments);
       balance += Math.max(0, inv.totalCents - paid);
     }
     return {

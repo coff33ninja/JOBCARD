@@ -77,6 +77,8 @@ import {
   ContractInput,
   ContractStatus,
   PaymentProof,
+  PaymentReversal,
+  PaymentReversalInput,
 } from './types.ts';
 import { loadSeed, RawSeedData } from './seedLoader.ts';
 import rawCatalogue from '../../seed/service-catalogue.json';
@@ -85,6 +87,7 @@ import { applyServices } from '../domain/servicePicker.ts';
 import { getTodayISO, addDays, calculateDaysOverdue, parseISODate } from '../domain/dates.ts';
 import { calculateTotals } from '../domain/totals.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus, convertQuotationToInvoice } from '../domain/status.ts';
+import { paidSum } from '../domain/payments.ts';
 
 export class MockApi implements ApiClient {
   private nextMockId = 0;
@@ -142,6 +145,7 @@ export class MockApi implements ApiClient {
   private readonly quotationRevisionIdempotency = new Map<string, { fingerprint: string; documentId: string; result: Doc }>();
   private readonly documentCreationIdempotency = new Map<string, { fingerprint: string; documentId: string }>();
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
+  private readonly paymentReversalIdempotency = new Map<string,{documentId:string;paymentId:string;fingerprint:string}>();
   private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
   private readonly stockAllocationIdempotency = new Map<string, { itemId: string; documentId: string; quantity: number; allocationId: string; fingerprint: string }>();
   private settings: Settings;
@@ -2512,7 +2516,7 @@ export class MockApi implements ApiClient {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Valid payment date and positive amount in cents are required');
     }
 
-    const currentPaid = (doc.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+    const currentPaid = (doc.payments || []).reduce((acc, p) => acc + p.amountCents - (p.reversedCents||0), 0);
     const balance = doc.totalCents - currentPaid;
 
     if (input.amountCents > balance) {
@@ -2527,9 +2531,11 @@ export class MockApi implements ApiClient {
       id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       date: input.date,
       amountCents: input.amountCents,
+      reversedCents:0,
       method,
       reference,
       proofs: [],
+      reversals:[],
     };
 
     const updatedPayments = [...(doc.payments || []), payment];
@@ -2555,6 +2561,34 @@ export class MockApi implements ApiClient {
       this.paymentIdempotency.set(idempotencyKey, { documentId: id, fingerprint });
     }
     return JSON.parse(JSON.stringify(updatedDoc));
+  }
+
+  async reversePayment(id:string,paymentId:string,input:PaymentReversalInput,idempotencyKey:string):Promise<Doc>{
+    const index=this.documents.findIndex((doc)=>doc.id===id);
+    if(index<0)throw new ApiError(404,'NOT_FOUND','Document not found');
+    const doc=this.documents[index];
+    if(doc.type!=='invoice'||!doc.number||doc.status==='cancelled')throw new ApiError(409,'INVALID_STATE','Refunds can only be recorded against issued, non-cancelled invoices');
+    const payment=(doc.payments||[]).find((entry)=>entry.id===paymentId);
+    if(!payment)throw new ApiError(404,'NOT_FOUND','Invoice payment not found');
+    const key=idempotencyKey.trim();
+    if(!key||key!==idempotencyKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(key))throw new ApiError(400,'VALIDATION_FAILED','A valid payment reversal idempotency key is required');
+    const date=input.date?.trim()||'',reason=input.reason?.trim()||'';
+    if(!parseISODate(date)||date>this.today||date<payment.date||!Number.isSafeInteger(input.amountCents)||input.amountCents<=0||!reason||reason.length>1000)throw new ApiError(400,'VALIDATION_FAILED','Refund date, positive amount and reason are invalid');
+    const fingerprint=JSON.stringify({documentId:id,paymentId,date,amountCents:input.amountCents,reason});
+    const previous=this.paymentReversalIdempotency.get(key);
+    if(previous){if(previous.documentId!==id||previous.paymentId!==paymentId||previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_KEY_REUSED','This key was used for a different payment reversal');return JSON.parse(JSON.stringify(doc));}
+    const reversed=payment.reversedCents||0;
+    const remaining=payment.amountCents-reversed;
+    if(input.amountCents>remaining)throw new ApiError(422,'REVERSAL_EXCEEDS_PAYMENT',`Refund of ${input.amountCents} cents exceeds unreversed payment balance of ${remaining} cents`);
+    const now=new Date().toISOString();
+    const reversal:PaymentReversal={id:'mock-payment-reversal-'+this.nextMockId++,date,amountCents:input.amountCents,reason,createdAt:now};
+    payment.reversedCents=reversed+input.amountCents;
+    payment.reversals=[...(payment.reversals||[]),reversal];
+    const netPaid=(doc.payments||[]).reduce((sum,entry)=>sum+entry.amountCents-(entry.reversedCents||0),0);
+    doc.status=netPaid<=0?'sent':netPaid>=doc.totalCents?'paid':'partially_paid';
+    doc.updatedAt=now;
+    this.paymentReversalIdempotency.set(key,{documentId:id,paymentId,fingerprint});
+    return JSON.parse(JSON.stringify(doc));
   }
 
   async listPaymentProofs(paymentId: string): Promise<PaymentProof[]> {
@@ -2723,7 +2757,7 @@ export class MockApi implements ApiClient {
 
       if (derivedStatus === 'cancelled') continue;
 
-      const invPaid = (inv.payments || []).reduce((acc, p) => acc + p.amountCents, 0);
+      const invPaid = paidSum(inv.payments);
       const invBalance = inv.totalCents - invPaid;
 
       // Filter by issueDate year if issued

@@ -47,13 +47,23 @@ type PaymentProof struct {
 	UploadedAt       string `json:"uploadedAt"`
 }
 
+type PaymentReversal struct {
+	ID          string `json:"id"`
+	Date        string `json:"date"`
+	AmountCents int64  `json:"amountCents"`
+	Reason      string `json:"reason"`
+	CreatedAt   string `json:"createdAt"`
+}
+
 type Payment struct {
-	ID          string         `json:"id"`
-	Date        string         `json:"date"`
-	AmountCents int64          `json:"amountCents"`
-	Method      string         `json:"method"`
-	Reference   string         `json:"reference"`
-	Proofs      []PaymentProof `json:"proofs"`
+	ID            string            `json:"id"`
+	Date          string            `json:"date"`
+	AmountCents   int64             `json:"amountCents"`
+	ReversedCents int64             `json:"reversedCents"`
+	Method        string            `json:"method"`
+	Reference     string            `json:"reference"`
+	Proofs        []PaymentProof    `json:"proofs"`
+	Reversals     []PaymentReversal `json:"reversals"`
 }
 
 type WorkItem struct {
@@ -174,7 +184,7 @@ func NormalizeLines(in []Line) []Line {
 func PaidSum(p []Payment) int64 {
 	var s int64
 	for _, x := range p {
-		s += x.AmountCents
+		s += x.AmountCents - x.ReversedCents
 	}
 	return s
 }
