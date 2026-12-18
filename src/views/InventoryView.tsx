@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
-import { Client, StockItem, StockSource, StockAllocation, Supplier } from '../api/types.ts';
+import { Client, StockItem, StockSource, StockAllocation, StockAdjustment, StockAdjustmentKind, Supplier } from '../api/types.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 
 interface IntakeRow {
@@ -35,6 +35,7 @@ export const InventoryView: React.FC = () => {
   const api = getApiClient();
   const [items, setItems] = useState<StockItem[]>([]);
   const [allocations, setAllocations] = useState<StockAllocation[]>([]);
+  const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
   const [reversalReasons, setReversalReasons] = useState<Record<string, string>>({});
   const [clients, setClients] = useState<Client[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -48,6 +49,9 @@ export const InventoryView: React.FC = () => {
   const [selectedClients, setSelectedClients] = useState<Record<string, string>>({});
   const [assignmentQuantities, setAssignmentQuantities] = useState<Record<string, string>>({});
   const [assignmentRetries, setAssignmentRetries] = useState<Record<string, { fingerprint: string; key: string }>>({});
+  const [adjustmentKinds, setAdjustmentKinds] = useState<Record<string, StockAdjustmentKind>>({});
+  const [adjustmentQuantities, setAdjustmentQuantities] = useState<Record<string, string>>({});
+  const [adjustmentReasons, setAdjustmentReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -57,10 +61,11 @@ export const InventoryView: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [stockItems, activeClients, stockAllocations, activeSuppliers] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listSuppliers()]);
+      const [stockItems, activeClients, stockAllocations, stockAdjustments, activeSuppliers] = await Promise.all([api.listStockItems(), api.listClients(), api.listStockAllocations(), api.listStockAdjustments(), api.listSuppliers()]);
       setItems(stockItems);
       setClients(activeClients);
       setAllocations(stockAllocations);
+      setAdjustments(stockAdjustments);
       setSuppliers(activeSuppliers);
       setError('');
     } catch (loadError) {
@@ -214,8 +219,30 @@ export const InventoryView: React.FC = () => {
     }
   };
 
+  const handleAdjustStock = async (item: StockItem) => {
+    const kind = adjustmentKinds[item.id] || 'damaged';
+    const entered = Number(adjustmentQuantities[item.id] || '0');
+    const reason = (adjustmentReasons[item.id] || '').trim();
+    if (!Number.isInteger(entered) || entered === 0 || (kind !== 'stock_count' && entered < 1)) {
+      setError(kind === 'stock_count' ? 'Enter a non-zero signed stock-count difference.' : 'Enter the number of units to write off.');
+      return;
+    }
+    if (!reason) { setError('Enter a reason for the stock adjustment.'); return; }
+    const quantityDelta = kind === 'stock_count' ? entered : -entered;
+    if (!window.confirm(`Record ${kind.replace('_', ' ')} adjustment of ${quantityDelta > 0 ? '+' : ''}${quantityDelta} for ${item.description}?`)) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const result = await api.adjustStock(item.id, { kind, quantityDelta, reason, idempotencyKey: createIntakeIdempotencyKey() });
+      setNotice(`Stock adjusted: ${result.adjustment.quantityBefore} → ${result.adjustment.quantityAfter} units for ${item.description}.`);
+      setAdjustmentQuantities((current) => ({ ...current, [item.id]: '' }));
+      setAdjustmentReasons((current) => ({ ...current, [item.id]: '' }));
+      await loadData();
+    } catch (adjustError) { setError(messageFromError(adjustError)); }
+    finally { setSaving(false); }
+  };
+
   const availableUnits = items.reduce((total, item) => total + item.quantityAvailable, 0);
-  const allocatedUnits = items.reduce((total, item) => total + item.quantityReceived - item.quantityAvailable, 0);
+  const allocatedUnits = allocations.filter((allocation) => !allocation.reversedAt).reduce((total, allocation) => total + allocation.quantity, 0);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -456,10 +483,11 @@ export const InventoryView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {items.map((item) => (
+                  <React.Fragment key={item.id}>
                   <tr key={item.id} className="align-top">
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900">{item.description}</p>
-                      <p className="mt-1 text-xs text-slate-500">{item.quantityReceived} received · {item.createdAt.slice(0, 10)}</p>
+                      <p className="mt-1 text-xs text-slate-500">{item.quantityReceived} on hand · {item.createdAt.slice(0, 10)}</p>
                     </td>
                     <td className="px-4 py-3 text-slate-700">
                       <p>{item.source === 'purchase' ? 'Purchase' : 'On hand'}</p>
@@ -511,9 +539,57 @@ export const InventoryView: React.FC = () => {
                       )}
                     </td>
                   </tr>
+                  <tr key={item.id + '-adjustment'} className="bg-slate-50/70">
+                    <td colSpan={6} className="px-4 pb-4 pt-1">
+                      <div className="grid gap-2 sm:grid-cols-[10rem_8rem_minmax(12rem,1fr)_auto] sm:items-end">
+                        <label className="block text-xs font-medium text-slate-600">
+                          Adjustment type
+                          <select value={adjustmentKinds[item.id] || 'damaged'} onChange={(event) => setAdjustmentKinds((current) => ({ ...current, [item.id]: event.target.value as StockAdjustmentKind }))} disabled={saving} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs">
+                            <option value="damaged">Damaged</option>
+                            <option value="lost">Lost</option>
+                            <option value="internal_use">Internal use</option>
+                            <option value="stock_count">Stock count correction</option>
+                          </select>
+                        </label>
+                        <label className="block text-xs font-medium text-slate-600">
+                          {adjustmentKinds[item.id] === 'stock_count' ? 'Signed difference' : 'Units to write off'}
+                          <input type="number" step="1" value={adjustmentQuantities[item.id] || ''} onChange={(event) => setAdjustmentQuantities((current) => ({ ...current, [item.id]: event.target.value }))} placeholder={adjustmentKinds[item.id] === 'stock_count' ? '+/- units' : 'Units'} className="mt-1 block w-full rounded-md border border-slate-300 px-2 py-1.5 text-xs" aria-label={`Adjustment quantity for ${item.description}`} />
+                        </label>
+                        <label className="block text-xs font-medium text-slate-600">
+                          Reason (required)
+                          <input maxLength={300} value={adjustmentReasons[item.id] || ''} onChange={(event) => setAdjustmentReasons((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Explain the stock movement" className="mt-1 block w-full rounded-md border border-slate-300 px-2 py-1.5 text-xs" aria-label={`Adjustment reason for ${item.description}`} />
+                        </label>
+                        <button type="button" onClick={() => void handleAdjustStock(item)} disabled={saving} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">Adjust stock</button>
+                      </div>
+                    </td>
+                  </tr>
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </section>
+
+      <section className="mt-8 rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h2 className="text-lg font-semibold text-slate-900">Stock adjustment history</h2>
+          <p className="mt-1 text-sm text-slate-500">Write-offs and physical count corrections are permanent audit records.</p>
+        </div>
+        {adjustments.length === 0 ? (
+          <p className="px-5 py-6 text-sm text-slate-500">No stock adjustments recorded.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {adjustments.map((adjustment) => (
+              <div key={adjustment.id} className="grid gap-1 px-5 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">{items.find((item) => item.id === adjustment.stockItemId)?.description || 'Stock item'} · {adjustment.kind.replace('_', ' ')}</p>
+                  <p className="mt-1 text-xs text-slate-600">{adjustment.reason}</p>
+                  <p className="mt-1 text-xs text-slate-500">{adjustment.createdAt.slice(0, 10)} · {adjustment.quantityBefore} before → {adjustment.quantityAfter} after</p>
+                </div>
+                <p className={`text-sm font-semibold tabular-nums ${adjustment.quantityDelta < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{adjustment.quantityDelta > 0 ? '+' : ''}{adjustment.quantityDelta} units</p>
+              </div>
+            ))}
           </div>
         )}
       </section>

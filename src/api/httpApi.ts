@@ -21,6 +21,9 @@ import {
   StockAllocationResult,
   StockAllocation,
   StockAllocationReversalResult,
+  StockAdjustmentInput,
+  StockAdjustmentResult,
+  StockAdjustment,
   StockIntakeInput,
   StockItem,
   BackupStatus,
@@ -336,6 +339,10 @@ const StockAllocationSchema = z.object({
   createdAt: z.string(), reversedAt: z.string().nullable(),
 });
 
+const StockAdjustmentSchema = z.object({ id: z.string(), stockItemId: z.string(), kind: z.enum(['damaged','lost','internal_use','stock_count']), quantityDelta: z.number().int(), quantityBefore: z.number().int(), quantityAfter: z.number().int(), reason: z.string(), createdAt: z.string() });
+
+const StockAdjustmentResultSchema = z.object({ adjustment: StockAdjustmentSchema, item: StockItemSchema });
+
 const StockAllocationReversalResultSchema = z.object({
   allocationId: z.string(), item: StockItemSchema, document: DocSchema, reversedAt: z.string(),
 });
@@ -603,6 +610,17 @@ export class HttpApi implements ApiClient {
 
   async listStockItems(): Promise<StockItem[]> {
     return this.request('/stock', { method: 'GET' }, z.array(StockItemSchema));
+  }
+
+  async adjustStock(itemId: string, input: StockAdjustmentInput): Promise<StockAdjustmentResult> {
+    const { idempotencyKey, ...body } = input;
+    return this.request(`/stock/items/${encodeURIComponent(itemId)}/adjustments`, {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body),
+    }, StockAdjustmentResultSchema);
+  }
+
+  async listStockAdjustments(): Promise<StockAdjustment[]> {
+    return this.request('/stock/adjustments', { method: 'GET' }, z.array(StockAdjustmentSchema));
   }
 
   async listStockAllocations(): Promise<StockAllocation[]> {

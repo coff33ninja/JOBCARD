@@ -371,8 +371,8 @@ SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.courier
        CASE WHEN (SELECT COUNT(DISTINCT a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)>1 THEN 'mixed'
             WHEN EXISTS(SELECT 1 FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id) THEN (SELECT MIN(a.allocation_basis) FROM purchase_shipment_parcel_cost_allocations a WHERE a.stock_item_id=i.id)
             ELSE t.courier_allocation_basis END,
-       i.description,i.quantity_received,i.unit_cost_cents,i.markup_percent,i.weight_grams,
-       i.courier_allocated_cents,i.quantity_received-COALESCE(SUM(a.quantity),0),t.created_at
+       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0),i.unit_cost_cents,i.markup_percent,i.weight_grams,
+       i.courier_allocated_cents,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0)-COALESCE(SUM(a.quantity),0),t.created_at
 FROM stock_items i
 JOIN stock_intakes t ON t.id=i.intake_id
 LEFT JOIN stock_allocations a ON a.item_id=i.id
@@ -615,7 +615,7 @@ func getStockItem(q queryer, id string) (StockItem, int, int64, error) {
 	var allocatedCourier int64
 	err := q.QueryRow(`
 SELECT i.id,i.intake_id,t.source,t.supplier,COALESCE(t.supplier_id,''),t.couriered,t.courier_cost_cents,
-       i.description,i.quantity_received,i.unit_cost_cents,i.markup_percent,
+       i.description,i.quantity_received+COALESCE((SELECT SUM(sa.quantity_delta) FROM stock_adjustments sa WHERE sa.stock_item_id=i.id),0),i.unit_cost_cents,i.markup_percent,
        i.courier_allocated_cents,t.created_at,
        COALESCE(SUM(a.quantity),0),COALESCE(SUM(a.courier_cost_cents),0)
 FROM stock_items i
@@ -928,4 +928,139 @@ ORDER BY a.rowid DESC`)
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+type StockAdjustmentInput struct {
+	Kind           string `json:"kind"`
+	QuantityDelta  int    `json:"quantityDelta"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"-"`
+}
+
+type StockAdjustment struct {
+	ID             string `json:"id"`
+	StockItemID    string `json:"stockItemId"`
+	Kind           string `json:"kind"`
+	QuantityDelta  int    `json:"quantityDelta"`
+	QuantityBefore int    `json:"quantityBefore"`
+	QuantityAfter  int    `json:"quantityAfter"`
+	Reason         string `json:"reason"`
+	CreatedAt      string `json:"createdAt"`
+}
+
+type StockAdjustmentResult struct {
+	Adjustment StockAdjustment `json:"adjustment"`
+	Item       StockItem       `json:"item"`
+}
+
+func (s *Service) AdjustStock(itemID string, in StockAdjustmentInput) (StockAdjustmentResult, error) {
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if itemID == "" {
+		return StockAdjustmentResult{}, invalid("Stock item is required", map[string]string{"itemId": "Required"})
+	}
+	if key == "" || key != in.IdempotencyKey || !validIdempotencyKey(key) {
+		return StockAdjustmentResult{}, invalid("A valid Idempotency-Key is required", map[string]string{"idempotencyKey": "Required; use 8-128 ASCII letters, digits, or . _ : -"})
+	}
+	if in.Kind != "damaged" && in.Kind != "lost" && in.Kind != "internal_use" && in.Kind != "stock_count" {
+		return StockAdjustmentResult{}, invalid("Choose damaged, lost, internal_use, or stock_count", map[string]string{"kind": "Invalid adjustment type"})
+	}
+	if in.QuantityDelta == 0 || in.QuantityDelta < -1000000 || in.QuantityDelta > 1000000 || (in.Kind != "stock_count" && in.QuantityDelta > 0) {
+		return StockAdjustmentResult{}, invalid("Adjustment quantity must be non-zero; operational write-offs must be negative and stock counts may be positive or negative", map[string]string{"quantityDelta": "Invalid adjustment quantity"})
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" || len(reason) > 300 {
+		return StockAdjustmentResult{}, invalid("A reason of 1-300 characters is required", map[string]string{"reason": "Required; maximum 300 characters"})
+	}
+	encoded, err := json.Marshal(struct {
+		ItemID string `json:"itemId"`
+		Kind   string `json:"kind"`
+		Delta  int    `json:"quantityDelta"`
+		Reason string `json:"reason"`
+	}{itemID, in.Kind, in.QuantityDelta, reason})
+	if err != nil {
+		return StockAdjustmentResult{}, fmt.Errorf("encode stock adjustment fingerprint: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	fingerprint := hex.EncodeToString(sum[:])
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	defer tx.Rollback()
+	var existingID, existingFingerprint string
+	err = tx.QueryRow("SELECT id,request_fingerprint FROM stock_adjustments WHERE idempotency_key=?", key).Scan(&existingID, &existingFingerprint)
+	if err == nil {
+		if existingFingerprint != fingerprint {
+			return StockAdjustmentResult{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different stock adjustment")
+		}
+		if err := tx.Commit(); err != nil {
+			return StockAdjustmentResult{}, err
+		}
+		return stockAdjustmentResult(s, existingID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return StockAdjustmentResult{}, err
+	}
+	var before int
+	if err := tx.QueryRow("SELECT i.quantity_received+COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=i.id),0) FROM stock_items i WHERE i.id=?", itemID).Scan(&before); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return StockAdjustmentResult{}, notFound("Stock item", itemID)
+		}
+		return StockAdjustmentResult{}, err
+	}
+	after := before + in.QuantityDelta
+	if after < 0 {
+		return StockAdjustmentResult{}, appErr(http.StatusConflict, "INSUFFICIENT_STOCK", "The adjustment would make on-hand stock negative")
+	}
+	var allocated int
+	if err := tx.QueryRow("SELECT COALESCE(SUM(a.quantity),0) FROM stock_allocations a WHERE a.item_id=? AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)", itemID).Scan(&allocated); err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	if after < allocated {
+		return StockAdjustmentResult{}, appErr(http.StatusConflict, "STOCK_ALREADY_ALLOCATED", "The adjustment cannot reduce on-hand stock below quantities already allocated to clients")
+	}
+	id := newID("stock-adjustment")
+	now := nowISO()
+	_, err = tx.Exec("INSERT INTO stock_adjustments(id,stock_item_id,kind,quantity_delta,quantity_before,quantity_after,reason,idempotency_key,request_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", id, itemID, in.Kind, in.QuantityDelta, before, after, reason, key, fingerprint, now)
+	if err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	return stockAdjustmentResult(s, id)
+}
+
+func (s *Service) ListStockAdjustments() ([]StockAdjustment, error) {
+	rows, err := s.DB.Query("SELECT id,stock_item_id,kind,quantity_delta,quantity_before,quantity_after,reason,created_at FROM stock_adjustments ORDER BY rowid DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StockAdjustment{}
+	for rows.Next() {
+		var a StockAdjustment
+		if err := rows.Scan(&a.ID, &a.StockItemID, &a.Kind, &a.QuantityDelta, &a.QuantityBefore, &a.QuantityAfter, &a.Reason, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func stockAdjustmentResult(s *Service, id string) (StockAdjustmentResult, error) {
+	var a StockAdjustment
+	if err := s.DB.QueryRow("SELECT id,stock_item_id,kind,quantity_delta,quantity_before,quantity_after,reason,created_at FROM stock_adjustments WHERE id=?", id).Scan(&a.ID, &a.StockItemID, &a.Kind, &a.QuantityDelta, &a.QuantityBefore, &a.QuantityAfter, &a.Reason, &a.CreatedAt); err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	items, err := s.ListStockItems()
+	if err != nil {
+		return StockAdjustmentResult{}, err
+	}
+	for _, item := range items {
+		if item.ID == a.StockItemID {
+			return StockAdjustmentResult{Adjustment: a, Item: item}, nil
+		}
+	}
+	return StockAdjustmentResult{}, notFound("Stock item", a.StockItemID)
 }

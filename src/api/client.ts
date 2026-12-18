@@ -18,6 +18,9 @@ import {
   StockAllocationResult,
   StockAllocation,
   StockAllocationReversalResult,
+  StockAdjustmentInput,
+  StockAdjustmentResult,
+  StockAdjustment,
   StockIntakeInput,
   StockItem,
   ActionApproval,
@@ -133,6 +136,8 @@ export interface ApiClient {
   getContractDocumentFile(id: string): Promise<Blob>;
   listClients(): Promise<Client[]>;
   listStockItems(): Promise<StockItem[]>;
+  adjustStock(itemId: string, input: StockAdjustmentInput): Promise<StockAdjustmentResult>;
+  listStockAdjustments(): Promise<StockAdjustment[]>;
   listStockAllocations(): Promise<StockAllocation[]>;
   reverseStockAllocation(allocationId: string, reason: string, idempotencyKey: string): Promise<StockAllocationReversalResult>;
   createStockIntake(input: StockIntakeInput): Promise<StockItem[]>;

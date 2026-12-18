@@ -661,6 +661,31 @@ export interface PurchaseShipment {
   parcels: PurchaseShipmentParcel[];
 }
 
+export type StockAdjustmentKind = 'damaged' | 'lost' | 'internal_use' | 'stock_count';
+
+export interface StockAdjustmentInput {
+  kind: StockAdjustmentKind;
+  quantityDelta: number;
+  reason: string;
+  idempotencyKey: string;
+}
+
+export interface StockAdjustment {
+  id: string;
+  stockItemId: string;
+  kind: StockAdjustmentKind;
+  quantityDelta: number;
+  quantityBefore: number;
+  quantityAfter: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface StockAdjustmentResult {
+  adjustment: StockAdjustment;
+  item: StockItem;
+}
+
 export interface StockAllocationResult {
   item: StockItem;
   document: Doc;

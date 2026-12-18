@@ -174,6 +174,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "purchase_receipt_multiple_parcels",
 		Apply:   migratePurchaseReceiptMultipleParcels,
 	},
+	{
+		Version: 33,
+		Name:    "stock_adjustments_and_audit",
+		Apply:   migrateStockAdjustments,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -2967,6 +2972,50 @@ SELECT id,id,1,courier_id,courier_service_id,waybill,status,shipped_at,expected_
 FROM purchase_shipments WHERE NOT EXISTS(SELECT 1 FROM purchase_shipment_parcels p WHERE p.id=purchase_shipments.id);
 `); err != nil {
 		return fmt.Errorf("backfill primary shipment parcels: %w", err)
+	}
+	return nil
+}
+
+func migrateStockAdjustments(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS stock_adjustments(
+  id TEXT PRIMARY KEY,
+  stock_item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE RESTRICT,
+  kind TEXT NOT NULL CHECK(kind IN ('damaged','lost','internal_use','stock_count')),
+  quantity_delta INTEGER NOT NULL CHECK(quantity_delta<>0 AND quantity_delta BETWEEN -1000000 AND 1000000),
+  quantity_before INTEGER NOT NULL CHECK(quantity_before>=0),
+  quantity_after INTEGER NOT NULL CHECK(quantity_after>=0),
+  reason TEXT NOT NULL CHECK(LENGTH(TRIM(reason)) BETWEEN 1 AND 300),
+  idempotency_key TEXT NOT NULL CHECK(LENGTH(idempotency_key) BETWEEN 8 AND 128),
+  request_fingerprint TEXT NOT NULL CHECK(LENGTH(request_fingerprint)=64),
+  created_at TEXT NOT NULL,
+  CHECK(quantity_after=quantity_before+quantity_delta),
+  UNIQUE(idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_stock_adjustments_item_created ON stock_adjustments(stock_item_id,created_at DESC);
+CREATE TRIGGER IF NOT EXISTS stock_adjustments_validate_insert
+BEFORE INSERT ON stock_adjustments
+WHEN NEW.id IS NULL OR LENGTH(TRIM(NEW.id))=0
+ OR NEW.quantity_after < COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.stock_item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)
+ OR NEW.quantity_before <> COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.stock_item_id),0)+COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.stock_item_id),0)
+BEGIN SELECT RAISE(ABORT,'stock adjustment would make on-hand quantity negative or lower than allocated stock'); END;
+CREATE TRIGGER IF NOT EXISTS stock_adjustments_immutable_update BEFORE UPDATE ON stock_adjustments
+BEGIN SELECT RAISE(ABORT,'stock adjustment records are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stock_adjustments_immutable_delete BEFORE DELETE ON stock_adjustments
+BEGIN SELECT RAISE(ABORT,'stock adjustment records are immutable'); END;
+DROP TRIGGER IF EXISTS stock_allocations_validate_insert;
+CREATE TRIGGER stock_allocations_validate_insert
+BEFORE INSERT ON stock_allocations
+WHEN NEW.quantity < 1 OR NEW.courier_cost_cents < 0
+ OR COALESCE((SELECT SUM(a.quantity) FROM stock_allocations a WHERE a.item_id=NEW.item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)+NEW.quantity >
+    COALESCE((SELECT quantity_received FROM stock_items WHERE id=NEW.item_id),0)+COALESCE((SELECT SUM(quantity_delta) FROM stock_adjustments WHERE stock_item_id=NEW.item_id),0)
+ OR COALESCE((SELECT SUM(a.courier_cost_cents) FROM stock_allocations a WHERE a.item_id=NEW.item_id AND NOT EXISTS(SELECT 1 FROM stock_allocation_reversals r WHERE r.allocation_id=a.id)),0)+NEW.courier_cost_cents > COALESCE((SELECT courier_allocated_cents FROM stock_items WHERE id=NEW.item_id),0)
+ OR NOT EXISTS(SELECT 1 FROM clients WHERE id=NEW.client_id)
+ OR NEW.invoice_id IS NULL OR NOT EXISTS(SELECT 1 FROM documents WHERE id=NEW.invoice_id AND type='invoice' AND client_id=NEW.client_id)
+BEGIN SELECT RAISE(ABORT,'invalid stock allocation quantity, courier share, client, or invoice'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create stock adjustment ledger and guards: %w", err)
 	}
 	return nil
 }

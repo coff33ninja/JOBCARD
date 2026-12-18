@@ -923,3 +923,56 @@ func TestStockIntakeFreightAllocationBasisAndWeightSnapshots(t *testing.T) {
 		t.Fatalf("failed weight intake persisted, intake count=%d", count)
 	}
 }
+
+func TestStockAdjustmentsAreAuditedIdempotentAndRespectAllocatedQuantity(t *testing.T) {
+	s := newTestService(t)
+	client := mustClient(t, s)
+	items, err := s.CreateStockIntake(StockIntakeInput{Source: "on_hand", Items: []StockIntakeLineInput{{Description: "Adjustment SSD", Quantity: 5, UnitCostCents: 10000, MarkupPercent: 9}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemID := items[0].ID
+	input := StockAdjustmentInput{Kind: "damaged", QuantityDelta: -2, Reason: "Two units failed inspection", IdempotencyKey: "stock-adjustment-001"}
+	first, err := s.AdjustStock(itemID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Adjustment.QuantityBefore != 5 || first.Adjustment.QuantityAfter != 3 || first.Item.QuantityReceived != 3 || first.Item.QuantityAvailable != 3 {
+		t.Fatalf("unexpected damaged adjustment result: %+v", first)
+	}
+	replay, err := s.AdjustStock(itemID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay.Adjustment.ID != first.Adjustment.ID {
+		t.Fatalf("idempotent retry created another adjustment: %+v", replay)
+	}
+	changed := input
+	changed.QuantityDelta = -1
+	if _, err := s.AdjustStock(itemID, changed); err == nil {
+		t.Fatal("expected reused idempotency key with changed payload to fail")
+	}
+	allocated, err := s.AllocateStock(itemID, client.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocated.Item.QuantityAvailable != 1 {
+		t.Fatalf("expected one remaining unit: %+v", allocated.Item)
+	}
+	if _, err := s.AdjustStock(itemID, StockAdjustmentInput{Kind: "lost", QuantityDelta: -2, Reason: "Missing", IdempotencyKey: "stock-adjustment-002"}); err == nil {
+		t.Fatal("adjustment must not reduce stock below allocated quantity")
+	}
+	counted, err := s.AdjustStock(itemID, StockAdjustmentInput{Kind: "stock_count", QuantityDelta: 1, Reason: "Physical recount found one", IdempotencyKey: "stock-adjustment-003"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counted.Item.QuantityReceived != 4 || counted.Item.QuantityAvailable != 2 {
+		t.Fatalf("stock count did not update effective on-hand: %+v", counted.Item)
+	}
+	if _, err := s.DB.Exec("UPDATE stock_adjustments SET reason='tampered' WHERE id=?", first.Adjustment.ID); err == nil {
+		t.Fatal("adjustment ledger must reject updates")
+	}
+	if _, err := s.DB.Exec("DELETE FROM stock_adjustments WHERE id=?", first.Adjustment.ID); err == nil {
+		t.Fatal("adjustment ledger must reject deletes")
+	}
+}

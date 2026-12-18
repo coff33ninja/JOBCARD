@@ -18,6 +18,9 @@ import {
   StockAllocationResult,
   StockAllocation,
   StockAllocationReversalResult,
+  StockAdjustmentInput,
+  StockAdjustmentResult,
+  StockAdjustment,
   StockIntakeInput,
   StockItem,
   ApiError,
@@ -112,6 +115,8 @@ export class MockApi implements ApiClient {
   private readonly supplierCreditNoteIdempotency = new Map<string, { fingerprint: string; invoiceId: string }>();
   private stockAllocations: StockAllocation[] = [];
   private readonly stockReversalIdempotency = new Map<string, { fingerprint: string; result: StockAllocationReversalResult }>();
+  private readonly stockAdjustmentIdempotency = new Map<string, { fingerprint: string; result: StockAdjustmentResult }>();
+  private stockAdjustments: StockAdjustment[] = [];
   private readonly serviceCatalogue = loadCatalogue(rawCatalogue as unknown as RawCatalogue);
   private readonly services: CatalogueService[] = this.serviceCatalogue.services;
   private readonly serviceCategories: ServiceCategory[] = this.serviceCatalogue.categories;
@@ -267,6 +272,35 @@ export class MockApi implements ApiClient {
 
   async listStockItems(): Promise<StockItem[]> {
     return JSON.parse(JSON.stringify(this.stockItems));
+  }
+
+  async adjustStock(itemId: string, input: StockAdjustmentInput): Promise<StockAdjustmentResult> {
+    const reason = input.reason.trim();
+    const fingerprint = JSON.stringify({ itemId, kind: input.kind, quantityDelta: input.quantityDelta, reason });
+    const previous = this.stockAdjustmentIdempotency.get(input.idempotencyKey);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different stock adjustment');
+      return JSON.parse(JSON.stringify(previous.result));
+    }
+    const item = this.stockItems.find((entry) => entry.id === itemId);
+    if (!item) throw new ApiError(404, 'NOT_FOUND', 'Stock item not found');
+    if (!['damaged', 'lost', 'internal_use', 'stock_count'].includes(input.kind) || !Number.isInteger(input.quantityDelta) || input.quantityDelta === 0 || (input.kind !== 'stock_count' && input.quantityDelta > 0)) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid stock adjustment quantity or type');
+    if (!reason || reason.length > 300 || !input.idempotencyKey) throw new ApiError(400, 'VALIDATION_FAILED', 'A reason and idempotency key are required');
+    const after = item.quantityReceived + input.quantityDelta;
+    const allocated = this.stockAllocations.filter((entry) => entry.itemId === itemId && !entry.reversedAt).reduce((sum, entry) => sum + entry.quantity, 0);
+    if (after < allocated) throw new ApiError(409, 'STOCK_ALREADY_ALLOCATED', 'The adjustment cannot reduce on-hand stock below quantities already allocated to clients');
+    if (after < 0) throw new ApiError(409, 'INSUFFICIENT_STOCK', 'The adjustment would make on-hand stock negative');
+    const adjustment = { id: 'stock-adjustment-' + (++this.nextMockId), stockItemId: itemId, kind: input.kind, quantityDelta: input.quantityDelta, quantityBefore: item.quantityReceived, quantityAfter: after, reason, createdAt: new Date().toISOString() };
+    item.quantityReceived = after;
+    item.quantityAvailable = after - allocated;
+    this.stockAdjustments.unshift(adjustment);
+    const result: StockAdjustmentResult = { adjustment, item: JSON.parse(JSON.stringify(item)) };
+    this.stockAdjustmentIdempotency.set(input.idempotencyKey, { fingerprint, result: JSON.parse(JSON.stringify(result)) });
+    return JSON.parse(JSON.stringify(result));
+  }
+
+  async listStockAdjustments(): Promise<StockAdjustment[]> {
+    return JSON.parse(JSON.stringify(this.stockAdjustments));
   }
 
   async listStockAllocations(): Promise<StockAllocation[]> {

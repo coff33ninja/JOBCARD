@@ -303,3 +303,60 @@ func TestStockAllocationReversalHTTPWorkflow(t *testing.T) {
 		t.Fatalf("reversal not visible in immutable history: %+v", allocations)
 	}
 }
+
+func TestStockAdjustmentHTTPWorkflowIsIdempotentAndProtectsAllocations(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1"
+	intake := do(t, http.MethodPost, base+"/stock/intakes", `{"source":"on_hand","supplier":"","couriered":false,"courierCostCents":0,"items":[{"description":"Adjustment SSD","quantity":5,"unitCostCents":10000,"markupPercent":9}]}`, jsonHdr)
+	var items []core.StockItem
+	if err := json.NewDecoder(intake.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	intake.Body.Close()
+	if intake.StatusCode != http.StatusCreated || len(items) != 1 {
+		t.Fatalf("intake status=%d items=%+v", intake.StatusCode, items)
+	}
+	url := base + "/stock/items/" + items[0].ID + "/adjustments"
+	request := func(payload string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "stock-adjustment-http-001")
+		response, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	payload := `{"kind":"damaged","quantityDelta":-2,"reason":"Failed inspection"}`
+	first := request(payload)
+	var firstResult core.StockAdjustmentResult
+	if err := json.NewDecoder(first.Body).Decode(&firstResult); err != nil {
+		t.Fatal(err)
+	}
+	first.Body.Close()
+	replay := request(payload)
+	var replayResult core.StockAdjustmentResult
+	if err := json.NewDecoder(replay.Body).Decode(&replayResult); err != nil {
+		t.Fatal(err)
+	}
+	replay.Body.Close()
+	if first.StatusCode != http.StatusCreated || replay.StatusCode != http.StatusCreated || firstResult.Adjustment.ID != replayResult.Adjustment.ID || firstResult.Item.QuantityAvailable != 3 {
+		t.Fatalf("adjustment retry mismatch: first=%+v replay=%+v", firstResult, replayResult)
+	}
+	changed := request(`{"kind":"damaged","quantityDelta":-1,"reason":"Different payload"}`)
+	if changed.StatusCode != http.StatusConflict {
+		t.Fatalf("idempotency key reuse status=%d", changed.StatusCode)
+	}
+	history := do(t, http.MethodGet, base+"/stock/adjustments", "", nil)
+	var records []core.StockAdjustment
+	if err := json.NewDecoder(history.Body).Decode(&records); err != nil {
+		t.Fatal(err)
+	}
+	history.Body.Close()
+	if history.StatusCode != http.StatusOK || len(records) != 1 || records[0].QuantityAfter != 3 {
+		t.Fatalf("adjustment history not visible: status=%d records=%+v", history.StatusCode, records)
+	}
+}

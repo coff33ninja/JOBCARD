@@ -465,6 +465,22 @@ export const ENDPOINTS: EndpointDefinition[] = [
     summary: 'Record purchased or existing stock on hand',
   },
   {
+    method: 'GET',
+    path: '/stock/adjustments',
+    clientMethod: 'listStockAdjustments',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/adjustment-history.md',
+    summary: 'List immutable stock adjustment history',
+  },
+  {
+    method: 'POST',
+    path: '/stock/items/:id/adjustments',
+    clientMethod: 'adjustStock',
+    mcpTool: 'not_exposed',
+    doc: 'docs/api/stock/adjustments.md',
+    summary: 'Record an immutable stock write-off or physical stock-count correction',
+  },
+  {
     method: 'POST',
     path: '/stock/items/:id/assign',
     clientMethod: 'allocateStock',

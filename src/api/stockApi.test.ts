@@ -114,6 +114,25 @@ test('MockApi prevents duplicate stock allocation retries and rejects idempotenc
 });
 
 
+test('MockApi records idempotent stock write-offs and stock-count corrections without undercutting allocations', async () => {
+  const api = new MockApi(undefined, '2026-11-08');
+  const client = await api.createClient({ name: 'Adjustment Client' });
+  const [item] = await api.createStockIntake({ source: 'on_hand', supplier: '', couriered: false, courierCostCents: 0, items: [{ description: 'Adjustment SSD', quantity: 5, unitCostCents: 10000, markupPercent: 9 }] });
+  const input = { kind: 'damaged' as const, quantityDelta: -2, reason: 'Failed inspection', idempotencyKey: 'stock-adjustment-mock-001' };
+  const first = await api.adjustStock(item.id, input);
+  const replay = await api.adjustStock(item.id, input);
+  assert.equal(first.adjustment.id, replay.adjustment.id);
+  assert.equal(first.item.quantityAvailable, 3);
+  const assigned = await api.allocateStock(item.id, client.id, 2);
+  assert.equal(assigned.item.quantityAvailable, 1);
+  await assert.rejects(api.adjustStock(item.id, { kind: 'lost', quantityDelta: -2, reason: 'Missing', idempotencyKey: 'stock-adjustment-mock-002' }), /allocated/i);
+  const counted = await api.adjustStock(item.id, { kind: 'stock_count', quantityDelta: 1, reason: 'Physical recount', idempotencyKey: 'stock-adjustment-mock-003' });
+  assert.equal(counted.item.quantityReceived, 4);
+  assert.equal(counted.item.quantityAvailable, 2);
+  assert.equal((await api.listStockAdjustments()).length, 2);
+  await assert.rejects(api.adjustStock(item.id, { ...input, quantityDelta: -1 }), /different stock adjustment/i);
+});
+
 test('MockApi reverses stock allocation once and retains reversal history', async () => {
   const api = new MockApi(undefined, '2026-11-08');
   const client = await api.createClient({ name: 'Reversal Client' });

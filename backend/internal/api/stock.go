@@ -63,6 +63,30 @@ func (s *Server) reverseStockAllocation(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) adjustStock(w http.ResponseWriter, r *http.Request) {
+	var in core.StockAdjustmentInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	result, err := s.Svc.AdjustStock(r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) listStockAdjustments(w http.ResponseWriter, _ *http.Request) {
+	adjustments, err := s.Svc.ListStockAdjustments()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, adjustments)
+}
+
 func (s *Server) listStockAllocations(w http.ResponseWriter, _ *http.Request) {
 	allocations, err := s.Svc.ListStockAllocations()
 	if err != nil {
