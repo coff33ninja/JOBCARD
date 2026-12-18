@@ -184,12 +184,14 @@ export interface Doc {
 
 
 export type StockSource = 'purchase' | 'on_hand';
+export type FreightAllocationBasis = 'value' | 'quantity' | 'weight' | 'equal';
 
 export interface StockIntakeLineInput {
   description: string;
   quantity: number;
   unitCostCents: Cents;
   markupPercent: number;
+  weightGrams?: number;
 }
 
 export interface StockIntakeInput {
@@ -198,6 +200,7 @@ export interface StockIntakeInput {
   supplierId?: string;
   couriered: boolean;
   courierCostCents: Cents;
+  courierAllocationBasis?: FreightAllocationBasis;
   items: StockIntakeLineInput[];
   /** Reuse this key when retrying the same intake after an uncertain network result. */
   idempotencyKey?: string;
@@ -211,7 +214,9 @@ export interface StockItem {
   supplierId: string;
   couriered: boolean;
   courierCostCents: Cents;
+  courierAllocationBasis: FreightAllocationBasis;
   description: string;
+  weightGrams: number;
   quantityReceived: number;
   quantityAvailable: number;
   unitCostCents: Cents;
@@ -283,6 +288,7 @@ export interface PurchaseLineInput {
   quantity: number;
   unitCostCents: Cents;
   markupPercent: number;
+  weightGrams?: number;
   notes: string;
 }
 
@@ -309,6 +315,7 @@ export interface PurchaseLine {
   quantityReceived: number;
   unitCostCents: Cents;
   markupPercent: number;
+  weightGrams: number;
   notes: string;
 }
 
@@ -367,6 +374,7 @@ export interface PurchaseShipmentInput {
   shippedAt?: ISODate | null;
   expectedAt?: ISODate | null;
   chargeCents: Cents;
+  allocationBasis?: FreightAllocationBasis;
   notes: string;
 }
 
@@ -383,6 +391,8 @@ export interface PurchaseShipmentAllocation {
   description: string;
   quantity: number;
   allocatedCents: Cents;
+  allocationBasis: FreightAllocationBasis;
+  allocationWeight: number;
 }
 
 
@@ -596,6 +606,7 @@ export interface PurchaseShipment {
   expectedAt: ISODate | null;
   deliveredAt: string | null;
   chargeCents: Cents;
+  allocationBasis: FreightAllocationBasis;
   notes: string;
   createdAt: string;
   updatedAt: string;

@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -14,8 +15,8 @@ func shipmentFixture(t *testing.T, s *Service) (Purchase, PurchaseReceiptResult,
 		t.Fatal(err)
 	}
 	purchase, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", Lines: []PurchaseLineInput{
-		{Description: "SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 10},
-		{Description: "Battery", Quantity: 1, UnitCostCents: 20000, MarkupPercent: 9},
+		{Description: "SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 10, WeightGrams: 100},
+		{Description: "Battery", Quantity: 1, UnitCostCents: 20000, MarkupPercent: 9, WeightGrams: 500},
 	}}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -295,5 +296,175 @@ func TestPendingShipmentBlocksStockAllocationUntilDelivered(t *testing.T) {
 	}
 	if len(allocated.Document.Lines) != 1 || allocated.Document.Lines[0].UnitPriceCents <= 11000 {
 		t.Fatalf("landed courier cost was not included in the client price: %+v", allocated.Document.Lines)
+	}
+}
+
+func TestPurchaseShipmentAlternativeFreightAllocationBases(t *testing.T) {
+	tests := []struct {
+		basis string
+		want  []int64
+	}{
+		{"quantity", []int64{67, 34}},
+		{"weight", []int64{29, 72}},
+		{"equal", []int64{51, 50}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.basis, func(t *testing.T) {
+			s := newTestService(t)
+			purchase, receipt, courier := shipmentFixture(t, s)
+			shipment, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+				ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-" + tt.basis, ChargeCents: 101, AllocationBasis: tt.basis,
+			}, "shipment-basis-"+tt.basis+"-001")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if shipment.AllocationBasis != tt.basis {
+				t.Fatalf("basis=%q", shipment.AllocationBasis)
+			}
+			if _, err := s.SetPurchaseShipmentStatus(shipment.ID, "in_transit", ""); err != nil {
+				t.Fatal(err)
+			}
+			shipment, err = s.SetPurchaseShipmentStatus(shipment.ID, "delivered", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []int64{shipment.Allocations[0].AllocatedCents, shipment.Allocations[1].AllocatedCents}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("basis=%s allocations=%v want=%v", tt.basis, got, tt.want)
+			}
+			for _, allocation := range shipment.Allocations {
+				if allocation.AllocationBasis != tt.basis || allocation.AllocationWeight <= 0 {
+					t.Fatalf("allocation snapshot=%+v", allocation)
+				}
+			}
+		})
+	}
+}
+
+func TestPurchaseShipmentWeightBasisRejectsMissingWeightsAtCreation(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Weightless shipment supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	purchase, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-18", Lines: []PurchaseLineInput{
+		{Description: "Unknown weight item", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 10},
+	}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseStatus(purchase.ID, "ordered"); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.ReceivePurchase(purchase.ID, ReceivePurchaseInput{Lines: []PurchaseReceiptLineInput{{LineID: purchase.Lines[0].ID, Quantity: 1}}}, "weightless-receipt-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	courier, err := s.CreateCourier(CourierInput{Name: "Weightless courier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-NO-WEIGHT",
+		ChargeCents: 100, AllocationBasis: FreightBasisWeight,
+	}, "weightless-shipment-001")
+	if err == nil {
+		t.Fatal("weight-based shipment was created without item weights")
+	}
+	var shipmentCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchase_shipments WHERE receipt_id=?", receipt.ReceiptID).Scan(&shipmentCount); err != nil {
+		t.Fatal(err)
+	}
+	if shipmentCount != 0 {
+		t.Fatalf("invalid shipment persisted %d rows", shipmentCount)
+	}
+	var basis string
+	if err := s.DB.QueryRow("SELECT courier_allocation_basis FROM stock_intakes WHERE id=?", receipt.Items[0].IntakeID).Scan(&basis); err != nil {
+		t.Fatal(err)
+	}
+	if basis != FreightBasisValue {
+		t.Fatalf("failed shipment changed intake allocation basis to %q", basis)
+	}
+
+	// The failed weight selection must not strand the receipt. The operator can
+	// retry with a supported basis and complete the shipment normally.
+	shipment, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-QUANTITY",
+		ChargeCents: 100, AllocationBasis: FreightBasisQuantity,
+	}, "weightless-shipment-retry-001")
+	if err != nil {
+		t.Fatalf("valid alternative basis could not be selected after failed validation: %v", err)
+	}
+	if _, err := s.SetPurchaseShipmentStatus(shipment.ID, "in_transit", ""); err != nil {
+		t.Fatal(err)
+	}
+	delivered, err := s.SetPurchaseShipmentStatus(shipment.ID, "delivered", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivered.Status != "delivered" || len(delivered.Allocations) != 1 || delivered.Allocations[0].AllocatedCents != 100 {
+		t.Fatalf("valid retry did not post freight: %+v", delivered)
+	}
+}
+
+func TestFreightAllocationWeightAndBasisSnapshotsAreImmutable(t *testing.T) {
+	s := newTestService(t)
+	purchase, receipt, courier := shipmentFixture(t, s)
+
+	if _, err := s.DB.Exec("UPDATE purchase_lines SET weight_grams=999 WHERE id=?", purchase.Lines[0].ID); err == nil {
+		t.Fatal("ordered purchase line weight was mutable")
+	}
+	if _, err := s.DB.Exec("UPDATE stock_items SET weight_grams=999 WHERE id=?", receipt.Items[0].ID); err == nil {
+		t.Fatal("received stock weight snapshot was mutable")
+	}
+
+	shipment, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-IMMUTABLE-BASIS",
+		ChargeCents: 101, AllocationBasis: FreightBasisQuantity,
+	}, "shipment-immutable-basis-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE purchase_shipments SET allocation_basis='equal' WHERE id=?", shipment.ID); err == nil {
+		t.Fatal("shipment allocation basis was mutable")
+	}
+	var intakeID string
+	if err := s.DB.QueryRow("SELECT stock_intake_id FROM purchase_receipts WHERE id=?", receipt.ReceiptID).Scan(&intakeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE stock_intakes SET courier_allocation_basis='equal' WHERE id=?", intakeID); err == nil {
+		t.Fatal("stock intake allocation basis was mutable after shipment creation")
+	}
+}
+
+func TestLegacyValueFreightAllocationsExposeTheirOriginalWeights(t *testing.T) {
+	s := newTestService(t)
+	purchase, receipt, courier := shipmentFixture(t, s)
+	shipment, err := s.CreatePurchaseShipment(purchase.ID, PurchaseShipmentInput{
+		ReceiptID: receipt.ReceiptID, CourierID: courier.ID, Waybill: "WB-LEGACY-WEIGHT",
+		ChargeCents: 101, AllocationBasis: FreightBasisValue,
+	}, "shipment-legacy-weight-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseShipmentStatus(shipment.ID, "in_transit", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseShipmentStatus(shipment.ID, "delivered", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate rows written before migration v31 added allocation_weight.
+	if _, err := s.DB.Exec("DROP TRIGGER purchase_shipment_cost_allocations_prevent_update"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE purchase_shipment_cost_allocations SET allocation_weight=0 WHERE shipment_id=?", shipment.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := getPurchaseShipment(s.DB, shipment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Allocations) != 2 || loaded.Allocations[0].AllocationWeight != 20000 || loaded.Allocations[1].AllocationWeight != 20000 {
+		t.Fatalf("legacy value weights were not derived from the immutable original weight: %+v", loaded.Allocations)
 	}
 }

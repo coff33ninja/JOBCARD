@@ -291,7 +291,7 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 		t.Fatalf("receive status=%d", receive.StatusCode)
 	}
 
-	shipmentPayload := `{"receiptId":"` + receipt.ReceiptID + `","courierId":"` + courier.ID + `","waybill":"HTTP-WB-001","chargeCents":101}`
+	shipmentPayload := `{"receiptId":"` + receipt.ReceiptID + `","courierId":"` + courier.ID + `","waybill":"HTTP-WB-001","chargeCents":101,"allocationBasis":"quantity"}`
 	shipmentReq, _ := http.NewRequest(http.MethodPost, base+"/purchases/"+purchase.ID+"/shipments", strings.NewReader(shipmentPayload))
 	shipmentReq.Header.Set("Content-Type", "application/json")
 	shipmentReq.Header.Set("Idempotency-Key", "shipment-http-create-001")
@@ -304,7 +304,7 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	shipmentResponse.Body.Close()
-	if shipmentResponse.StatusCode != http.StatusCreated || shipment.Status != "booked" {
+	if shipmentResponse.StatusCode != http.StatusCreated || shipment.Status != "booked" || shipment.AllocationBasis != "quantity" {
 		t.Fatalf("shipment status=%d value=%+v", shipmentResponse.StatusCode, shipment)
 	}
 
@@ -321,7 +321,7 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	listed.Body.Close()
-	if listed.StatusCode != http.StatusOK || len(shipments) != 1 || shipments[0].Status != "delivered" || len(shipments[0].Allocations) != 2 {
+	if listed.StatusCode != http.StatusOK || len(shipments) != 1 || shipments[0].Status != "delivered" || shipments[0].AllocationBasis != "quantity" || len(shipments[0].Allocations) != 2 || shipments[0].Allocations[0].AllocatedCents != 67 || shipments[0].Allocations[1].AllocatedCents != 34 || shipments[0].Allocations[0].AllocationWeight != 2 || shipments[0].Allocations[1].AllocationWeight != 1 {
 		t.Fatalf("shipment list response status=%d values=%+v", listed.StatusCode, shipments)
 	}
 }

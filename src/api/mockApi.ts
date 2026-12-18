@@ -317,8 +317,10 @@ export class MockApi implements ApiClient {
     if (input.source === 'purchase' && !supplier && !input.supplierId) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Supplier is required for purchased stock');
     }
+    const allocationBasis = input.courierAllocationBasis || 'value';
+    if (!['value', 'quantity', 'weight', 'equal'].includes(allocationBasis)) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose value, quantity, weight or equal freight allocation');
     if (!Number.isSafeInteger(input.courierCostCents) || input.courierCostCents < 0 ||
-      (input.source === 'on_hand' && (input.couriered || input.courierCostCents !== 0 || Boolean(input.supplierId))) ||
+      (input.source === 'on_hand' && (input.couriered || input.courierCostCents !== 0 || Boolean(input.supplierId) || allocationBasis !== 'value')) ||
       (!input.couriered && input.courierCostCents !== 0)) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Courier details are invalid for this stock intake');
     }
@@ -326,23 +328,33 @@ export class MockApi implements ApiClient {
       throw new ApiError(400, 'VALIDATION_FAILED', 'At least one stock item is required');
     }
 
-    const weights = input.items.map((line) => {
+    const valueWeights = input.items.map((line) => {
       const description = line.description.trim();
       const valid = description.length > 0 && Number.isInteger(line.quantity) && line.quantity > 0 &&
         line.quantity <= 1_000_000 && Number.isSafeInteger(line.unitCostCents) && line.unitCostCents > 0 &&
         Number.isSafeInteger(line.unitCostCents * line.quantity) &&
+        Number.isInteger(line.weightGrams ?? 0) && (line.weightGrams ?? 0) >= 0 && (line.weightGrams ?? 0) <= 1_000_000_000 &&
         Number.isInteger(line.markupPercent) && line.markupPercent >= 8 && line.markupPercent <= 10;
       if (!valid) {
         throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8Gï¿½ï¿½10% markup');
       }
       return line.unitCostCents * line.quantity;
     });
-    const totalCost = weights.reduce((sum, weight) => sum + weight, 0);
-    if (!Number.isSafeInteger(totalCost) || (input.courierCostCents > 0 && totalCost <= 0)) {
+    const normalizedItems = input.items.map((line) => ({ ...line, description: line.description.trim(), weightGrams: line.weightGrams ?? 0 }));
+    const allocationWeights = normalizedItems.map((line) => {
+      if (allocationBasis === 'quantity') return line.quantity;
+      if (allocationBasis === 'equal') return 1;
+      if (allocationBasis === 'weight') {
+        if (line.weightGrams <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Weight-based freight allocation requires a positive weight in grams for every item');
+        return line.weightGrams * line.quantity;
+      }
+      return line.unitCostCents * line.quantity;
+    });
+    const totalWeight = allocationWeights.reduce((sum, weight) => sum + weight, 0);
+    if (!Number.isSafeInteger(totalWeight) || totalWeight <= 0 || !Number.isSafeInteger(valueWeights.reduce((sum, weight) => sum + weight, 0))) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Stock intake value is outside the supported range');
     }
 
-    const normalizedItems = input.items.map((line) => ({ ...line, description: line.description.trim() }));
     let supplierId = '';
     if (input.source === 'purchase') {
       const selected = input.supplierId
@@ -365,6 +377,7 @@ export class MockApi implements ApiClient {
       supplierId,
       couriered: input.couriered,
       courierCostCents: input.courierCostCents,
+      courierAllocationBasis: allocationBasis,
       items: normalizedItems,
     });
     const rawIdempotencyKey = input.idempotencyKey || '';
@@ -382,12 +395,12 @@ export class MockApi implements ApiClient {
       }
     }
 
-    const courierShares = weights.map(() => 0);
+    const courierShares = allocationWeights.map(() => 0);
     if (input.courierCostCents > 0) {
-      const total = BigInt(totalCost);
+      const total = BigInt(totalWeight);
       const remainders: { index: number; remainder: bigint }[] = [];
       let allocated = 0;
-      weights.forEach((weight, index) => {
+      allocationWeights.forEach((weight, index) => {
         const product = BigInt(input.courierCostCents) * BigInt(weight);
         const share = product / total;
         courierShares[index] = Number(share);
@@ -421,7 +434,9 @@ export class MockApi implements ApiClient {
       supplierId,
       couriered: input.couriered,
       courierCostCents: input.courierCostCents,
+      courierAllocationBasis: allocationBasis,
       description: line.description.trim(),
+      weightGrams: line.weightGrams,
       quantityReceived: line.quantity,
       quantityAvailable: line.quantity,
       unitCostCents: line.unitCostCents,
@@ -708,10 +723,10 @@ export class MockApi implements ApiClient {
     const sequence = this.purchases.filter((purchase) => purchase.reference.startsWith('PO-' + year + '-')).length + 1;
     const id = 'mock-purchase-' + Date.now() + '-' + this.nextMockId++;
     const lines = input.lines.map((line, index) => {
-      if (!line.description.trim() || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isInteger(line.unitCostCents) || line.unitCostCents <= 0 || ![8, 9, 10].includes(line.markupPercent)) {
+      if (!line.description.trim() || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isInteger(line.unitCostCents) || line.unitCostCents <= 0 || !Number.isInteger(line.weightGrams ?? 0) || (line.weightGrams ?? 0) < 0 || (line.weightGrams ?? 0) > 1_000_000_000 || ![8, 9, 10].includes(line.markupPercent)) {
         throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line ' + (index + 1));
       }
-      return { ...line, id: 'mock-purchase-line-' + Date.now() + '-' + this.nextMockId++, purchaseId: id, description: line.description.trim(), quantityOrdered: line.quantity, quantityReceived: 0, notes: line.notes || '' };
+      return { ...line, weightGrams: line.weightGrams ?? 0, id: 'mock-purchase-line-' + Date.now() + '-' + this.nextMockId++, purchaseId: id, description: line.description.trim(), quantityOrdered: line.quantity, quantityReceived: 0, notes: line.notes || '' };
     });
     const purchase: Purchase = {
       id, supplierId: supplier.id, supplierName: supplier.name, reference: 'PO-' + year + '-' + String(sequence).padStart(3, '0'),
@@ -752,10 +767,10 @@ export class MockApi implements ApiClient {
     const purchase = this.purchases.find((item) => item.id === id);
     if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
     if (purchase.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
-    if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || ![8, 9, 10].includes(input.markupPercent)) {
+    if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || !Number.isInteger(input.weightGrams ?? 0) || (input.weightGrams ?? 0) < 0 || (input.weightGrams ?? 0) > 1_000_000_000 || ![8, 9, 10].includes(input.markupPercent)) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line');
     }
-    const line = { ...input, id: 'mock-purchase-line-' + Date.now() + '-' + this.nextMockId++, purchaseId: id, description: input.description.trim(), quantityOrdered: input.quantity, quantityReceived: 0, notes: input.notes || '' };
+    const line = { ...input, weightGrams: input.weightGrams ?? 0, id: 'mock-purchase-line-' + Date.now() + '-' + this.nextMockId++, purchaseId: id, description: input.description.trim(), quantityOrdered: input.quantity, quantityReceived: 0, notes: input.notes || '' };
     purchase.lines.push(line);
     purchase.totalCents += line.quantityOrdered * line.unitCostCents;
     purchase.updatedAt = new Date().toISOString();
@@ -767,11 +782,11 @@ export class MockApi implements ApiClient {
     const line = purchase?.lines.find((item) => item.id === lineId);
     if (!purchase || !line) throw new ApiError(404, 'NOT_FOUND', 'Purchase line not found');
     if (purchase.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
-    if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || ![8, 9, 10].includes(input.markupPercent)) {
+    if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || !Number.isInteger(input.weightGrams ?? 0) || (input.weightGrams ?? 0) < 0 || (input.weightGrams ?? 0) > 1_000_000_000 || ![8, 9, 10].includes(input.markupPercent)) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line');
     }
     purchase.totalCents -= line.quantityOrdered * line.unitCostCents;
-    Object.assign(line, input, { description: input.description.trim(), quantityOrdered: input.quantity, quantityReceived: 0 });
+    Object.assign(line, input, { weightGrams: input.weightGrams ?? 0, description: input.description.trim(), quantityOrdered: input.quantity, quantityReceived: 0 });
     purchase.totalCents += line.quantityOrdered * line.unitCostCents;
     purchase.updatedAt = new Date().toISOString();
     return JSON.parse(JSON.stringify(purchase));
@@ -828,8 +843,8 @@ export class MockApi implements ApiClient {
       const stockItemId = 'mock-stock-' + Date.now() + '-' + this.nextMockId++;
       const item: StockItem = {
         id: stockItemId, intakeId, source: 'purchase', supplier: supplier?.name || purchase.supplierName,
-        supplierId: purchase.supplierId, couriered: false, courierCostCents: 0,
-        description: entry.line.description, quantityReceived: entry.quantity, quantityAvailable: entry.quantity,
+        supplierId: purchase.supplierId, couriered: false, courierCostCents: 0, courierAllocationBasis: 'value',
+        description: entry.line.description, weightGrams: entry.line.weightGrams, quantityReceived: entry.quantity, quantityAvailable: entry.quantity,
         unitCostCents: entry.line.unitCostCents, markupPercent: entry.line.markupPercent,
         courierAllocatedCents: 0, createdAt: receivedAt,
       };
@@ -857,7 +872,10 @@ export class MockApi implements ApiClient {
   async createPurchaseShipment(id: string, input: PurchaseShipmentInput, idempotencyKey: string): Promise<PurchaseShipment> {
     const key = idempotencyKey.trim();
     if (!key || key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A valid Idempotency-Key is required');
-    const fingerprint = JSON.stringify({ purchaseId: id, input });
+    const allocationBasis = input.allocationBasis || 'value';
+    if (!['value', 'quantity', 'weight', 'equal'].includes(allocationBasis)) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose value, quantity, weight or equal');
+    const normalizedInput = { ...input, allocationBasis };
+    const fingerprint = JSON.stringify({ purchaseId: id, input: normalizedInput });
     const previous = this.shipmentIdempotency.get(key);
     if (previous) {
       if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was used for a different shipment');
@@ -884,7 +902,7 @@ export class MockApi implements ApiClient {
       id: idValue, purchaseId: id, receiptId: receipt.id, courierId: courier.id, courierName: courier.name,
       courierServiceId: service?.id || null, courierService: service?.name || null, trackingUrl,
       waybill: input.waybill.trim(), status: 'booked', shippedAt: input.shippedAt || null, expectedAt: input.expectedAt || null,
-      deliveredAt: null, chargeCents: input.chargeCents, notes: input.notes.trim(), createdAt: now, updatedAt: now,
+      deliveredAt: null, chargeCents: input.chargeCents, allocationBasis, notes: input.notes.trim(), createdAt: now, updatedAt: now,
       events: [{ id: 'mock-shipment-event-' + this.nextMockId++, fromStatus: null, toStatus: 'booked', note: 'Shipment recorded', occurredAt: now }],
       allocations: [],
     };
@@ -909,23 +927,32 @@ export class MockApi implements ApiClient {
       if (status === 'delivered') {
         const receipt = (this.purchaseReceipts.get(purchaseId) || []).find((item) => item.id === shipment.receiptId);
         if (!receipt) throw new ApiError(409, 'NOT_FOUND', 'Shipment receipt not found');
-        const weights = receipt.lines.map((line) => {
+        const items = receipt.lines.map((line) => {
           const item = this.stockItems.find((stock) => stock.id === line.stockItemId);
-          return BigInt((item?.unitCostCents || 0) * line.quantity);
+          if (!item) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt stock item is missing');
+          return { line, item };
+        });
+        const weights = items.map(({ line, item }) => {
+          if (shipment.allocationBasis === 'quantity') return BigInt(line.quantity);
+          if (shipment.allocationBasis === 'equal') return 1n;
+          if (shipment.allocationBasis === 'weight') {
+            if (item.weightGrams <= 0) throw new ApiError(422, 'VALIDATION_FAILED', 'Weight-based freight allocation requires a positive weight in grams for every item');
+            return BigInt(item.weightGrams) * BigInt(line.quantity);
+          }
+          return BigInt(item.unitCostCents) * BigInt(line.quantity);
         });
         const total = weights.reduce((sum, weight) => sum + weight, 0n);
-        if (total <= 0n) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt has no positive stock value');
+        if (total <= 0n) throw new ApiError(409, 'INVALID_LANDED_COST', 'Receipt has no positive allocation weight');
         const shares = weights.map((weight) => Number((BigInt(shipment.chargeCents) * weight) / total));
         let remainder = shipment.chargeCents - shares.reduce((sum, value) => sum + value, 0);
         const remainders = weights.map((weight, index) => ({ index, value: (BigInt(shipment.chargeCents) * weight) % total })).sort((a, b) => a.value === b.value ? a.index - b.index : (a.value > b.value ? -1 : 1));
         for (let i = 0; i < remainder; i++) shares[remainders[i].index]++;
-        receipt.lines.forEach((line, index) => {
-          const item = this.stockItems.find((stock) => stock.id === line.stockItemId);
-          if (!item) return;
+        items.forEach(({ line, item }, index) => {
           item.couriered = true;
           item.courierCostCents += shipment.chargeCents;
           item.courierAllocatedCents += shares[index];
-          shipment.allocations.push({ stockItemId: item.id, description: item.description, quantity: line.quantity, allocatedCents: shares[index] });
+          item.courierAllocationBasis = shipment.allocationBasis;
+          shipment.allocations.push({ stockItemId: item.id, description: item.description, quantity: line.quantity, allocatedCents: shares[index], allocationBasis: shipment.allocationBasis, allocationWeight: Number(weights[index]) });
         });
         shipment.deliveredAt = now;
       }

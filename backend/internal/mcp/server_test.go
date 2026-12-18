@@ -91,6 +91,16 @@ func TestToolsListMatchesRegistryAndHidesSettingsWrite(t *testing.T) {
 		if m["inputSchema"].(map[string]any)["type"] != "object" || m["description"] == "" {
 			t.Errorf("bad tool %v", m["name"])
 		}
+		if m["name"] == "create_stock_intake" {
+			properties := m["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			if _, ok := properties["courierAllocationBasis"]; !ok {
+				t.Error("create_stock_intake schema is missing courierAllocationBasis")
+			}
+			itemProperties := properties["items"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+			if _, ok := itemProperties["weightGrams"]; !ok {
+				t.Error("create_stock_intake item schema is missing weightGrams")
+			}
+		}
 	}
 	for _, want := range []string{"list_clients", "list_stock_items", "create_stock_intake", "allocate_stock", "list_archived_clients", "find_duplicate_clients", "create_client", "update_client", "archive_client", "restore_client", "list_documents", "get_document", "create_draft", "update_draft",
 		"issue_document", "set_follow_up", "add_payment", "update_status", "convert_quotation", "export_document", "reveal_folder", "get_dashboard",
@@ -143,9 +153,9 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 		t.Fatalf("invalid stock intake must not create an approval request: %s", text)
 	}
 	text, isErr := call(t, s, 3, "create_stock_intake", map[string]any{
-		"source": "purchase", "supplier": "Parts Shop", "couriered": true, "courierCostCents": 500,
+		"source": "purchase", "supplier": "Parts Shop", "couriered": true, "courierCostCents": 500, "courierAllocationBasis": "weight",
 		"items": []any{map[string]any{
-			"description": "SSD", "quantity": 2, "unitCostCents": 10000, "markupPercent": 9,
+			"description": "SSD", "quantity": 2, "unitCostCents": 10000, "markupPercent": 9, "weightGrams": 100,
 		}},
 	})
 	if isErr {
@@ -173,6 +183,9 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	}
 	if len(items) != 1 {
 		t.Fatalf("stock items = %+v", items)
+	}
+	if items[0].WeightGrams != 100 || items[0].CourierAllocationBasis != "weight" || items[0].CourierAllocatedCents != 500 {
+		t.Fatalf("MCP did not persist the selected freight basis and weight snapshot: %+v", items[0])
 	}
 
 	text, isErr = call(t, s, 6, "allocate_stock", map[string]any{

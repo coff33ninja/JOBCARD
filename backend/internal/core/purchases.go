@@ -18,6 +18,7 @@ type PurchaseLineInput struct {
 	Quantity      int    `json:"quantity"`
 	UnitCostCents int64  `json:"unitCostCents"`
 	MarkupPercent int    `json:"markupPercent"`
+	WeightGrams   int    `json:"weightGrams"`
 	Notes         string `json:"notes"`
 }
 
@@ -44,6 +45,7 @@ type PurchaseLine struct {
 	QuantityReceived int    `json:"quantityReceived"`
 	UnitCostCents    int64  `json:"unitCostCents"`
 	MarkupPercent    int    `json:"markupPercent"`
+	WeightGrams      int    `json:"weightGrams"`
 	Notes            string `json:"notes"`
 }
 
@@ -105,6 +107,9 @@ func validatePurchaseInput(in PurchaseInput) error {
 		}
 		if line.UnitCostCents <= 0 || (line.Quantity > 0 && line.UnitCostCents > math.MaxInt64/int64(line.Quantity)) {
 			fields[prefix+".unitCostCents"] = "Must be positive and within range"
+		}
+		if line.WeightGrams < 0 || line.WeightGrams > 1000000000 {
+			fields[prefix+".weightGrams"] = "Must be between 0 and 1,000,000,000 grams"
 		}
 		if line.MarkupPercent < 8 || line.MarkupPercent > 10 {
 			fields[prefix+".markupPercent"] = "Must be 8, 9 or 10"
@@ -189,8 +194,8 @@ func (s *Service) CreatePurchase(input PurchaseInput, idempotencyKey string) (Pu
 		return Purchase{}, err
 	}
 	for _, line := range in.Lines {
-		if _, err := tx.Exec(`INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,notes) VALUES(?,?,?, ?,0,?,?,?)`,
-			newID("purchase-line"), id, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.Notes); err != nil {
+		if _, err := tx.Exec(`INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,weight_grams,notes) VALUES(?,?,?, ?,0,?,?,?,?)`,
+			newID("purchase-line"), id, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.WeightGrams, line.Notes); err != nil {
 			return Purchase{}, err
 		}
 	}
@@ -266,7 +271,7 @@ func getPurchase(q queryer, id string) (Purchase, error) {
 	if err != nil {
 		return p, err
 	}
-	rows, err := q.Query(`SELECT id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,notes FROM purchase_lines WHERE purchase_id=? ORDER BY rowid`, id)
+	rows, err := q.Query(`SELECT id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,weight_grams,notes FROM purchase_lines WHERE purchase_id=? ORDER BY rowid`, id)
 	if err != nil {
 		return p, err
 	}
@@ -274,7 +279,7 @@ func getPurchase(q queryer, id string) (Purchase, error) {
 	p.Lines = []PurchaseLine{}
 	for rows.Next() {
 		var line PurchaseLine
-		if err := rows.Scan(&line.ID, &line.PurchaseID, &line.Description, &line.QuantityOrdered, &line.QuantityReceived, &line.UnitCostCents, &line.MarkupPercent, &line.Notes); err != nil {
+		if err := rows.Scan(&line.ID, &line.PurchaseID, &line.Description, &line.QuantityOrdered, &line.QuantityReceived, &line.UnitCostCents, &line.MarkupPercent, &line.WeightGrams, &line.Notes); err != nil {
 			return p, err
 		}
 		if line.UnitCostCents > 0 && int64(line.QuantityOrdered) > (math.MaxInt64-p.TotalCents)/line.UnitCostCents {
@@ -385,6 +390,9 @@ func validatePurchaseLine(line PurchaseLineInput) (PurchaseLineInput, error) {
 	if line.UnitCostCents <= 0 || (line.Quantity > 0 && line.UnitCostCents > math.MaxInt64/int64(line.Quantity)) {
 		fields["unitCostCents"] = "Must be positive and within range"
 	}
+	if line.WeightGrams < 0 || line.WeightGrams > 1000000000 {
+		fields["weightGrams"] = "Must be between 0 and 1,000,000,000 grams"
+	}
 	if line.MarkupPercent < 8 || line.MarkupPercent > 10 {
 		fields["markupPercent"] = "Must be 8, 9 or 10"
 	}
@@ -416,7 +424,7 @@ func (s *Service) AddPurchaseLine(purchaseID string, input PurchaseLineInput) (P
 	if status != "draft" {
 		return Purchase{}, appErr(http.StatusConflict, "PURCHASE_NOT_EDITABLE", "Only draft purchase orders can be edited")
 	}
-	if _, err := tx.Exec(`INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,notes) VALUES(?,?,?, ?,0,?,?,?)`, newID("purchase-line"), purchaseID, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.Notes); err != nil {
+	if _, err := tx.Exec(`INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,weight_grams,notes) VALUES(?,?,?, ?,0,?,?,?,?)`, newID("purchase-line"), purchaseID, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.WeightGrams, line.Notes); err != nil {
 		return Purchase{}, err
 	}
 	now := nowISO()
@@ -457,7 +465,7 @@ func (s *Service) UpdatePurchaseLine(purchaseID, lineID string, input PurchaseLi
 	if status != "draft" {
 		return Purchase{}, appErr(http.StatusConflict, "PURCHASE_NOT_EDITABLE", "Only draft purchase orders can be edited")
 	}
-	if _, err := tx.Exec(`UPDATE purchase_lines SET description=?,quantity_ordered=?,unit_cost_cents=?,markup_percent=?,notes=? WHERE id=?`, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.Notes, lineID); err != nil {
+	if _, err := tx.Exec(`UPDATE purchase_lines SET description=?,quantity_ordered=?,unit_cost_cents=?,markup_percent=?,weight_grams=?,notes=? WHERE id=?`, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.WeightGrams, line.Notes, lineID); err != nil {
 		return Purchase{}, err
 	}
 	now := nowISO()

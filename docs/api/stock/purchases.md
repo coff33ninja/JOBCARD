@@ -28,7 +28,7 @@ All routes are under `/api/v1/stock/purchases`:
 - `POST /stock/supplier-invoices/{id}/credit-notes` records an append-only supplier credit note against the current invoice balance; see [supplier credit note details](supplier-credit-note-create.md).
 - `POST /stock/supplier-invoices/{invoiceId}/payments/{paymentId}/reversals` records an idempotent full or partial supplier payment reversal; see [supplier payment reversal details](supplier-payment-reversal-create.md).
 
-Line fields are `description`, `quantity`, `unitCostCents`, `markupPercent` (8-10, matching the current stock model); `unitCostCents` must be positive, and optional `notes`.
+Line fields are `description`, `quantity`, `unitCostCents`, `markupPercent` (8-10, matching the current stock model), optional `weightGrams` (per-unit weight, 0-1,000,000,000 grams) and optional `notes`. Weight is captured while the order is draft, frozen when ordered, and copied to received stock as an immutable snapshot.
 
 ## Response
 
@@ -55,8 +55,8 @@ Create and update operations return the complete purchase object, including `ref
 - Purchase creation, edits, line changes, status transitions and receipts write audit events in the same database transaction.
 - Receiving requires an idempotency key, creates one stock intake per receipt, links every stock item to its purchase line, and records an immutable receipt/receipt-line history. Partial receipts are supported; the same line can be received again only up to its outstanding quantity.
 - Creation retries with a matching idempotency key return the original purchase; changed-payload key reuse is rejected.
-- Migration v24 adds shipment records and immutable status/cost-allocation ledgers. One shipment is supported per receipt. The actual courier charge is allocated by received stock value only when delivered; the allocation and audit history are transactional. Active stock allocations must be reversed before shipment creation, and stock linked to a pending shipment cannot be allocated until delivery or cancellation so client pricing cannot miss freight. See [shipment API details](shipments.md).
-- Supplier invoice/payment tracking is implemented in migration v25, private invoice documents/payment proofs in migration v26, append-only full/partial payment reversals in migration v27, and append-only supplier credit notes in migration v28, all integrated into the Purchases UI. Invoice-line reconciliation, multiple parcels per receipt, and alternative freight allocation bases remain open.
+- Migration v24 adds shipment records and immutable status/cost-allocation ledgers. One shipment is supported per receipt. The actual courier charge is allocated only when delivered; migration v31 supports value, quantity, weight and equal-per-line bases, with the selected basis and allocation weights retained in the immutable ledger. Active stock allocations must be reversed before shipment creation, and stock linked to a pending shipment cannot be allocated until delivery or cancellation so client pricing cannot miss freight. See [shipment API details](shipments.md).
+- Supplier invoice/payment tracking is implemented in migration v25, private invoice documents/payment proofs in migration v26, append-only full/partial payment reversals in migration v27, supplier credit notes in migration v28, invoice-line reconciliation in migration v29 and multi-invoice remittance allocations in migration v30. Alternative freight allocation bases and immutable weight snapshots are implemented in migration v31. Multiple parcels per receipt, returns, stock adjustments/reservations and serial/warranty tracking remain open.
 
 ## Example
 
@@ -68,7 +68,7 @@ Create and update operations return the complete purchase object, including `ref
   "supplierInvoiceNumber": "",
   "notes": "",
   "lines": [
-    { "description": "1TB SSD", "quantity": 2, "unitCostCents": 89909, "markupPercent": 10 }
+    { "description": "1TB SSD", "quantity": 2, "unitCostCents": 89909, "markupPercent": 10, "weightGrams": 75 }
   ]
 }
 ```

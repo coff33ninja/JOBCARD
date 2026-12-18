@@ -177,7 +177,9 @@ const StockItemSchema = z.object({
   supplierId: z.string(),
   couriered: z.boolean(),
   courierCostCents: z.number(),
+  courierAllocationBasis: z.enum(['value', 'quantity', 'weight', 'equal']),
   description: z.string(),
+  weightGrams: z.number().int().nonnegative(),
   quantityReceived: z.number().int(),
   quantityAvailable: z.number().int(),
   unitCostCents: z.number(),
@@ -211,7 +213,7 @@ const CourierSchema = z.object({
 const PurchaseLineSchema = z.object({
   id: z.string(), purchaseId: z.string(), description: z.string(),
   quantityOrdered: z.number().int(), quantityReceived: z.number().int(),
-  unitCostCents: z.number(), markupPercent: z.number().int(), notes: z.string(),
+  unitCostCents: z.number(), markupPercent: z.number().int(), weightGrams: z.number().int().nonnegative(), notes: z.string(),
 });
 const PurchaseSchema = z.object({
   id: z.string(), supplierId: z.string(), supplierName: z.string(), reference: z.string(),
@@ -236,14 +238,14 @@ const PurchaseShipmentSchema = z.object({
   trackingUrl: z.string(), waybill: z.string(),
   status: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']),
   shippedAt: z.string().nullable(), expectedAt: z.string().nullable(), deliveredAt: z.string().nullable(),
-  chargeCents: z.number(), notes: z.string(), createdAt: z.string(), updatedAt: z.string(),
+  chargeCents: z.number(), allocationBasis: z.enum(['value', 'quantity', 'weight', 'equal']), notes: z.string(), createdAt: z.string(), updatedAt: z.string(),
   events: z.array(z.object({
     id: z.string(), fromStatus: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']).nullable(),
     toStatus: z.enum(['booked', 'in_transit', 'delivered', 'exception', 'cancelled']),
     note: z.string(), occurredAt: z.string(),
   })),
   allocations: z.array(z.object({
-    stockItemId: z.string(), description: z.string(), quantity: z.number().int(), allocatedCents: z.number(),
+    stockItemId: z.string(), description: z.string(), quantity: z.number().int(), allocatedCents: z.number(), allocationBasis: z.enum(['value', 'quantity', 'weight', 'equal']), allocationWeight: z.number().int(),
   })),
 });
 

@@ -23,6 +23,7 @@ type PurchaseShipmentInput struct {
 	ShippedAt        *string `json:"shippedAt"`
 	ExpectedAt       *string `json:"expectedAt"`
 	ChargeCents      int64   `json:"chargeCents"`
+	AllocationBasis  string  `json:"allocationBasis"`
 	Notes            string  `json:"notes"`
 }
 
@@ -35,10 +36,12 @@ type PurchaseShipmentEvent struct {
 }
 
 type PurchaseShipmentAllocation struct {
-	StockItemID    string `json:"stockItemId"`
-	Description    string `json:"description"`
-	Quantity       int    `json:"quantity"`
-	AllocatedCents int64  `json:"allocatedCents"`
+	StockItemID      string `json:"stockItemId"`
+	Description      string `json:"description"`
+	Quantity         int    `json:"quantity"`
+	AllocatedCents   int64  `json:"allocatedCents"`
+	AllocationBasis  string `json:"allocationBasis"`
+	AllocationWeight int64  `json:"allocationWeight"`
 }
 
 type PurchaseShipment struct {
@@ -56,6 +59,7 @@ type PurchaseShipment struct {
 	ExpectedAt       *string                      `json:"expectedAt"`
 	DeliveredAt      *string                      `json:"deliveredAt"`
 	ChargeCents      int64                        `json:"chargeCents"`
+	AllocationBasis  string                       `json:"allocationBasis"`
 	Notes            string                       `json:"notes"`
 	CreatedAt        string                       `json:"createdAt"`
 	UpdatedAt        string                       `json:"updatedAt"`
@@ -68,6 +72,9 @@ func normalizePurchaseShipmentInput(in PurchaseShipmentInput) PurchaseShipmentIn
 	in.CourierID = strings.TrimSpace(in.CourierID)
 	in.Waybill = strings.TrimSpace(in.Waybill)
 	in.Notes = strings.TrimSpace(in.Notes)
+	if basis, err := normalizeFreightAllocationBasis(in.AllocationBasis); err == nil {
+		in.AllocationBasis = basis
+	}
 	if in.CourierServiceID != nil {
 		value := strings.TrimSpace(*in.CourierServiceID)
 		if value == "" {
@@ -81,6 +88,9 @@ func normalizePurchaseShipmentInput(in PurchaseShipmentInput) PurchaseShipmentIn
 
 func validatePurchaseShipmentInput(in PurchaseShipmentInput) error {
 	fields := map[string]string{}
+	if _, err := normalizeFreightAllocationBasis(in.AllocationBasis); err != nil {
+		fields["allocationBasis"] = "Choose value, quantity, weight or equal"
+	}
 	if in.ReceiptID == "" || len(in.ReceiptID) > 160 {
 		fields["receiptId"] = "Choose a valid purchase receipt"
 	}
@@ -209,14 +219,42 @@ func (s *Service) CreatePurchaseShipment(purchaseID string, input PurchaseShipme
 	if itemCount == 0 {
 		return PurchaseShipment{}, appErr(http.StatusConflict, "EMPTY_PURCHASE_RECEIPT", "A shipment requires a receipt containing stock")
 	}
+	freightRows, err := tx.Query(`SELECT rl.quantity,si.unit_cost_cents,si.weight_grams
+		FROM purchase_receipt_lines rl JOIN stock_items si ON si.id=rl.stock_item_id
+		WHERE rl.receipt_id=? ORDER BY rl.rowid`, in.ReceiptID)
+	if err != nil {
+		return PurchaseShipment{}, err
+	}
+	freightLines := make([]FreightAllocationLine, 0, itemCount)
+	for freightRows.Next() {
+		var line FreightAllocationLine
+		if err := freightRows.Scan(&line.Quantity, &line.UnitCostCents, &line.WeightGrams); err != nil {
+			freightRows.Close()
+			return PurchaseShipment{}, err
+		}
+		freightLines = append(freightLines, line)
+	}
+	if err := freightRows.Err(); err != nil {
+		freightRows.Close()
+		return PurchaseShipment{}, err
+	}
+	if err := freightRows.Close(); err != nil {
+		return PurchaseShipment{}, err
+	}
+	if _, _, err := calculateFreightAllocationWeights(in.AllocationBasis, freightLines); err != nil {
+		return PurchaseShipment{}, err
+	}
 	now := nowISO()
 	id := newID("purchase-shipment")
 	var serviceID any
 	if in.CourierServiceID != nil {
 		serviceID = *in.CourierServiceID
 	}
-	if _, err := tx.Exec(`INSERT INTO purchase_shipments(id,purchase_id,receipt_id,courier_id,courier_service_id,waybill,status,shipped_at,expected_at,charge_cents,notes,idempotency_key,request_fingerprint,created_at,updated_at) VALUES(?,?,?,?,?,?,'booked',?,?,?,?,?,?,?,?)`,
-		id, purchaseID, in.ReceiptID, in.CourierID, serviceID, in.Waybill, in.ShippedAt, in.ExpectedAt, in.ChargeCents, in.Notes, key, fingerprint, now, now); err != nil {
+	if _, err := tx.Exec("UPDATE stock_intakes SET courier_allocation_basis=? WHERE id=(SELECT stock_intake_id FROM purchase_receipts WHERE id=?)", in.AllocationBasis, in.ReceiptID); err != nil {
+		return PurchaseShipment{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO purchase_shipments(id,purchase_id,receipt_id,courier_id,courier_service_id,waybill,status,shipped_at,expected_at,charge_cents,allocation_basis,notes,idempotency_key,request_fingerprint,created_at,updated_at) VALUES(?,?,?,?,?,?,'booked',?,?,?,?,?,?,?,?,?)`,
+		id, purchaseID, in.ReceiptID, in.CourierID, serviceID, in.Waybill, in.ShippedAt, in.ExpectedAt, in.ChargeCents, in.AllocationBasis, in.Notes, key, fingerprint, now, now); err != nil {
 		return PurchaseShipment{}, err
 	}
 	if _, err := tx.Exec("INSERT INTO purchase_shipment_events(id,shipment_id,from_status,to_status,note,occurred_at) VALUES(?,?,NULL,'booked','Shipment recorded',?)", newID("shipment-event"), id, now); err != nil {
@@ -271,11 +309,11 @@ func getPurchaseShipment(q queryer, id string) (PurchaseShipment, error) {
 	var value PurchaseShipment
 	var serviceID, serviceName, shippedAt, expectedAt, deliveredAt sql.NullString
 	err := q.QueryRow(`SELECT sh.id,sh.purchase_id,sh.receipt_id,sh.courier_id,c.name,c.tracking_url,sh.courier_service_id,cs.name,
-		sh.waybill,sh.status,sh.shipped_at,sh.expected_at,sh.delivered_at,sh.charge_cents,sh.notes,sh.created_at,sh.updated_at
+		sh.waybill,sh.status,sh.shipped_at,sh.expected_at,sh.delivered_at,sh.charge_cents,sh.allocation_basis,sh.notes,sh.created_at,sh.updated_at
 		FROM purchase_shipments sh JOIN couriers c ON c.id=sh.courier_id
 		LEFT JOIN courier_services cs ON cs.id=sh.courier_service_id WHERE sh.id=?`, id).Scan(
 		&value.ID, &value.PurchaseID, &value.ReceiptID, &value.CourierID, &value.CourierName, &value.TrackingURL, &serviceID, &serviceName,
-		&value.Waybill, &value.Status, &shippedAt, &expectedAt, &deliveredAt, &value.ChargeCents, &value.Notes, &value.CreatedAt, &value.UpdatedAt)
+		&value.Waybill, &value.Status, &shippedAt, &expectedAt, &deliveredAt, &value.ChargeCents, &value.AllocationBasis, &value.Notes, &value.CreatedAt, &value.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return value, notFound("Shipment", id)
 	}
@@ -325,7 +363,8 @@ func getPurchaseShipment(q queryer, id string) (PurchaseShipment, error) {
 	}
 	events.Close()
 	value.Allocations = []PurchaseShipmentAllocation{}
-	allocations, err := q.Query(`SELECT a.stock_item_id,si.description,rl.quantity,a.allocated_cents
+	allocations, err := q.Query(`SELECT a.stock_item_id,si.description,rl.quantity,a.allocated_cents,a.allocation_basis,
+			CASE WHEN a.allocation_weight=0 AND a.allocation_basis='value' THEN a.weight_cents ELSE a.allocation_weight END
 		FROM purchase_shipment_cost_allocations a JOIN stock_items si ON si.id=a.stock_item_id
 		JOIN purchase_receipt_lines rl ON rl.stock_item_id=si.id WHERE a.shipment_id=? ORDER BY a.rowid`, id)
 	if err != nil {
@@ -333,7 +372,7 @@ func getPurchaseShipment(q queryer, id string) (PurchaseShipment, error) {
 	}
 	for allocations.Next() {
 		var allocation PurchaseShipmentAllocation
-		if err := allocations.Scan(&allocation.StockItemID, &allocation.Description, &allocation.Quantity, &allocation.AllocatedCents); err != nil {
+		if err := allocations.Scan(&allocation.StockItemID, &allocation.Description, &allocation.Quantity, &allocation.AllocatedCents, &allocation.AllocationBasis, &allocation.AllocationWeight); err != nil {
 			allocations.Close()
 			return value, err
 		}
@@ -359,9 +398,9 @@ func (s *Service) SetPurchaseShipmentStatus(id, status, note string) (PurchaseSh
 		return PurchaseShipment{}, err
 	}
 	defer tx.Rollback()
-	var current, receiptID string
+	var current, receiptID, allocationBasis string
 	var charge int64
-	err = tx.QueryRow("SELECT status,receipt_id,charge_cents FROM purchase_shipments WHERE id=?", id).Scan(&current, &receiptID, &charge)
+	err = tx.QueryRow("SELECT status,receipt_id,charge_cents,allocation_basis FROM purchase_shipments WHERE id=?", id).Scan(&current, &receiptID, &charge, &allocationBasis)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PurchaseShipment{}, notFound("Shipment", id)
 	}
@@ -394,22 +433,22 @@ func (s *Service) SetPurchaseShipmentStatus(id, status, note string) (PurchaseSh
 			return PurchaseShipment{}, err
 		}
 		type itemWeight struct {
-			id, description string
-			quantity        int
-			unitCost        int64
+			id, description       string
+			quantity, weightGrams int
+			unitCost              int64
 		}
-		rows, err := tx.Query(`SELECT si.id,si.description,prl.quantity,si.unit_cost_cents
+		rows, err := tx.Query(`SELECT si.id,si.description,prl.quantity,si.unit_cost_cents,si.weight_grams
 			FROM purchase_receipt_lines prl JOIN stock_items si ON si.id=prl.stock_item_id
 			WHERE prl.receipt_id=? ORDER BY prl.rowid`, receiptID)
 		if err != nil {
 			return PurchaseShipment{}, err
 		}
 		items := []itemWeight{}
-		weights := []int64{}
-		var total int64
+		freightLines := []FreightAllocationLine{}
+		valueWeights := []int64{}
 		for rows.Next() {
 			var item itemWeight
-			if err := rows.Scan(&item.id, &item.description, &item.quantity, &item.unitCost); err != nil {
+			if err := rows.Scan(&item.id, &item.description, &item.quantity, &item.unitCost, &item.weightGrams); err != nil {
 				rows.Close()
 				return PurchaseShipment{}, err
 			}
@@ -417,13 +456,9 @@ func (s *Service) SetPurchaseShipmentStatus(id, status, note string) (PurchaseSh
 				rows.Close()
 				return PurchaseShipment{}, fmt.Errorf("shipment stock value exceeds supported range")
 			}
-			weight := item.unitCost * int64(item.quantity)
-			if weight > math.MaxInt64-total {
-				rows.Close()
-				return PurchaseShipment{}, fmt.Errorf("shipment total stock value exceeds supported range")
-			}
-			total += weight
-			weights = append(weights, weight)
+			valueWeight := item.unitCost * int64(item.quantity)
+			valueWeights = append(valueWeights, valueWeight)
+			freightLines = append(freightLines, FreightAllocationLine{Quantity: item.quantity, UnitCostCents: item.unitCost, WeightGrams: item.weightGrams})
 			items = append(items, item)
 		}
 		if err := rows.Err(); err != nil {
@@ -431,19 +466,23 @@ func (s *Service) SetPurchaseShipmentStatus(id, status, note string) (PurchaseSh
 			return PurchaseShipment{}, err
 		}
 		rows.Close()
-		shares, err := allocateCourierCost(charge, total, weights)
+		weights, totalWeight, err := calculateFreightAllocationWeights(allocationBasis, freightLines)
 		if err != nil {
 			return PurchaseShipment{}, err
 		}
-		if _, err := tx.Exec("UPDATE stock_intakes SET couriered=1,courier_cost_cents=courier_cost_cents+? WHERE id=?", charge, intakeID); err != nil {
+		shares, err := allocateCourierCost(charge, totalWeight, weights)
+		if err != nil {
+			return PurchaseShipment{}, err
+		}
+		if _, err := tx.Exec("UPDATE stock_intakes SET couriered=1,courier_cost_cents=courier_cost_cents+?,courier_allocation_basis=? WHERE id=?", charge, allocationBasis, intakeID); err != nil {
 			return PurchaseShipment{}, err
 		}
 		for i, item := range items {
 			if _, err := tx.Exec("UPDATE stock_items SET courier_allocated_cents=courier_allocated_cents+? WHERE id=?", shares[i], item.id); err != nil {
 				return PurchaseShipment{}, err
 			}
-			if _, err := tx.Exec("INSERT INTO purchase_shipment_cost_allocations(id,shipment_id,stock_item_id,weight_cents,allocated_cents,created_at) VALUES(?,?,?,?,?,?)",
-				newID("shipment-cost-allocation"), id, item.id, weights[i], shares[i], now); err != nil {
+			if _, err := tx.Exec("INSERT INTO purchase_shipment_cost_allocations(id,shipment_id,stock_item_id,weight_cents,allocated_cents,created_at,allocation_basis,allocation_weight) VALUES(?,?,?,?,?,?,?,?)",
+				newID("shipment-cost-allocation"), id, item.id, valueWeights[i], shares[i], now, allocationBasis, weights[i]); err != nil {
 				return PurchaseShipment{}, err
 			}
 		}

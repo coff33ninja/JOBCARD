@@ -882,3 +882,44 @@ func TestStockAllocationReversalAuditFailureRollsBackInvoiceAndInventory(t *test
 		t.Fatalf("audit failure persisted %d reversal rows", reversals)
 	}
 }
+
+func TestStockIntakeFreightAllocationBasisAndWeightSnapshots(t *testing.T) {
+	s := newTestService(t)
+	items, err := s.CreateStockIntake(StockIntakeInput{
+		Source: "purchase", Supplier: "Freight basis supplier", Couriered: true,
+		CourierCostCents: 101, CourierAllocationBasis: "weight", IdempotencyKey: "stock-weight-basis-001",
+		Items: []StockIntakeLineInput{
+			{Description: "SSD", Quantity: 2, UnitCostCents: 10000, MarkupPercent: 10, WeightGrams: 100},
+			{Description: "Battery", Quantity: 1, UnitCostCents: 20000, MarkupPercent: 9, WeightGrams: 500},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items=%+v", items)
+	}
+	if items[0].CourierAllocatedCents != 29 || items[1].CourierAllocatedCents != 72 {
+		t.Fatalf("weight shares=%+v", items)
+	}
+	for _, item := range items {
+		if item.WeightGrams == 0 || item.CourierAllocationBasis != "weight" {
+			t.Fatalf("weight snapshot=%+v", item)
+		}
+	}
+	_, err = s.CreateStockIntake(StockIntakeInput{
+		Source: "purchase", Supplier: "Missing weight supplier", Couriered: true,
+		CourierCostCents: 100, CourierAllocationBasis: "weight", IdempotencyKey: "stock-weight-basis-missing-001",
+		Items: []StockIntakeLineInput{{Description: "No weight", Quantity: 1, UnitCostCents: 10000, MarkupPercent: 10}},
+	})
+	if err == nil {
+		t.Fatal("weight basis accepted an item with no weight")
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM stock_intakes").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("failed weight intake persisted, intake count=%d", count)
+	}
+}

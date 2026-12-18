@@ -9,6 +9,7 @@ interface IntakeRow {
   quantity: string;
   unitCost: string;
   markupPercent: string;
+  weightGrams: string;
 }
 
 const newIntakeRow = (): IntakeRow => ({
@@ -16,6 +17,7 @@ const newIntakeRow = (): IntakeRow => ({
   quantity: '1',
   unitCost: '',
   markupPercent: '9',
+  weightGrams: '0',
 });
 
 function messageFromError(error: unknown): string {
@@ -41,6 +43,7 @@ export const InventoryView: React.FC = () => {
   const [supplierId, setSupplierId] = useState('');
   const [couriered, setCouriered] = useState(false);
   const [courierCost, setCourierCost] = useState('');
+  const [courierAllocationBasis, setCourierAllocationBasis] = useState<'value' | 'quantity' | 'weight' | 'equal'>('value');
   const [rows, setRows] = useState<IntakeRow[]>([newIntakeRow()]);
   const [selectedClients, setSelectedClients] = useState<Record<string, string>>({});
   const [assignmentQuantities, setAssignmentQuantities] = useState<Record<string, string>>({});
@@ -90,6 +93,7 @@ export const InventoryView: React.FC = () => {
       quantity: Number(row.quantity),
       unitCostCents: parseRandsToCents(row.unitCost),
       markupPercent: Number(row.markupPercent),
+      weightGrams: Number(row.weightGrams),
     }));
     if (intakeItems.some((item) =>
       !item.description || !Number.isInteger(item.quantity) || item.quantity < 1 ||

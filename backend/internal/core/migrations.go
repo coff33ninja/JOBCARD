@@ -164,6 +164,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "supplier_payment_batches_and_allocations",
 		Apply:   migrateSupplierPaymentBatches,
 	},
+	{
+		Version: 31,
+		Name:    "freight_allocation_bases_and_item_weights",
+		Apply:   migrateFreightAllocationBases,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -2611,6 +2616,95 @@ BEGIN SELECT RAISE(ABORT,'supplier payment allocations are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS supplier_payment_allocations_prevent_delete
 BEFORE DELETE ON supplier_payment_allocations
 BEGIN SELECT RAISE(ABORT,'supplier payment allocations are retained'); END;
+`)
+	return err
+}
+
+func migrateFreightAllocationBases(q queryer) error {
+	columns := []struct{ table, name, definition string }{
+		{"purchase_lines", "weight_grams", "INTEGER NOT NULL DEFAULT 0 CHECK(weight_grams>=0)"},
+		{"stock_items", "weight_grams", "INTEGER NOT NULL DEFAULT 0 CHECK(weight_grams>=0)"},
+		{"stock_intakes", "courier_allocation_basis", "TEXT NOT NULL DEFAULT 'value' CHECK(courier_allocation_basis IN ('value','quantity','weight','equal'))"},
+		{"purchase_shipments", "allocation_basis", "TEXT NOT NULL DEFAULT 'value' CHECK(allocation_basis IN ('value','quantity','weight','equal'))"},
+		{"purchase_shipment_cost_allocations", "allocation_basis", "TEXT NOT NULL DEFAULT 'value' CHECK(allocation_basis IN ('value','quantity','weight','equal'))"},
+		{"purchase_shipment_cost_allocations", "allocation_weight", "INTEGER NOT NULL DEFAULT 0 CHECK(allocation_weight>=0)"},
+	}
+	for _, column := range columns {
+		if err := ensureColumn(q, column.table, column.name, column.definition); err != nil {
+			return fmt.Errorf("add %s.%s: %w", column.table, column.name, err)
+		}
+	}
+	_, err := q.Exec(`
+CREATE TRIGGER IF NOT EXISTS purchase_lines_weight_validate_insert
+BEFORE INSERT ON purchase_lines
+WHEN NEW.weight_grams IS NULL OR NEW.weight_grams<0
+BEGIN SELECT RAISE(ABORT,'purchase line weight must be zero or greater'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_lines_weight_immutable_after_order
+BEFORE UPDATE OF weight_grams ON purchase_lines
+WHEN NEW.weight_grams<>OLD.weight_grams
+ AND (SELECT status FROM purchases WHERE id=OLD.purchase_id)<>'draft'
+BEGIN SELECT RAISE(ABORT,'purchase line weight is immutable after ordering'); END;
+CREATE TRIGGER IF NOT EXISTS stock_items_weight_validate_insert
+BEFORE INSERT ON stock_items
+WHEN NEW.weight_grams IS NULL OR NEW.weight_grams<0
+BEGIN SELECT RAISE(ABORT,'stock item weight must be zero or greater'); END;
+CREATE TRIGGER IF NOT EXISTS stock_items_weight_validate_update
+BEFORE UPDATE OF weight_grams ON stock_items
+WHEN NEW.weight_grams IS NULL OR NEW.weight_grams<0
+BEGIN SELECT RAISE(ABORT,'stock item weight must be zero or greater'); END;
+CREATE TRIGGER IF NOT EXISTS stock_items_weight_immutable
+BEFORE UPDATE OF weight_grams ON stock_items
+WHEN NEW.weight_grams<>OLD.weight_grams
+BEGIN SELECT RAISE(ABORT,'stock item weight is an immutable receipt snapshot'); END;
+CREATE TRIGGER IF NOT EXISTS stock_items_purchase_line_weight_validate
+BEFORE INSERT ON stock_items
+WHEN NEW.purchase_line_id IS NOT NULL AND NOT EXISTS(
+ SELECT 1 FROM purchase_lines pl WHERE pl.id=NEW.purchase_line_id AND pl.weight_grams=NEW.weight_grams
+)
+BEGIN SELECT RAISE(ABORT,'stock item weight must match its purchase line'); END;
+CREATE TRIGGER IF NOT EXISTS stock_intakes_allocation_basis_validate_insert
+BEFORE INSERT ON stock_intakes
+WHEN NEW.courier_allocation_basis NOT IN ('value','quantity','weight','equal')
+BEGIN SELECT RAISE(ABORT,'invalid courier allocation basis'); END;
+CREATE TRIGGER IF NOT EXISTS stock_intakes_allocation_basis_validate_update
+BEFORE UPDATE OF courier_allocation_basis ON stock_intakes
+WHEN NEW.courier_allocation_basis NOT IN ('value','quantity','weight','equal')
+BEGIN SELECT RAISE(ABORT,'invalid courier allocation basis'); END;
+CREATE TRIGGER IF NOT EXISTS stock_intakes_allocation_basis_immutable
+BEFORE UPDATE OF courier_allocation_basis ON stock_intakes
+WHEN NEW.courier_allocation_basis<>OLD.courier_allocation_basis
+ AND (OLD.courier_cost_cents>0
+   OR EXISTS(SELECT 1 FROM purchase_receipts r JOIN purchase_shipments sh ON sh.receipt_id=r.id WHERE r.stock_intake_id=OLD.id)
+   OR EXISTS(SELECT 1 FROM stock_allocations a LEFT JOIN stock_allocation_reversals ar ON ar.allocation_id=a.id WHERE a.item_id IN (SELECT id FROM stock_items WHERE intake_id=OLD.id) AND ar.id IS NULL))
+BEGIN SELECT RAISE(ABORT,'courier allocation basis is immutable after shipment, charge or stock allocation'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipments_allocation_basis_validate_insert
+BEFORE INSERT ON purchase_shipments
+WHEN NEW.allocation_basis NOT IN ('value','quantity','weight','equal')
+BEGIN SELECT RAISE(ABORT,'invalid shipment allocation basis'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipments_allocation_basis_immutable
+BEFORE UPDATE OF allocation_basis ON purchase_shipments
+WHEN NEW.allocation_basis<>OLD.allocation_basis
+BEGIN SELECT RAISE(ABORT,'shipment allocation basis is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS purchase_shipment_cost_allocations_validate_basis
+BEFORE INSERT ON purchase_shipment_cost_allocations
+WHEN NEW.allocation_basis NOT IN ('value','quantity','weight','equal')
+ OR NEW.allocation_weight<=0
+ OR NOT EXISTS(
+   SELECT 1 FROM purchase_shipments sh
+   JOIN purchase_receipts r ON r.id=sh.receipt_id
+   JOIN purchase_receipt_lines rl ON rl.receipt_id=r.id
+   JOIN stock_items si ON si.id=rl.stock_item_id
+   WHERE sh.id=NEW.shipment_id AND sh.allocation_basis=NEW.allocation_basis
+    AND si.id=NEW.stock_item_id
+    AND NEW.weight_cents=si.unit_cost_cents*rl.quantity
+    AND NEW.allocation_weight=CASE sh.allocation_basis
+      WHEN 'value' THEN si.unit_cost_cents*rl.quantity
+      WHEN 'quantity' THEN rl.quantity
+      WHEN 'weight' THEN si.weight_grams*rl.quantity
+      WHEN 'equal' THEN 1
+      ELSE 0 END
+ )
+BEGIN SELECT RAISE(ABORT,'shipment allocation basis or weight does not match its receipt stock'); END;
 `)
 	return err
 }

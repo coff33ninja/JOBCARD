@@ -1,6 +1,6 @@
 # Procurement, Suppliers & Couriers ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â Design and Capability Gaps
 
-Status: partially implemented. Migrations v21-v30 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, value-weighted landed costs, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents/payment proofs, immutable supplier invoice-line reconciliation and immutable supplier payment batches with multi-invoice allocations. Supplier, courier, courier-service, purchase, shipment, invoice, payment, batch, reversal, credit-note and reconciliation APIs are implemented with audit coverage. The Purchases tab includes order editing, receiving, courier tracking, invoice creation, line reconciliation, individual and combined remittance payments, reversals, credit notes, balances and void history. Still missing: alternative freight allocation bases, multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
+Status: partially implemented. Migrations v21-v31 provide supplier/courier master data, purchase orders, partial/complete receiving, shipment tracking, selectable value/quantity/weight/equal landed-cost allocation, supplier invoices, append-only supplier payments and payment reversals, append-only supplier credit notes, private invoice documents/payment proofs, immutable supplier invoice-line reconciliation and immutable supplier payment batches with multi-invoice allocations. Supplier, courier, courier-service, purchase, shipment, invoice, payment, batch, reversal, credit-note and reconciliation APIs are implemented with audit coverage. The Purchases tab includes order editing, receiving, courier tracking, invoice creation, line reconciliation, individual and combined remittance payments, reversals, credit notes, balances and void history. Still missing: multiple parcels per receipt, returns, stock adjustments, reservations and serial/warranty workflows.
 Companion: [CONTRACTS_AND_PAYMENT_PROOFS.md](CONTRACTS_AND_PAYMENT_PROOFS.md)
 Labour pricing: [SERVICE_CATALOGUE_AND_LABOUR_PRICING.md](SERVICE_CATALOGUE_AND_LABOUR_PRICING.md)
 
@@ -32,11 +32,11 @@ Consequences of the current model:
 
 1. Purchases link to a shared supplier master record and retain the original supplier-name snapshot. Migration v25 adds supplier invoice and append-only payment records. Migration v26 adds private supplier invoice documents and payment proofs with MIME sniffing, SHA-256 integrity, deduplication, backup coverage and diagnostics. Migration v27 adds append-only full/partial payment reversals with idempotency and net-balance recalculation. Migration v28 adds append-only credit notes with separate subtotal/VAT, invoice-balance limits, idempotency, supplier-level unique references and net settlement recalculation. Migration v29 adds immutable invoice-line reconciliation with exact header subtotal/VAT matching, cumulative PO quantity limits, purchase-price variance and invoiced-before-receipt flags. Migration v30 adds one remittance header with immutable allocations across multiple invoices; each allocation is a normal child payment, so existing reversals remain per invoice. Batch, child payments, allocations and audit commit atomically.
 2. One courier charge covers the whole intake. If half the order is collected and half is delivered, or two couriers are used, the cost cannot be represented.
-3. Courier is always split **pro-rata by item value**. A R899 SSD absorbs 72% of the freight even when the R345 HDD is the heavy item. That distorts margin per part.
+3. Freight was originally split pro-rata by item value. Migration v31 now supports value, quantity, weight and equal-per-line allocation, with the selected basis and per-item weights retained in the immutable shipment allocation ledger. Manual allocation is not implemented.
 4. Courier is always **absorbed into the item price**. There is no way to pass courier to the client as a separate line, which is what happened on `INV-2026-001` (the R75 courier sits as its own line, outside stock).
 5. Markup is restricted to 8, 9, or 10 percent by a `CHECK` constraint. A pass-through part at cost, or an accessory at 25%, cannot be recorded.
-6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs, payment reversals, supplier credit notes, invoice-line reconciliation and multi-invoice remittance batches are now recorded. The next financial workflow gaps are alternative freight allocation bases, multiple parcels per receipt, returns and stock adjustments.
-7. No returns, credits, damaged stock, or stock counts. A part used for testing stays "available" forever.
+6. Purchase orders, supplier invoice/payment status, invoice documents, payment proofs, payment reversals, supplier credit notes, invoice-line reconciliation and multi-invoice remittance batches are now recorded. The next workflow gaps are multiple parcels per receipt, returns and stock adjustments.
+7. No stock returns, stock credits, damaged-stock workflow, or stock counts. A part used for testing stays "available" forever.
 8. No serial numbers, so warranty on a specific SSD or battery cannot be traced.
 
 ---
@@ -602,7 +602,7 @@ The API supports idempotent shipment creation, shipment listing per purchase, co
 
 The actual freight charge is posted when the shipment is marked delivered. In one transaction, JobCard updates the intake courier cost, marks it couriered, distributes the charge over the receipt's stock items by received extended cost, records the per-item allocations, appends the status event and writes the audit event. Integer-cent largest-remainder allocation is deterministic. Any database or audit failure rolls back the delivery and all cost changes.
 
-Automated evidence covers the shipment lifecycle, event history, wrong-purchase receipt rejection, duplicate receipt shipment rejection, idempotent retries (including concurrent creation), exact cent allocation, and rollback after an injected audit failure. The backend API, frontend ApiClient/MockApi methods and Procurement Purchases tab are implemented. Tracking links open the courier URL generated from the configured waybill template. Multiple parcels per receipt and non-value allocation bases remain open.
+Automated evidence covers the shipment lifecycle, event history, wrong-purchase receipt rejection, duplicate receipt shipment rejection, idempotent retries (including concurrent creation), exact cent allocation, and rollback after an injected audit failure. The backend API, frontend ApiClient/MockApi methods and Procurement Purchases tab are implemented. Tracking links open the courier URL generated from the configured waybill template. Multiple parcels per receipt remain open; alternative freight allocation bases are implemented in migration v31.
 
 API reference: [shipments.md](api/stock/shipments.md)
 
@@ -666,3 +666,21 @@ API routes:
 - GET /api/v1/stock/supplier-invoice-documents/{id}/file
 - GET/POST /api/v1/stock/supplier-invoices/{invoiceId}/payments/{paymentId}/proofs
 - GET /api/v1/stock/supplier-payment-proofs/{id}/file
+
+## Alternative freight allocation bases and weight snapshots (migration v31)
+
+Migration v31 adds optional item weights in grams to purchase-order lines and received stock items. Weight is captured on a draft purchase line before ordering, becomes immutable once the purchase is ordered, and is copied into the received stock row as an immutable snapshot. Existing rows retain zero weight and continue to use value-based freight allocation by default.
+
+Freight can be allocated across the receipt by:
+- **Value:** each received line's extended purchase cost.
+- **Quantity:** the number of received units.
+- **Weight:** per-unit grams multiplied by received quantity; every line must have a positive weight.
+- **Equal:** one equal share per receipt line, regardless of quantity.
+
+The allocation basis is selected when recording the shipment. It is immutable after shipment creation. Largest-remainder allocation distributes integer cents deterministically and guarantees the allocated total equals the courier charge. The stored allocation records retain both the original value weight (for audit/comparison) and the actual selected allocation basis/weight. Existing shipments and historical allocations remain value-based. Their original allocation weight is derived from the pre-existing immutable `weight_cents` field when the new allocation-weight column is absent/zero; no historical ledger rows are rewritten.
+
+The direct stock-intake path also accepts an allocation basis and optional weights. Weight-based intakes reject missing or zero weights before writing any rows. Database triggers protect purchase-line and received-stock weight snapshots, prevent changing an intake basis after freight, shipment or stock allocation has been recorded, and verify that shipment allocation rows match the receipt and selected basis.
+
+The Purchases UI exposes weight on purchase lines and the allocation-basis selector on shipment creation. The Inventory stock-purchase form exposes the same weight/basis controls for direct stock intake. API types and MockApi behaviour mirror the HTTP API.
+
+Verification: Go core tests cover deterministic value/quantity/weight/equal allocation, missing weights, exact cent totals, immutable purchase/stock/shipment snapshots and failed-delivery rollback. Full Go/API, frontend contract, lint and build suites are recorded in the delivery checkpoint before release. Migration v31 is not applied to the configured live database by this development work.

@@ -28,9 +28,9 @@ type PurchaseReceiptResult struct {
 }
 
 type receivablePurchaseLine struct {
-	id, description           string
-	ordered, received, markup int
-	unitCost                  int64
+	id, description                        string
+	ordered, received, markup, weightGrams int
+	unitCost                               int64
 }
 
 func (s *Service) ReceivePurchase(purchaseID string, input ReceivePurchaseInput, idempotencyKey string) (PurchaseReceiptResult, error) {
@@ -95,7 +95,7 @@ func (s *Service) ReceivePurchase(purchaseID string, input ReceivePurchaseInput,
 	stockLines := make([]StockIntakeLineInput, 0, len(in.Lines))
 	for _, requested := range in.Lines {
 		var line receivablePurchaseLine
-		err := tx.QueryRow(`SELECT id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent FROM purchase_lines WHERE id=? AND purchase_id=?`, requested.LineID, purchaseID).Scan(&line.id, &line.description, &line.ordered, &line.received, &line.unitCost, &line.markup)
+		err := tx.QueryRow(`SELECT id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,weight_grams FROM purchase_lines WHERE id=? AND purchase_id=?`, requested.LineID, purchaseID).Scan(&line.id, &line.description, &line.ordered, &line.received, &line.unitCost, &line.markup, &line.weightGrams)
 		if errors.Is(err, sql.ErrNoRows) {
 			return PurchaseReceiptResult{}, notFound("Purchase line", requested.LineID)
 		}
@@ -109,7 +109,7 @@ func (s *Service) ReceivePurchase(purchaseID string, input ReceivePurchaseInput,
 			return PurchaseReceiptResult{}, invalid("A purchase line must have a positive unit cost before it can be received into stock", map[string]string{"unitCostCents": "Must be positive for inventory"})
 		}
 		lines = append(lines, line)
-		stockLines = append(stockLines, StockIntakeLineInput{Description: line.description, Quantity: requested.Quantity, UnitCostCents: line.unitCost, MarkupPercent: line.markup})
+		stockLines = append(stockLines, StockIntakeLineInput{Description: line.description, Quantity: requested.Quantity, UnitCostCents: line.unitCost, MarkupPercent: line.markup, WeightGrams: line.weightGrams})
 	}
 	if _, _, err := validateStockLines(stockLines); err != nil {
 		return PurchaseReceiptResult{}, err
@@ -128,7 +128,7 @@ func (s *Service) ReceivePurchase(purchaseID string, input ReceivePurchaseInput,
 	for i, line := range lines {
 		stockItemID := newID("stock-item")
 		requested := in.Lines[i]
-		if _, err := tx.Exec(`INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents,purchase_line_id) VALUES(?,?,?,?,?,?,0,?)`, stockItemID, intakeID, line.description, requested.Quantity, line.unitCost, line.markup, line.id); err != nil {
+		if _, err := tx.Exec(`INSERT INTO stock_items(id,intake_id,description,quantity_received,unit_cost_cents,markup_percent,courier_allocated_cents,purchase_line_id,weight_grams) VALUES(?,?,?,?,?,?,0,?,?)`, stockItemID, intakeID, line.description, requested.Quantity, line.unitCost, line.markup, line.id, line.weightGrams); err != nil {
 			return PurchaseReceiptResult{}, err
 		}
 		receiptLineID := newID("purchase-receipt-line")
