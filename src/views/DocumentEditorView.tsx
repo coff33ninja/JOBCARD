@@ -582,7 +582,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       )}
 
       {error && (
-        <div className="bg-rose-50 border border-rose-200 text-rose-800 p-3.5 rounded-md text-xs flex items-center gap-2">
+        <div role="alert" className="bg-rose-50 border border-rose-200 text-rose-800 p-3.5 rounded-md text-xs flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -617,7 +617,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         {/* Client Selector with inline "+ New Client" */}
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="block text-xs font-semibold text-slate-700">
+            <label htmlFor="document-client" className="block text-xs font-semibold text-slate-700">
               Client / Customer <span className="text-rose-500">*</span>
             </label>
             <button
@@ -630,6 +630,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             </button>
           </div>
           <select
+            id="document-client"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
             disabled={isIssued}
@@ -646,10 +647,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         {/* Device Reference & Service Scope */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="document-reference" className="block text-xs font-semibold text-slate-700 mb-1">
               Device / Job Reference <span className="text-rose-500">*</span>
             </label>
             <input
+              id="document-reference"
               type="text"
               required
               placeholder="e.g. Dell Latitude 5420 (SN: 99182)"
@@ -660,10 +662,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="document-scope" className="block text-xs font-semibold text-slate-700 mb-1">
               Service Scope
             </label>
             <input
+              id="document-scope"
               type="text"
               placeholder="e.g. SSD upgrade & thermal repaste"
               value={scope}
@@ -716,6 +719,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 <div key={idx} className="flex items-start gap-2">
                   <input
                     type="text"
+                    aria-label={`Intake item ${idx + 1} name`}
                     placeholder="Item (e.g. Laptop, charger)"
                     value={item.label}
                     onChange={(e) => handleUpdateIntakeItem(idx, 'label', e.target.value)}
@@ -724,6 +728,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                   />
                   <input
                     type="text"
+                    aria-label={`Intake item ${idx + 1} condition and notes`}
                     placeholder="Condition / accessories / notes"
                     value={item.value}
                     onChange={(e) => handleUpdateIntakeItem(idx, 'value', e.target.value)}
@@ -735,7 +740,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                       type="button"
                       onClick={() => handleRemoveIntakeItem(idx)}
                       className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
-                      aria-label="Remove intake item"
+                      aria-label={`Remove intake item ${idx + 1}`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -750,10 +755,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         {type === 'quotation' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="document-turnaround" className="block text-xs font-semibold text-slate-700 mb-1">
                 Estimated Turnaround
               </label>
               <input
+                id="document-turnaround"
                 type="text"
                 placeholder="e.g. 2-3 working days"
                 value={turnaround}
@@ -763,12 +769,13 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="document-deposit" className="block text-xs font-semibold text-slate-700 mb-1">
                 Required Deposit (Rands)
               </label>
               <div className="relative">
                 <span className="absolute left-3 top-2 text-slate-400 font-mono text-sm">R</span>
                 <input
+                  id="document-deposit"
                   type="text"
                   placeholder="0.00"
                   value={depositRands}
@@ -811,6 +818,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 <div key={idx} className="flex items-start gap-2">
                   <input
                     type="text"
+                    aria-label={`Work item ${idx + 1} title`}
                     placeholder="Title (e.g. Hardware swap)"
                     value={item.title}
                     onChange={(e) => handleUpdateWorkItem(idx, 'title', e.target.value)}
@@ -819,6 +827,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                   />
                   <input
                     type="text"
+                    aria-label={`Work item ${idx + 1} details`}
                     placeholder="Details & outcomes"
                     value={item.detail}
                     onChange={(e) => handleUpdateWorkItem(idx, 'detail', e.target.value)}
@@ -830,6 +839,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                       type="button"
                       onClick={() => handleRemoveWorkItem(idx)}
                       className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                      aria-label={`Remove work item ${idx + 1}`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -878,6 +888,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                         <div className="space-y-1">
                           <input
                             type="text"
+                            aria-label={`Line item ${idx + 1} description`}
                             placeholder="e.g. 1TB SSD / Labour"
                             value={line.description}
                             onChange={(e) => handleUpdateLine(idx, 'description', e.target.value)}
@@ -886,6 +897,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                           />
                           <input
                             type="text"
+                            aria-label={`Line item ${idx + 1} additional description`}
                             placeholder="Additional item description (optional)"
                             value={line.detail || ''}
                             onChange={(e) => handleUpdateLine(idx, 'detail', e.target.value)}
@@ -897,6 +909,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                       <td className="py-2 px-2">
                         <input
                           type="number"
+                          aria-label={`Line item ${idx + 1} quantity`}
                           step="0.5"
                           min="0.5"
                           value={line.qty}
@@ -908,6 +921,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                       <td className="py-2 px-2">
                         <input
                           type="text"
+                          aria-label={`Line item ${idx + 1} unit price in rands`}
                           placeholder="0.00"
                           value={(line.unitPriceCents / 100).toFixed(2)}
                           onChange={(e) => handleUpdateLine(idx, 'unitPriceCents', e.target.value)}
@@ -927,6 +941,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                             type="button"
                             onClick={() => handleRemoveLine(idx)}
                             className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                            aria-label={`Remove line item ${idx + 1}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -941,7 +956,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             {/* Live Totals Card */}
             <div className="flex justify-end pt-3 border-t border-slate-200">
               <div className="w-72 bg-slate-50 p-3 rounded-md border border-slate-200 space-y-1.5 text-xs">
-                <label className="flex items-center justify-between gap-3 pb-2 border-b border-slate-200 text-slate-700"><span className="font-semibold">Document discount (%)</span><input type="number" min="0" max="100" step="0.01" value={(documentDiscountBasisPoints/100).toFixed(2)} onChange={(e)=>{const value=Number(e.target.value);setDocumentDiscountBasisPoints(Number.isFinite(value)?Math.max(0,Math.min(10000,Math.round(value*100))):0);}} disabled={isIssued} className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono disabled:opacity-60"/></label>
+                <label className="flex items-center justify-between gap-3 pb-2 border-b border-slate-200 text-slate-700"><span className="font-semibold">Document discount (%)</span><input type="number" min="0" max="100" step="0.01" aria-label="Document discount percentage" value={(documentDiscountBasisPoints/100).toFixed(2)} onChange={(e)=>{const value=Number(e.target.value);setDocumentDiscountBasisPoints(Number.isFinite(value)?Math.max(0,Math.min(10000,Math.round(value*100))):0);}} disabled={isIssued} className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono disabled:opacity-60"/></label>
                 <div className="flex justify-between text-slate-600">
                   <span>Subtotal:</span>
                   <span className="font-mono font-medium">{formatCents(calculated.subtotalCents)}</span>
@@ -997,6 +1012,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
                     <input
                       type="text"
+                      aria-label={`Diagnostic section ${idx + 1} title`}
                       placeholder="Section (e.g. Initial health audit)"
                       value={section.title}
                       onChange={(e) => handleUpdateDiagnosticSection(idx, 'title', e.target.value)}
@@ -1005,6 +1021,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                     />
                     <input
                       type="text"
+                      aria-label={`Diagnostic section ${idx + 1} status`}
                       placeholder="Status (e.g. Passed, Issue found)"
                       value={section.status}
                       onChange={(e) => handleUpdateDiagnosticSection(idx, 'status', e.target.value)}
@@ -1023,6 +1040,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                     )}
                     <textarea
                       rows={3}
+                      aria-label={`Diagnostic section ${idx + 1} details`}
                       placeholder="Tests performed, findings, diagnosis, or resolution"
                       value={section.details}
                       onChange={(e) => handleUpdateDiagnosticSection(idx, 'details', e.target.value)}
@@ -1047,6 +1065,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 <label className="block text-xs font-semibold text-slate-700">Technician</label>
                 <input
                   type="text"
+                  aria-label="Technician signature or name"
                   placeholder="Technician signature / name"
                   value={authorization.technicianSignature}
                   onChange={(e) => handleUpdateAuthorization('technicianSignature', e.target.value)}
@@ -1055,6 +1074,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 />
                 <input
                   type="text"
+                  aria-label="Technician sign-off date"
                   placeholder="Date (YYYY-MM-DD)"
                   value={authorization.technicianDate}
                   onChange={(e) => handleUpdateAuthorization('technicianDate', e.target.value)}
@@ -1066,6 +1086,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 <label className="block text-xs font-semibold text-slate-700">Client</label>
                 <input
                   type="text"
+                  aria-label="Client signature or name"
                   placeholder="Client signature / name"
                   value={authorization.clientSignature}
                   onChange={(e) => handleUpdateAuthorization('clientSignature', e.target.value)}
@@ -1074,6 +1095,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                 />
                 <input
                   type="text"
+                  aria-label="Client sign-off date"
                   placeholder="Date (YYYY-MM-DD)"
                   value={authorization.clientDate}
                   onChange={(e) => handleUpdateAuthorization('clientDate', e.target.value)}
@@ -1088,10 +1110,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         {/* Terms and Notes */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-200 text-xs">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="document-terms" className="block text-xs font-semibold text-slate-700 mb-1">
               Terms & Conditions
             </label>
             <textarea
+              id="document-terms"
               rows={2}
               value={terms}
               onChange={(e) => setTerms(e.target.value)}
@@ -1100,10 +1123,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="document-notes" className="block text-xs font-semibold text-slate-700 mb-1">
               Internal & Client Notes
             </label>
             <textarea
+              id="document-notes"
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}

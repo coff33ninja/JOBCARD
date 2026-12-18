@@ -220,6 +220,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
+              aria-label="Search documents"
               placeholder="Search number, client, device, serial, scope..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -230,6 +231,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           {/* Client Filter */}
           <div>
             <select
+              aria-label="Filter by client"
               value={clientIdFilter}
               onChange={(e) => setClientIdFilter(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-xs text-slate-700"
@@ -246,6 +248,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           {/* Status Filter */}
           <div>
             <select
+              aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-xs text-slate-700"
@@ -294,6 +297,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           <div className="flex items-center gap-2">
             <input
               type="date"
+              aria-label="Issue date from"
               value={dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
               className="px-2 py-1 bg-slate-50 border border-slate-200 rounded text-xs"
@@ -301,6 +305,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <span>to</span>
             <input
               type="date"
+              aria-label="Issue date to"
               value={dateTo}
               onChange={(e) => setDateTo(e.target.value)}
               className="px-2 py-1 bg-slate-50 border border-slate-200 rounded text-xs"
@@ -360,8 +365,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   return (
                     <tr
                       key={doc.id}
+                      role="link"
+                      tabIndex={0}
+                      aria-label={`Open ${doc.number || 'draft'} ${doc.type} for ${clientName}`}
                       onClick={() => onOpenDocument(doc.id)}
-                      className="hover:bg-indigo-50/40 cursor-pointer transition-colors group"
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          onOpenDocument(doc.id);
+                        }
+                      }}
+                      className="hover:bg-indigo-50/40 cursor-pointer transition-colors group focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 focus-visible:outline-offset-[-2px]"
                     >
                       {/* Document Number & Type */}
                       <td className="py-3 px-4">

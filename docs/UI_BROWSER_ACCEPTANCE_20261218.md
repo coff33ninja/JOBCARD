@@ -1,0 +1,57 @@
+# UI browser acceptance: 18 December 2026
+
+## Environment and safety boundary
+
+- Browser: Microsoft Edge headless through the local DevTools protocol.
+- Application: isolated Windows preview executable built from migration v39.
+- Preview listener: loopback only, port 18100.
+- Data, client files and configuration: fresh disposable directories under `C:\Temp\jobcard-ui-acceptance-v39e`.
+- Seed: repository synthetic `seed/seed.json`.
+- No configured JobCard database, client directory, production tunnel, live `jobcard.exe --mcp`, or port 8080 was used.
+
+## Navigation and responsive layout
+
+The browser navigated each of the nine primary screens at 1440x1100 and again at 768x1024: Dashboard, Register, Clients, Inventory, Catalogue, Suppliers, Contracts, Approvals and Settings. No page-level horizontal overflow was found. Settings was also checked at 1024x900. The mobile navigation opened at 390x844, exposed all nine navigation entries and successfully navigated to Inventory without page-level horizontal overflow. Earlier narrow-width client checks also passed. The Register table retains its intentional internal horizontal scroll region.
+
+The audit found and corrected:
+- Register document search, client/status filters and the two issue-date inputs now expose accessible names.
+- Client search now has an explicit accessible name.
+- Settings business identity, bank details, VAT and terms controls now use associated label/ID pairs.
+- Register document rows were mouse-only. They now expose named link semantics, keyboard focus and Enter activation. A browser keyboard test focused a draft row and Enter opened the corresponding document detail route.
+- Client document-history entries were mouse-only clickable divs. They are now real, focusable buttons with a visible focus outline and constrained text layout.
+- Document editor controls now have associated labels or explicit accessible names, including client/reference/scope, quotation deposit/turnaround, line item values and discounts, intake/work/diagnostic rows, sign-off fields, and terms/notes.
+- Editor validation errors now use `role="alert"` so they can be announced by assistive technology.
+
+## Quotation editor workflow
+
+Using only the isolated seeded preview:
+1. Opened a new quotation from the New Document menu.
+2. Confirmed all visible editor fields had accessible names.
+3. Entered a R100.00 line, a 10% line discount and a 10% document discount.
+4. Verified the live calculation: R10.00 line discount, R90.00 after line discount, R9.00 document discount, R81.00 final total.
+5. Attempted to save with a R90.00 required deposit. Save was blocked and the visible `role="alert"` announced: “Deposit must be between zero and the document total”.
+6. Changed the required deposit to R80.00 and saved successfully.
+7. The resulting draft preview displayed the 10% line discount, 10% document discount, R81.00 final quotation total and R80.00 required deposit.
+8. The resulting detail view was checked at 390px with no page-level horizontal overflow.
+
+The earlier quotation test harness initially selected the old line-discount accessible name after changing the line description; the corrected test selected the updated dynamic name and verified the calculation above. The first synthetic draft from that harness remains only in the disposable preview database.
+
+## Remaining acceptance
+
+This is a headless browser and DOM/keyboard acceptance pass, not a human visual sign-off. Still outstanding:
+- Full manual create/edit/issue/payment and job-card completion flows.
+- Contrast ratios and live status-announcement review across all screens.
+- Destructive-action confirmations, empty-state and interrupted-edit recovery walkthrough.
+- Visual review of generated DOCX/PDF output using realistic business data.
+- Confirming the final file-save interaction in a normal interactive browser; headless Edge previously cancelled the download click even though the link rendered and API bytes were correct.
+- Installed desktop/WebView and second-physical-client Cloudflare Access acceptance remain separate.
+
+## Build and verification
+
+- Frontend TypeScript lint: passed.
+- Frontend tests: 100/100 passed.
+- Desktop frontend build: passed.
+- Go tests and `go vet`: unchanged from the v39 backend implementation and passed in the v39 validation run.
+- Preview executable: `C:\Temp\jobcard-preview-v39.exe`.
+- SHA-256: `1CDA506F0DB7ED23D96B91F3FA057AFC444CA53F5E24B2147C3F10FABA1F9E49`.
+- Size: 19,622,912 bytes.

@@ -177,6 +177,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
+              aria-label="Search clients"
               placeholder="Search clients by name, contact, phone..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -327,33 +328,34 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 {activeMetrics && activeMetrics.docs.length > 0 ? (
                   <div className="divide-y divide-slate-100 text-xs">
                     {activeMetrics.docs.map((d) => (
-                      <div
+                      <button
                         key={d.id}
+                        type="button"
                         onClick={() => onOpenDocument(d.id)}
-                        className="py-2.5 flex items-center justify-between hover:bg-slate-50 cursor-pointer px-2 rounded -mx-2 transition-colors"
+                        className="w-full text-left py-2.5 flex min-w-0 items-center justify-between gap-3 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 focus-visible:outline-offset-2 px-2 rounded -mx-2 transition-colors"
                       >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-bold text-slate-900">
+                        <span className="min-w-0 flex-1 space-y-0.5">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900 shrink-0">
                               {d.number || 'Draft'}
                             </span>
-                            <span className="text-[10px] uppercase font-semibold text-slate-400">
+                            <span className="text-[10px] uppercase font-semibold text-slate-400 shrink-0">
                               {d.type}
                             </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 truncate max-w-sm">
+                          </span>
+                          <span className="block text-[11px] text-slate-500 truncate">
                             {d.reference} {d.scope ? `— ${d.scope}` : ''}
-                          </p>
-                        </div>
-                        <div className="text-right">
+                          </span>
+                        </span>
+                        <span className="text-right shrink-0">
                           <span className="font-mono font-semibold text-slate-800 block">
                             {formatCents(d.totalCents)}
                           </span>
                           <span className="text-[10px] text-slate-400 capitalize block">
                             {d.status.replace('_', ' ')}
                           </span>
-                        </div>
-                      </div>
+                        </span>
+                      </button>
                     ))}
                   </div>
                 ) : (

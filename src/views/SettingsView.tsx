@@ -252,10 +252,11 @@ export const SettingsView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-business-name" className="block font-semibold text-slate-700 mb-1">
                 Business Name <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-business-name"
                 type="text"
                 required
                 value={settings.businessName}
@@ -264,10 +265,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-person" className="block font-semibold text-slate-700 mb-1">
                 Proprietor / Contact Person <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-person"
                 type="text"
                 required
                 value={settings.person}
@@ -276,10 +278,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-phone" className="block font-semibold text-slate-700 mb-1">
                 Phone Number <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-phone"
                 type="text"
                 required
                 value={settings.phone}
@@ -288,10 +291,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-email" className="block font-semibold text-slate-700 mb-1">
                 Email Address <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-email"
                 type="email"
                 required
                 value={settings.email}
@@ -300,10 +304,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-location" className="block font-semibold text-slate-700 mb-1">
                 Business Location / City <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-location"
                 type="text"
                 required
                 value={settings.location}
@@ -368,10 +373,11 @@ export const SettingsView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-bank-name" className="block font-semibold text-slate-700 mb-1">
                 Bank Name <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-bank-name"
                 type="text"
                 required
                 value={settings.bankName}
@@ -380,10 +386,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-account-holder" className="block font-semibold text-slate-700 mb-1">
                 Account Holder <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-account-holder"
                 type="text"
                 required
                 value={settings.accountHolder}
@@ -392,10 +399,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-account-number" className="block font-semibold text-slate-700 mb-1">
                 Account Number <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-account-number"
                 type="text"
                 required
                 value={settings.accountNumber}
@@ -404,10 +412,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-branch-code" className="block font-semibold text-slate-700 mb-1">
                 Branch Code <span className="text-rose-500">*</span>
               </label>
               <input
+                id="settings-branch-code"
                 type="text"
                 required
                 value={settings.branchCode}
@@ -427,10 +436,11 @@ export const SettingsView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-tax-rate" className="block font-semibold text-slate-700 mb-1">
                 VAT Tax Rate
               </label>
               <select
+                id="settings-tax-rate"
                 value={settings.taxRate}
                 onChange={(e) => setSettings({ ...settings, taxRate: parseFloat(e.target.value) })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md focus:bg-white text-xs"
@@ -443,10 +453,11 @@ export const SettingsView: React.FC = () => {
               </span>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-default-terms" className="block font-semibold text-slate-700 mb-1">
                 Default Payment Terms (Days)
               </label>
               <input
+                id="settings-default-terms"
                 type="number"
                 min="1"
                 required
@@ -456,10 +467,11 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label htmlFor="settings-quote-validity" className="block font-semibold text-slate-700 mb-1">
                 Quote Validity (Days)
               </label>
               <input
+                id="settings-quote-validity"
                 type="number"
                 min="1"
                 required
