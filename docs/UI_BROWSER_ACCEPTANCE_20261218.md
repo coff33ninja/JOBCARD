@@ -105,3 +105,7 @@ Verified:
 - Procurement: created a synthetic supplier and PO-2026-001 for two 1 TB NVMe SSDs at R900 each; placed the order through its confirmation dialog; received both units; recorded supplier invoice SUP-INV-001 for R1,800 plus R270 VAT; reconciled two billed units to the PO, showing R0.00 unit-cost variance.
 
 This pass did not cover supplier payment allocation/reversal, credit notes, invoice void, courier dispatch, file attachment upload/download, or the full customer job-card lifecycle. Those remain open in Stage 2/3. All data was in MockApi memory. The temporary Vite and Edge processes were stopped; ports 18091 and 19222 have no remaining listeners. Port 8080 was not listening and was not changed. No live database, Cloudflare setting, DNS record or tunnel configuration was modified.
+
+### Job-card lifecycle UI acceptance
+
+A second isolated Edge/MockApi pass completed a full job-card lifecycle using a seeded client. The editor saved a draft containing a laptop reference, service scope, intake equipment/condition, work-log entry, diagnostic section/status/details and technician/client sign-off. The detail view preserved every entered value. Issuing the draft assigned JC-2026-006 and moved it to Open; Start Work moved it to In Progress; Mark Work Completed moved it to Completed; Close Job Card moved it to Closed and exposed Reopen. The temporary browser remained on the in-memory MockApi and was terminated afterward. No configured database or port 8080 was involved.
