@@ -266,15 +266,36 @@ func (c Ctx) Values() map[string]string {
 		"authorization.client_signature":           signatureLine(d.Authorization.ClientSignature),
 		"authorization.client_date":                signOffDate(d.Authorization.ClientDate),
 		"stamp":                                    stampText, "stamp.color": stampCol, "stamp.strike": stampStrike,
-		"subtotal": domain.FormatCents(d.SubtotalCents), "tax_label": vat, "tax": domain.FormatCents(d.TaxCents), "total": domain.FormatCents(d.TotalCents),
+		"subtotal": domain.FormatCents(d.SubtotalCents), "line_discount": formatCentsOrDash(lineDiscountTotal(d.Lines)), "document_discount": formatCentsOrDash(d.DocumentDiscountCents), "document_discount_percent": fmt.Sprintf("%.2f%%", float64(d.DocumentDiscountBasisPoints)/100), "discount_total": formatCentsOrDash(d.DiscountCents), "taxable_subtotal": domain.FormatCents(d.SubtotalCents - d.DiscountCents), "tax_label": vat, "tax": domain.FormatCents(d.TaxCents), "total": domain.FormatCents(d.TotalCents),
 		"paid": domain.FormatCents(paid), "balance": domain.FormatCents(d.TotalCents - paid), "deposit": deposit,
 		"payment_reference": num + " / " + cl.Name, "payment_terms": terms,
 	}
 }
 
+func lineDiscountTotal(lines []domain.Line) int64 {
+	var total int64
+	for _, line := range lines {
+		total += line.DiscountCents
+	}
+	return total
+}
+func formatCentsOrDash(cents int64) string {
+	if cents == 0 {
+		return "-"
+	}
+	return domain.FormatCents(cents)
+}
+
+func moneyOrDash(cents int64) string {
+	if cents == 0 {
+		return "-"
+	}
+	return money(cents)
+}
+
 func (c Ctx) lineValues(l domain.Line) map[string]string {
 	return map[string]string{
 		"line.description": l.Description, "line.detail": l.Detail, "line.qty": trimFloat(l.Qty),
-		"line.unit_price": money(l.UnitPriceCents), "line.total": money(l.TotalCents),
+		"line.unit_price": money(l.UnitPriceCents), "line.discount": moneyOrDash(l.DiscountCents), "line.discount_percent": fmt.Sprintf("%.2f%%", float64(l.DiscountBasisPoints)/100), "line.total": money(l.TotalCents),
 	}
 }

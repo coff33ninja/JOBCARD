@@ -22,11 +22,13 @@ type Client struct {
 }
 
 type Line struct {
-	Description    string  `json:"description"`
-	Detail         string  `json:"detail,omitempty"`
-	Qty            float64 `json:"qty"`
-	UnitPriceCents int64   `json:"unitPriceCents"`
-	TotalCents     int64   `json:"totalCents"`
+	Description         string  `json:"description"`
+	Detail              string  `json:"detail,omitempty"`
+	Qty                 float64 `json:"qty"`
+	UnitPriceCents      int64   `json:"unitPriceCents"`
+	TotalCents          int64   `json:"totalCents"`
+	DiscountBasisPoints int64   `json:"discountBasisPoints,omitempty"`
+	DiscountCents       int64   `json:"discountCents,omitempty"`
 
 	// Snapshot of the catalogue service this line was created from (all optional).
 	// PriceBasis "from" means the price is indicative and unconfirmed; set it to "fixed" once agreed.
@@ -90,38 +92,41 @@ type Authorization struct {
 }
 
 type Doc struct {
-	ID                    string              `json:"id"`
-	Type                  string              `json:"type"`
-	Number                *string             `json:"number"`
-	ClientID              string              `json:"clientId"`
-	JobCardID             *string             `json:"jobCardId"`
-	QuotationID           *string             `json:"quotationId"`
-	IssueDate             *string             `json:"issueDate"`
-	DueDate               *string             `json:"dueDate"`
-	ValidUntil            *string             `json:"validUntil"`
-	FollowUpDate          *string             `json:"followUpDate"`
-	Reference             string              `json:"reference"`
-	Scope                 string              `json:"scope"`
-	WorkItems             []WorkItem          `json:"workItems"`
-	IntakeItems           []IntakeItem        `json:"intakeItems"`
-	DiagnosticSections    []DiagnosticSection `json:"diagnosticSections"`
-	Authorization         Authorization       `json:"authorization"`
-	Lines                 []Line              `json:"lines"`
-	TaxCents              int64               `json:"taxCents"`
-	SubtotalCents         int64               `json:"subtotalCents"`
-	TotalCents            int64               `json:"totalCents"`
-	DepositCents          *int64              `json:"depositCents"`
-	ArchivedAt            *string             `json:"archivedAt"`
-	RevisionOfQuotationID *string             `json:"revisionOfQuotationId"`
-	Payments              []Payment           `json:"payments"`
-	Status                string              `json:"status"`
-	Terms                 string              `json:"terms"`
-	Exclusions            string              `json:"exclusions"`
-	Turnaround            string              `json:"turnaround"`
-	Notes                 string              `json:"notes"`
-	FolderPath            *string             `json:"folderPath"`
-	CreatedAt             string              `json:"createdAt"`
-	UpdatedAt             string              `json:"updatedAt"`
+	ID                          string              `json:"id"`
+	Type                        string              `json:"type"`
+	Number                      *string             `json:"number"`
+	ClientID                    string              `json:"clientId"`
+	JobCardID                   *string             `json:"jobCardId"`
+	QuotationID                 *string             `json:"quotationId"`
+	IssueDate                   *string             `json:"issueDate"`
+	DueDate                     *string             `json:"dueDate"`
+	ValidUntil                  *string             `json:"validUntil"`
+	FollowUpDate                *string             `json:"followUpDate"`
+	Reference                   string              `json:"reference"`
+	Scope                       string              `json:"scope"`
+	WorkItems                   []WorkItem          `json:"workItems"`
+	IntakeItems                 []IntakeItem        `json:"intakeItems"`
+	DiagnosticSections          []DiagnosticSection `json:"diagnosticSections"`
+	Authorization               Authorization       `json:"authorization"`
+	Lines                       []Line              `json:"lines"`
+	TaxCents                    int64               `json:"taxCents"`
+	SubtotalCents               int64               `json:"subtotalCents"`
+	TotalCents                  int64               `json:"totalCents"`
+	DocumentDiscountBasisPoints int64               `json:"documentDiscountBasisPoints,omitempty"`
+	DocumentDiscountCents       int64               `json:"documentDiscountCents,omitempty"`
+	DiscountCents               int64               `json:"discountCents,omitempty"`
+	DepositCents                *int64              `json:"depositCents"`
+	ArchivedAt                  *string             `json:"archivedAt"`
+	RevisionOfQuotationID       *string             `json:"revisionOfQuotationId"`
+	Payments                    []Payment           `json:"payments"`
+	Status                      string              `json:"status"`
+	Terms                       string              `json:"terms"`
+	Exclusions                  string              `json:"exclusions"`
+	Turnaround                  string              `json:"turnaround"`
+	Notes                       string              `json:"notes"`
+	FolderPath                  *string             `json:"folderPath"`
+	CreatedAt                   string              `json:"createdAt"`
+	UpdatedAt                   string              `json:"updatedAt"`
 }
 
 type DocumentRevision struct {
@@ -171,11 +176,31 @@ func Round(x float64) int64 { return int64(math.Floor(x + 0.5)) }
 
 func LineTotal(qty float64, unitPriceCents int64) int64 { return Round(qty * float64(unitPriceCents)) }
 
-// NormalizeLines recomputes every line total; the server is authoritative for money.
+// PercentOfCents applies basis points (1 = 0.01%) with integer half-up rounding.
+func PercentOfCents(amountCents, basisPoints int64) int64 {
+	if amountCents <= 0 || basisPoints <= 0 {
+		return 0
+	}
+	if basisPoints >= 10000 {
+		return amountCents
+	}
+	whole, remainder := amountCents/10000, amountCents%10000
+	return whole*basisPoints + (remainder*basisPoints+5000)/10000
+}
+
+// NormalizeLines recomputes gross, discount and net line totals; the server is authoritative.
 func NormalizeLines(in []Line) []Line {
 	out := make([]Line, 0, len(in))
 	for _, l := range in {
-		l.TotalCents = LineTotal(l.Qty, l.UnitPriceCents)
+		gross := LineTotal(l.Qty, l.UnitPriceCents)
+		if l.DiscountBasisPoints < 0 {
+			l.DiscountBasisPoints = 0
+		}
+		if l.DiscountBasisPoints > 10000 {
+			l.DiscountBasisPoints = 10000
+		}
+		l.DiscountCents = PercentOfCents(gross, l.DiscountBasisPoints)
+		l.TotalCents = gross - l.DiscountCents
 		out = append(out, l)
 	}
 	return out
@@ -189,15 +214,24 @@ func PaidSum(p []Payment) int64 {
 	return s
 }
 
-type Totals struct{ Subtotal, Tax, Total, Paid, Balance int64 }
+type Totals struct{ Subtotal, LineDiscount, DocumentDiscount, Discount, TaxableSubtotal, Tax, Total, Paid, Balance int64 }
 
-func CalcTotals(lines []Line, taxRate float64, payments []Payment) Totals {
-	var sub int64
+func CalcTotals(lines []Line, taxRate float64, payments []Payment, documentDiscountBasisPoints ...int64) Totals {
+	var sub, lineDiscount int64
 	for _, l := range lines {
-		sub += l.TotalCents
+		gross := LineTotal(l.Qty, l.UnitPriceCents)
+		sub += gross
+		lineDiscount += PercentOfCents(gross, l.DiscountBasisPoints)
 	}
-	tax := Round(float64(sub) * taxRate)
-	t := Totals{Subtotal: sub, Tax: tax, Total: sub + tax, Paid: PaidSum(payments)}
+	basisPoints := int64(0)
+	if len(documentDiscountBasisPoints) > 0 {
+		basisPoints = documentDiscountBasisPoints[0]
+	}
+	afterLineDiscount := sub - lineDiscount
+	documentDiscount := PercentOfCents(afterLineDiscount, basisPoints)
+	taxable := afterLineDiscount - documentDiscount
+	tax := Round(float64(taxable) * taxRate)
+	t := Totals{Subtotal: sub, LineDiscount: lineDiscount, DocumentDiscount: documentDiscount, Discount: lineDiscount + documentDiscount, TaxableSubtotal: taxable, Tax: tax, Total: taxable + tax, Paid: PaidSum(payments)}
 	t.Balance = t.Total - t.Paid
 	return t
 }

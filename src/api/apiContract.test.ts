@@ -325,6 +325,33 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     assert.equal(repaid.status,'paid');
   });
 
+
+  test(`[${name}] Line and document discounts persist and reduce the VAT base`,async()=>{
+    const api=createClient();
+    const client=(await api.listClients())[0];
+    const taxRate=(await api.getSettings()).taxRate;
+    const draft=await api.createDraft({type:'invoice',clientId:client.id,reference:'Discount contract',documentDiscountBasisPoints:1000,lines:[
+      {description:'Service A',qty:1,unitPriceCents:10000,totalCents:10000,discountBasisPoints:1000},
+      {description:'Part B',qty:1,unitPriceCents:5000,totalCents:5000,discountBasisPoints:2000},
+    ]});
+    const expectedTax=Math.round(11700*taxRate);
+    assert.equal(draft.subtotalCents,15000);
+    assert.equal(draft.discountCents,3300);
+    assert.equal(draft.documentDiscountCents,1300);
+    assert.equal(draft.taxCents,expectedTax);
+    assert.equal(draft.totalCents,11700+expectedTax);
+    assert.equal(draft.lines[0].discountCents,1000);
+    assert.equal(draft.lines[0].totalCents,9000);
+    const updated=await api.updateDraft(draft.id,{documentDiscountBasisPoints:2000});
+    const updatedDocumentDiscount=Math.round(13000*0.2);
+    const updatedTaxable=15000-2000-updatedDocumentDiscount;
+    assert.equal(updated.documentDiscountBasisPoints,2000);
+    assert.equal(updated.documentDiscountCents,updatedDocumentDiscount);
+    assert.equal(updated.discountCents,2000+updatedDocumentDiscount);
+    assert.equal(updated.totalCents,updatedTaxable+Math.round(updatedTaxable*taxRate));
+    await assert.rejects(()=>api.updateDraft(draft.id,{documentDiscountBasisPoints:10001}));
+  });
+
   test(`[${name}] Payment proof upload, listing and retrieval`, async () => {
     const api = createClient();
     const client = (await api.listClients())[0];

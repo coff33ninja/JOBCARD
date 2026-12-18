@@ -41,6 +41,10 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
   const clientAddress = client?.address || '';
 
   const totalPayments = paidSum(doc.payments);
+  const lineDiscountCents=doc.lines.reduce((sum,line)=>sum+(line.discountCents||0),0);
+  const documentDiscountCents=doc.documentDiscountCents||0;
+  const totalDiscountCents=doc.discountCents??(lineDiscountCents+documentDiscountCents);
+  const taxableSubtotalCents=Math.max(0,doc.subtotalCents-totalDiscountCents);
   const balanceCents = doc.totalCents - totalPayments;
   const isVatVendor = (settings?.taxRate || 0) > 0;
 
@@ -233,6 +237,7 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
                 <th className="text-left py-2 font-semibold">Description</th>
                 <th className="text-center py-2 w-16 font-semibold">Qty</th>
                 <th className="text-right py-2 w-28 font-semibold">Unit Price</th>
+                <th className="text-right py-2 w-28 font-semibold">Discount</th>
                 <th className="text-right py-2 w-28 font-semibold">Total</th>
               </tr>
             </thead>
@@ -250,6 +255,9 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
                     </td>
                     <td className="py-2.5 text-center text-slate-600">{line.qty}</td>
                     <td className="py-2.5 text-right font-mono">{formatCents(line.unitPriceCents)}</td>
+                    <td className="py-2.5 text-right font-mono text-rose-700">{(line.discountBasisPoints||0)>0?(
+                      <>{formatCents(line.discountCents||0)}<span className="block text-[10px]">({((line.discountBasisPoints||0)/100).toFixed(2)}%)</span></>
+                    ):'-'}</td>
                     <td className="py-2.5 text-right font-mono font-semibold">
                       {formatCents(line.totalCents !== undefined ? line.totalCents : line.qty * line.unitPriceCents)}
                     </td>
@@ -257,7 +265,7 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
                 ))
               ) : (
                 <tr>
-                  <td colSpan={4} className="py-4 text-center text-slate-400 italic">
+                  <td colSpan={5} className="py-4 text-center text-slate-400 italic">
                     No line items specified
                   </td>
                 </tr>
@@ -272,6 +280,11 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
                 <span>Subtotal:</span>
                 <span className="font-mono font-medium">{formatCents(doc.subtotalCents)}</span>
               </div>
+              {totalDiscountCents>0&&<>
+                {lineDiscountCents>0&&<div className="flex justify-between text-rose-700"><span>Line discounts:</span><span className="font-mono">-{formatCents(lineDiscountCents)}</span></div>}
+                {documentDiscountCents>0&&<div className="flex justify-between text-rose-700"><span>Document discount ({((doc.documentDiscountBasisPoints||0)/100).toFixed(2)}%):</span><span className="font-mono">-{formatCents(documentDiscountCents)}</span></div>}
+                <div className="flex justify-between border-t border-slate-200 pt-1 text-slate-600"><span>Taxable subtotal:</span><span className="font-mono">{formatCents(taxableSubtotalCents)}</span></div>
+              </>}
               <div className="flex justify-between text-slate-600">
                 <span>{isVatVendor ? `VAT (${(settings?.taxRate || 0) * 100}%):` : 'VAT (Non-VAT Vendor):'}</span>
                 <span className="font-mono">{formatCents(doc.taxCents)}</span>

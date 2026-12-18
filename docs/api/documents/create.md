@@ -23,7 +23,8 @@ Body:
 - `intakeItems` (`{ label: string, value: string }[]`, optional): equipment and condition received
 - `diagnosticSections` (`{ title: string, status: string, details: string }[]`, optional)
 - `authorization` (`{ technicianSignature, technicianDate, clientSignature, clientDate }`, optional; all values are strings)
-- `lines` (LineItem[], optional)
+- `lines` (LineItem[], optional): each line may include `discountBasisPoints` (0–10000; 100 = 1%)
+- `documentDiscountBasisPoints` (integer, optional): document-level percentage after line discounts (0–10000; 100 = 1%)
 - `depositCents` (Cents, optional)
 - `terms` (string, optional)
 - `exclusions` (string, optional)
@@ -45,10 +46,10 @@ Body:
 ## Rules and side effects
 - Document is saved with `number: null` and `status: "draft"`.
 - When `Idempotency-Key` is supplied, the key and normalized request fingerprint are stored atomically with the document. A matching retry returns the original draft; a changed payload is rejected. The key tombstone remains if the draft is later deleted so a delayed retry cannot silently recreate it.
-- Calculates subtotal, tax, and total based on provided lines and settings tax rate.
+- Calculates gross subtotal, line discounts, document discount, taxable subtotal, VAT and total based on the configured tax rate. Discounts are applied before VAT; all discount amounts and totals are server-calculated.
 - When using `newClient`, check for existing clients with [POST /clients/check-duplicates](../clients/check-duplicates.md) first; this warns about possible matches but does not block creation.
 
-Money is server-authoritative: each line `totalCents` is recomputed as round(qty x unitPriceCents) and any supplied total is ignored; tax is calculated from the current `taxRate` setting. `jobCardId` and `quotationId`, when given, must reference an existing job card or quotation.
+Money is server-authoritative: each gross line amount is recomputed as round(qty x unitPriceCents), line discounts and the document discount are rounded to cents, and any supplied line/document totals are ignored. VAT is calculated from the post-discount taxable subtotal using the current `taxRate` setting. See `docs/financial-discounts.md`. `jobCardId` and `quotationId`, when given, must reference an existing job card or quotation.
 
 ## Example
 Request: `POST /api/v1/documents`
@@ -66,7 +67,8 @@ Request: `POST /api/v1/documents`
     "clientSignature": "Example Client",
     "clientDate": "2026-10-12"
   },
-  "lines": [{ "description": "OEM Battery", "detail": "Replacement part", "qty": 1, "unitPriceCents": 120000, "totalCents": 120000 }]
+  "documentDiscountBasisPoints": 500,
+  "lines": [{ "description": "OEM Battery", "detail": "Replacement part", "qty": 1, "unitPriceCents": 120000, "discountBasisPoints": 1000 }]
 }
 ```
 
@@ -78,7 +80,13 @@ Response:
   "number": null,
   "clientId": "cli-1",
   "status": "draft",
-  "totalCents": 120000
+  "lines": [{ "description": "OEM Battery", "qty": 1, "unitPriceCents": 120000, "discountBasisPoints": 1000, "discountCents": 12000, "totalCents": 108000 }],
+  "subtotalCents": 120000,
+  "documentDiscountBasisPoints": 500,
+  "documentDiscountCents": 5400,
+  "discountCents": 17400,
+  "taxCents": 15390,
+  "totalCents": 117990
 }
 ```
 

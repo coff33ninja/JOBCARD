@@ -25,7 +25,7 @@ import {
 } from '../api/types.ts';
 import { ServicePickerModal } from '../components/ServicePickerModal.tsx';
 import { CreateDraftInput } from '../api/client.ts';
-import { calculateTotals, calculateLineTotal } from '../domain/totals.ts';
+import { calculateTotals, calculateLineNetTotal, calculateLineDiscountCents } from '../domain/totals.ts';
 import { formatCents, parseRandsToCents } from '../domain/money.ts';
 import { ClientModal } from '../components/ClientModal.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
@@ -70,6 +70,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   });
   const [lines, setLines] = useState<LineItem[]>([]);
   const [depositRands, setDepositRands] = useState<string>('');
+  const [documentDiscountBasisPoints,setDocumentDiscountBasisPoints]=useState(0);
   const [terms, setTerms] = useState<string>('');
   const [exclusions, setExclusions] = useState<string>('');
   const [turnaround, setTurnaround] = useState<string>('');
@@ -159,6 +160,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             clientDate: '',
           });
           setLines(doc.lines || []);
+          setDocumentDiscountBasisPoints(doc.documentDiscountBasisPoints||0);
           setDepositRands(doc.depositCents ? (doc.depositCents / 100).toFixed(2) : '');
           setTerms(doc.terms);
           setExclusions(doc.exclusions);
@@ -178,7 +180,8 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
             setTerms(`Quotation valid for ${settingsData.quoteValidityDays || 14} days.`);
           }
           // Default initial empty line
-          setLines([{ description: '', detail: '', qty: 1, unitPriceCents: 0, totalCents: 0 }]);
+          setLines([{ description: '', detail: '', qty: 1, unitPriceCents: 0, totalCents: 0, discountBasisPoints:0, discountCents:0 }]);
+          setDocumentDiscountBasisPoints(0);
         }
       } catch (err: unknown) {
         if (isMounted) {
@@ -199,10 +202,10 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
   // Live calculated totals using domain pure functions
   const taxRate = settings?.taxRate || 0;
-  const calculated = calculateTotals(lines, taxRate, existingDoc?.payments || []);
+  const calculated = calculateTotals(lines, taxRate, existingDoc?.payments || [],documentDiscountBasisPoints);
 
   const handleAddLine = () => {
-    setLines([...lines, { description: '', detail: '', qty: 1, unitPriceCents: 0, totalCents: 0 }]);
+    setLines([...lines, { description: '', detail: '', qty: 1, unitPriceCents: 0, totalCents: 0, discountBasisPoints:0, discountCents:0 }]);
   };
 
   const handleUpdateLine = (index: number, field: keyof LineItem, val: string | number) => {
@@ -218,9 +221,13 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       current.qty = q > 0 ? q : 1;
     } else if (field === 'unitPriceCents') {
       current.unitPriceCents = parseRandsToCents(val);
+    } else if(field==='discountBasisPoints'){
+      const percent=typeof val==='number'?val:parseFloat(String(val));
+      current.discountBasisPoints=Number.isFinite(percent)?Math.max(0,Math.min(10000,Math.round(percent*100))):0;
     }
 
-    current.totalCents = calculateLineTotal(current.qty, current.unitPriceCents);
+    current.discountCents=calculateLineDiscountCents(current.qty,current.unitPriceCents,current.discountBasisPoints||0);
+    current.totalCents = calculateLineNetTotal(current.qty, current.unitPriceCents,current.discountBasisPoints||0);
     updated[index] = current;
     setLines(updated);
   };
@@ -304,6 +311,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
           authorization,
           lines: lines.filter((line) => line.description.trim() || line.unitPriceCents > 0),
           depositCents: depositRands ? parseRandsToCents(depositRands) : null,
+          documentDiscountBasisPoints,
           terms: terms.trim(),
           exclusions: exclusions.trim(),
           turnaround: turnaround.trim(),
@@ -372,6 +380,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         authorization,
         lines: cleanLines,
         depositCents,
+        documentDiscountBasisPoints,
         terms: terms.trim(),
         exclusions: exclusions.trim(),
         turnaround: turnaround.trim(),
@@ -449,6 +458,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         authorization,
         lines: cleanLines,
         depositCents,
+        documentDiscountBasisPoints,
         terms: terms.trim(),
         exclusions: exclusions.trim(),
         turnaround: turnaround.trim(),
@@ -856,6 +866,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                     <th className="py-2 pr-2 font-semibold">Description</th>
                     <th className="py-2 px-2 w-20 font-semibold text-center">Qty</th>
                     <th className="py-2 px-2 w-32 font-semibold text-right">Unit Price (R)</th>
+                    <th className="py-2 px-2 w-24 font-semibold text-right">Discount %</th>
                     <th className="py-2 pl-2 w-32 font-semibold text-right">Total (R)</th>
                     {!isIssued && <th className="w-8"></th>}
                   </tr>
@@ -904,8 +915,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                           className="w-full px-2 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs text-right font-mono"
                         />
                       </td>
+                      <td className="py-2 px-2">
+                        <input type="number" min="0" max="100" step="0.01" aria-label={`Discount percentage for ${line.description||`line ${idx+1}`}`} value={((line.discountBasisPoints||0)/100).toFixed(2)} onChange={(e)=>handleUpdateLine(idx,'discountBasisPoints',e.target.value)} disabled={isIssued} className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-right text-xs font-mono disabled:opacity-60"/>
+                      </td>
                       <td className="py-2 pl-2 text-right font-mono font-semibold text-slate-800">
-                        {formatCents(line.totalCents !== undefined ? line.totalCents : line.qty * line.unitPriceCents)}
+                        {formatCents(calculateLineNetTotal(line.qty,line.unitPriceCents,line.discountBasisPoints||0))}
                       </td>
                       {!isIssued && (
                         <td className="py-2 text-right">
@@ -926,11 +940,17 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
             {/* Live Totals Card */}
             <div className="flex justify-end pt-3 border-t border-slate-200">
-              <div className="w-64 bg-slate-50 p-3 rounded-md border border-slate-200 space-y-1.5 text-xs">
+              <div className="w-72 bg-slate-50 p-3 rounded-md border border-slate-200 space-y-1.5 text-xs">
+                <label className="flex items-center justify-between gap-3 pb-2 border-b border-slate-200 text-slate-700"><span className="font-semibold">Document discount (%)</span><input type="number" min="0" max="100" step="0.01" value={(documentDiscountBasisPoints/100).toFixed(2)} onChange={(e)=>{const value=Number(e.target.value);setDocumentDiscountBasisPoints(Number.isFinite(value)?Math.max(0,Math.min(10000,Math.round(value*100))):0);}} disabled={isIssued} className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono disabled:opacity-60"/></label>
                 <div className="flex justify-between text-slate-600">
                   <span>Subtotal:</span>
                   <span className="font-mono font-medium">{formatCents(calculated.subtotalCents)}</span>
                 </div>
+                {calculated.discountCents>0&&<>
+                  <div className="flex justify-between text-rose-700"><span>Line discounts:</span><span className="font-mono">-{formatCents(calculated.lineDiscountCents)}</span></div>
+                  <div className="flex justify-between text-rose-700"><span>Document discount:</span><span className="font-mono">-{formatCents(calculated.documentDiscountCents)}</span></div>
+                  <div className="flex justify-between border-t border-slate-200 pt-1 text-slate-600"><span>Taxable subtotal:</span><span className="font-mono">{formatCents(calculated.taxableSubtotalCents)}</span></div>
+                </>}
                 <div className="flex justify-between text-slate-600">
                   <span>
                     {taxRate > 0 ? `VAT (${taxRate * 100}%):` : 'VAT (Non-VAT Vendor):'}

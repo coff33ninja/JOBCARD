@@ -111,6 +111,7 @@ export interface CreateDraftInput {
   authorization?: Authorization;
   lines?: LineItem[];
   depositCents?: Cents | null;
+  documentDiscountBasisPoints?: number;
   terms?: string;
   exclusions?: string;
   turnaround?: string;

@@ -150,12 +150,15 @@ func DefaultTemplate(docType string) ([]byte, error) {
 	financials := func(totalLabel string) {
 		x.heading("FINANCIAL BREAKDOWN")
 		head := func(t, a string) cell { return cell{text: t, bold: true, shade: navy, color: "FFFFFF", align: a} }
-		x.raw(table([]int{4400, 1000, 2100, 2138}, [][]cell{
-			{head("Description", ""), head("Qty", "center"), head("Unit price (R)", "right"), head("Total (R)", "right")},
-			{{text: "{{line.description}}", detail: "{{line.detail}}"}, {text: "{{line.qty}}", align: "center"}, {text: "{{line.unit_price}}", align: "right"}, {text: "{{line.total}}", align: "right"}},
+		x.raw(table([]int{3800, 800, 1700, 1500, 1838}, [][]cell{
+			{head("Description", ""), head("Qty", "center"), head("Unit price (R)", "right"), head("Discount (R)", "right"), head("Total (R)", "right")},
+			{{text: "{{line.description}}", detail: "{{line.detail}}"}, {text: "{{line.qty}}", align: "center"}, {text: "{{line.unit_price}}", align: "right"}, {text: "{{line.discount}}", align: "right"}, {text: "{{line.total}}", align: "right"}},
 		}))
 		x.p(para{after: 60})
 		x.right("Subtotal", "{{subtotal}}", false)
+		x.right("Line discounts", "{{line_discount}}", false)
+		x.right("Document discount", "{{document_discount}}", false)
+		x.right("Taxable subtotal", "{{taxable_subtotal}}", false)
 		x.right("{{tax_label}}", "{{tax}}", false)
 		x.right(totalLabel, "{{total}}", true)
 	}

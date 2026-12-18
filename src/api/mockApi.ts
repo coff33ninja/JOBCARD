@@ -85,7 +85,7 @@ import rawCatalogue from '../../seed/service-catalogue.json';
 import { loadCatalogue, RawCatalogue } from './catalogueLoader.ts';
 import { applyServices } from '../domain/servicePicker.ts';
 import { getTodayISO, addDays, calculateDaysOverdue, parseISODate } from '../domain/dates.ts';
-import { calculateTotals } from '../domain/totals.ts';
+import { calculateTotals, calculateLineNetTotal, calculateLineDiscountCents } from '../domain/totals.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus, convertQuotationToInvoice } from '../domain/status.ts';
 import { paidSum } from '../domain/payments.ts';
 
@@ -463,14 +463,14 @@ export class MockApi implements ApiClient {
         const line = nextLines[i];
         if (line.description !== wanted.description || line.unitPriceCents !== wanted.unitPriceCents) continue;
         const take = Math.min(line.qty, remaining);
-        line.qty -= take; line.totalCents = Math.round(line.qty * line.unitPriceCents); remaining -= take;
+        line.qty -= take; line.discountCents=calculateLineDiscountCents(line.qty,line.unitPriceCents,line.discountBasisPoints||0);line.totalCents=calculateLineNetTotal(line.qty,line.unitPriceCents,line.discountBasisPoints||0);remaining -= take;
         if (line.qty === 0) { nextLines.splice(i, 1); i--; }
       }
       if (remaining > 0) throw new ApiError(409, 'STOCK_LINES_CHANGED', 'The linked draft invoice no longer contains the exact stock charges; no reversal was made');
     }
     document.lines = nextLines;
-    const totals = calculateTotals(document.lines, this.settings.taxRate, document.payments);
-    document.subtotalCents = totals.subtotalCents; document.taxCents = totals.taxCents; document.totalCents = totals.totalCents;
+    const totals = calculateTotals(document.lines, this.settings.taxRate, document.payments,document.documentDiscountBasisPoints||0);
+    document.subtotalCents=totals.subtotalCents;document.taxCents=totals.taxCents;document.totalCents=totals.totalCents;document.documentDiscountCents=totals.documentDiscountCents;document.discountCents=totals.discountCents;
     const reversedAt=new Date().toISOString();
     const releasedSerials=this.stockSerials.filter((entry)=>entry.allocationId===allocationId&&entry.status==='allocated');
     const usableReleased=releasedSerials.filter((serial)=>!['open','in_repair','failed','replaced'].includes(serial.warrantyStatus)).length;
@@ -2115,17 +2115,15 @@ export class MockApi implements ApiClient {
     if (!input.type || !input.clientId || !input.reference) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'type, clientId, and reference are required');
     }
+    if(!Number.isInteger(input.documentDiscountBasisPoints||0)||(input.documentDiscountBasisPoints||0)<0||(input.documentDiscountBasisPoints||0)>10000||input.lines?.some(line=>!Number.isInteger(line.discountBasisPoints||0)||(line.discountBasisPoints||0)<0||(line.discountBasisPoints||0)>10000))throw new ApiError(400,'VALIDATION_FAILED','Discounts must be between 0 and 100 percent.');
     const client = this.clients.find((item) => item.id === input.clientId);
     if (!client || this.archivedClientIds.has(input.clientId)) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Client not found');
     }
 
-    const lines = (input.lines || []).map((l) => ({
-      ...l,
-      totalCents: l.totalCents !== undefined ? l.totalCents : Math.round(l.qty * l.unitPriceCents),
-    }));
-
-    const totals = calculateTotals(lines, this.settings.taxRate, []);
+    const lines = (input.lines || []).map((l) => ({...l,discountBasisPoints:l.discountBasisPoints||0,discountCents:calculateLineDiscountCents(l.qty,l.unitPriceCents,l.discountBasisPoints||0),totalCents:calculateLineNetTotal(l.qty,l.unitPriceCents,l.discountBasisPoints||0)}));
+    const documentDiscountBasisPoints=input.documentDiscountBasisPoints||0;
+    const totals = calculateTotals(lines, this.settings.taxRate, [],documentDiscountBasisPoints);
     const nowIso = new Date().toISOString();
 
     const folderPath = client ? `C:\\JobCard\\Clients\\${client.name}` : null;
@@ -2158,6 +2156,7 @@ export class MockApi implements ApiClient {
       taxCents: totals.taxCents,
       subtotalCents: totals.subtotalCents,
       totalCents: totals.totalCents,
+      documentDiscountBasisPoints,documentDiscountCents:totals.documentDiscountCents,discountCents:totals.discountCents,
       depositCents: input.depositCents ?? null,
       payments: [],
       status: 'draft',
@@ -2186,6 +2185,7 @@ export class MockApi implements ApiClient {
     if (current.number !== null) {
       throw new ApiError(409, 'CANNOT_EDIT_ISSUED', 'Cannot edit an already issued document');
     }
+    if(input.documentDiscountBasisPoints!==undefined&&(!Number.isInteger(input.documentDiscountBasisPoints)||input.documentDiscountBasisPoints<0||input.documentDiscountBasisPoints>10000)||input.lines?.some(line=>!Number.isInteger(line.discountBasisPoints||0)||(line.discountBasisPoints||0)<0||(line.discountBasisPoints||0)>10000))throw new ApiError(400,'VALIDATION_FAILED','Discounts must be between 0 and 100 percent.');
     if (
       input.clientId !== undefined &&
       input.clientId !== current.clientId &&
@@ -2195,12 +2195,9 @@ export class MockApi implements ApiClient {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Client not found');
     }
 
-    const lines = input.lines !== undefined ? input.lines.map((l) => ({
-      ...l,
-      totalCents: l.totalCents !== undefined ? l.totalCents : Math.round(l.qty * l.unitPriceCents),
-    })) : current.lines;
-
-    const totals = calculateTotals(lines, this.settings.taxRate, current.payments);
+    const lines = input.lines !== undefined ? input.lines.map((l) => ({...l,discountBasisPoints:l.discountBasisPoints||0,discountCents:calculateLineDiscountCents(l.qty,l.unitPriceCents,l.discountBasisPoints||0),totalCents:calculateLineNetTotal(l.qty,l.unitPriceCents,l.discountBasisPoints||0)})) : current.lines;
+    const documentDiscountBasisPoints=input.documentDiscountBasisPoints!==undefined?input.documentDiscountBasisPoints:(current.documentDiscountBasisPoints||0);
+    const totals = calculateTotals(lines, this.settings.taxRate, current.payments,documentDiscountBasisPoints);
     const nowIso = new Date().toISOString();
 
     const updated: Doc = {
@@ -2224,6 +2221,7 @@ export class MockApi implements ApiClient {
       subtotalCents: totals.subtotalCents,
       taxCents: totals.taxCents,
       totalCents: totals.totalCents,
+      documentDiscountBasisPoints,documentDiscountCents:totals.documentDiscountCents,discountCents:totals.discountCents,
       updatedAt: nowIso,
     };
 
@@ -2342,6 +2340,7 @@ export class MockApi implements ApiClient {
       input.diagnosticSections === undefined &&
       input.authorization === undefined &&
       input.depositCents === undefined &&
+      input.documentDiscountBasisPoints === undefined &&
       input.terms === undefined &&
       input.exclusions === undefined &&
       input.turnaround === undefined &&
@@ -2349,17 +2348,16 @@ export class MockApi implements ApiClient {
     ) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'At least one quotation field must be provided');
     }
+    if(input.documentDiscountBasisPoints!==undefined&&(!Number.isInteger(input.documentDiscountBasisPoints)||input.documentDiscountBasisPoints<0||input.documentDiscountBasisPoints>10000))throw new ApiError(400,'VALIDATION_FAILED','Document discount must be between 0 and 100 percent.');
     if (input.lines?.some((line) =>
-      !line.description.trim() || line.qty <= 0 || line.unitPriceCents < 0
+      !line.description.trim() || line.qty <= 0 || line.unitPriceCents < 0 || !Number.isInteger(line.discountBasisPoints||0) || (line.discountBasisPoints||0)<0 || (line.discountBasisPoints||0)>10000
     )) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid line items');
     }
     const nowIso = new Date().toISOString();
-    const lines = input.lines !== undefined ? input.lines.map((line) => ({
-      ...line,
-      totalCents: Math.round(line.qty * line.unitPriceCents),
-    })) : current.lines;
-    const totals = calculateTotals(lines, this.settings.taxRate, current.payments);
+    const lines = input.lines !== undefined ? input.lines.map((line) => ({...line,discountBasisPoints:line.discountBasisPoints||0,discountCents:calculateLineDiscountCents(line.qty,line.unitPriceCents,line.discountBasisPoints||0),totalCents:calculateLineNetTotal(line.qty,line.unitPriceCents,line.discountBasisPoints||0)})) : current.lines;
+    const documentDiscountBasisPoints=input.documentDiscountBasisPoints!==undefined?input.documentDiscountBasisPoints:(current.documentDiscountBasisPoints||0);
+    const totals = calculateTotals(lines, this.settings.taxRate, current.payments,documentDiscountBasisPoints);
     const updated: Doc = {
       ...current,
       clientId: input.clientId ?? current.clientId,
@@ -2373,6 +2371,7 @@ export class MockApi implements ApiClient {
       authorization: input.authorization ?? current.authorization,
       lines,
       depositCents: input.depositCents !== undefined ? input.depositCents : current.depositCents,
+      documentDiscountBasisPoints,documentDiscountCents:totals.documentDiscountCents,discountCents:totals.discountCents,
       terms: input.terms ?? current.terms,
       exclusions: input.exclusions ?? current.exclusions,
       turnaround: input.turnaround ?? current.turnaround,

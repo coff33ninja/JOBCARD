@@ -81,8 +81,10 @@ func (s *Service) Seed(path string) (bool, error) {
 		if d.WorkItems == nil {
 			d.WorkItems = []domain.WorkItem{}
 		}
-		t := domain.CalcTotals(d.Lines, settings.TaxRate, nil)
+		t := domain.CalcTotals(d.Lines, settings.TaxRate, nil, d.DocumentDiscountBasisPoints)
 		d.SubtotalCents, d.TaxCents, d.TotalCents = t.Subtotal, t.Tax, t.Total
+		d.DocumentDiscountCents = t.DocumentDiscount
+		d.DiscountCents = t.Discount
 		linkedDoc := d
 		d.JobCardID, d.QuotationID, d.RevisionOfQuotationID = nil, nil, nil
 		if err := insertDoc(tx, &d); err != nil {

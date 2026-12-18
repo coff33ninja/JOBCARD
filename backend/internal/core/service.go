@@ -735,7 +735,7 @@ func (s *Service) EnsureClientFolder(clientID string) (string, error) {
 // ---------- documents ----------
 
 const docCols = `id,type,number,client_id,job_card_id,quotation_id,issue_date,due_date,valid_until,follow_up_date,archived_at,revision_of_quotation_id,reference,scope,work_items,lines,intake_items,diagnostic_sections,authorization,
-tax_cents,subtotal_cents,total_cents,deposit_cents,status,terms,exclusions,turnaround,notes,created_at,updated_at`
+tax_cents,subtotal_cents,total_cents,document_discount_basis_points,document_discount_cents,discount_cents,deposit_cents,status,terms,exclusions,turnaround,notes,created_at,updated_at`
 
 func scanDoc(r interface{ Scan(...any) error }) (domain.Doc, error) {
 	var d domain.Doc
@@ -743,7 +743,7 @@ func scanDoc(r interface{ Scan(...any) error }) (domain.Doc, error) {
 	var deposit sql.NullInt64
 	var wi, ln, ii, ds, auth string
 	err := r.Scan(&d.ID, &d.Type, &number, &d.ClientID, &jc, &qu, &issue, &due, &valid, &followUp, &archivedAt, &revisionOfQuotation, &d.Reference, &d.Scope, &wi, &ln,
-		&ii, &ds, &auth, &d.TaxCents, &d.SubtotalCents, &d.TotalCents, &deposit, &d.Status, &d.Terms, &d.Exclusions, &d.Turnaround, &d.Notes,
+		&ii, &ds, &auth, &d.TaxCents, &d.SubtotalCents, &d.TotalCents, &d.DocumentDiscountBasisPoints, &d.DocumentDiscountCents, &d.DiscountCents, &deposit, &d.Status, &d.Terms, &d.Exclusions, &d.Turnaround, &d.Notes,
 		&d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		return d, err
@@ -984,10 +984,10 @@ func insertDoc(q queryer, d *domain.Doc) error {
 	ii, _ := json.Marshal(d.IntakeItems)
 	ds, _ := json.Marshal(d.DiagnosticSections)
 	auth, _ := json.Marshal(d.Authorization)
-	_, err := q.Exec(`INSERT INTO documents(`+docCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO documents(`+docCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.Type, nullStr(d.Number), d.ClientID, nullStr(d.JobCardID), nullStr(d.QuotationID),
 		nullStr(d.IssueDate), nullStr(d.DueDate), nullStr(d.ValidUntil), nullStr(d.FollowUpDate), nullStr(d.ArchivedAt), nullStr(d.RevisionOfQuotationID), d.Reference, d.Scope, string(wi), string(ln),
-		string(ii), string(ds), string(auth), d.TaxCents, d.SubtotalCents, d.TotalCents, nullInt(d.DepositCents), d.Status,
+		string(ii), string(ds), string(auth), d.TaxCents, d.SubtotalCents, d.TotalCents, d.DocumentDiscountBasisPoints, d.DocumentDiscountCents, d.DiscountCents, nullInt(d.DepositCents), d.Status,
 		d.Terms, d.Exclusions, d.Turnaround, d.Notes, d.CreatedAt, d.UpdatedAt)
 	return err
 }
@@ -999,33 +999,34 @@ func updateDoc(q queryer, d *domain.Doc) error {
 	ds, _ := json.Marshal(d.DiagnosticSections)
 	auth, _ := json.Marshal(d.Authorization)
 	_, err := q.Exec(`UPDATE documents SET number=?,client_id=?,job_card_id=?,quotation_id=?,issue_date=?,due_date=?,valid_until=?,follow_up_date=?,archived_at=?,revision_of_quotation_id=?,
-reference=?,scope=?,work_items=?,lines=?,intake_items=?,diagnostic_sections=?,authorization=?,tax_cents=?,subtotal_cents=?,total_cents=?,deposit_cents=?,status=?,
+reference=?,scope=?,work_items=?,lines=?,intake_items=?,diagnostic_sections=?,authorization=?,tax_cents=?,subtotal_cents=?,total_cents=?,document_discount_basis_points=?,document_discount_cents=?,discount_cents=?,deposit_cents=?,status=?,
 terms=?,exclusions=?,turnaround=?,notes=?,updated_at=? WHERE id=?`,
 		nullStr(d.Number), d.ClientID, nullStr(d.JobCardID), nullStr(d.QuotationID),
 		nullStr(d.IssueDate), nullStr(d.DueDate), nullStr(d.ValidUntil), nullStr(d.FollowUpDate), nullStr(d.ArchivedAt), nullStr(d.RevisionOfQuotationID),
-		d.Reference, d.Scope, string(wi), string(ln), string(ii), string(ds), string(auth), d.TaxCents, d.SubtotalCents, d.TotalCents, nullInt(d.DepositCents), d.Status,
+		d.Reference, d.Scope, string(wi), string(ln), string(ii), string(ds), string(auth), d.TaxCents, d.SubtotalCents, d.TotalCents, d.DocumentDiscountBasisPoints, d.DocumentDiscountCents, d.DiscountCents, nullInt(d.DepositCents), d.Status,
 		d.Terms, d.Exclusions, d.Turnaround, d.Notes, d.UpdatedAt, d.ID)
 	return err
 }
 
 type DraftInput struct {
-	IdempotencyKey     string                          `json:"-"`
-	Type               Opt[string]                     `json:"type"`
-	ClientID           Opt[string]                     `json:"clientId"`
-	Reference          Opt[string]                     `json:"reference"`
-	Scope              Opt[string]                     `json:"scope"`
-	JobCardID          Opt[string]                     `json:"jobCardId"`
-	QuotationID        Opt[string]                     `json:"quotationId"`
-	WorkItems          Opt[[]domain.WorkItem]          `json:"workItems"`
-	Lines              Opt[[]domain.Line]              `json:"lines"`
-	IntakeItems        Opt[[]domain.IntakeItem]        `json:"intakeItems"`
-	DiagnosticSections Opt[[]domain.DiagnosticSection] `json:"diagnosticSections"`
-	Authorization      Opt[domain.Authorization]       `json:"authorization"`
-	DepositCents       Opt[int64]                      `json:"depositCents"`
-	Terms              Opt[string]                     `json:"terms"`
-	Exclusions         Opt[string]                     `json:"exclusions"`
-	Turnaround         Opt[string]                     `json:"turnaround"`
-	Notes              Opt[string]                     `json:"notes"`
+	IdempotencyKey              string                          `json:"-"`
+	Type                        Opt[string]                     `json:"type"`
+	ClientID                    Opt[string]                     `json:"clientId"`
+	Reference                   Opt[string]                     `json:"reference"`
+	Scope                       Opt[string]                     `json:"scope"`
+	JobCardID                   Opt[string]                     `json:"jobCardId"`
+	QuotationID                 Opt[string]                     `json:"quotationId"`
+	WorkItems                   Opt[[]domain.WorkItem]          `json:"workItems"`
+	Lines                       Opt[[]domain.Line]              `json:"lines"`
+	IntakeItems                 Opt[[]domain.IntakeItem]        `json:"intakeItems"`
+	DiagnosticSections          Opt[[]domain.DiagnosticSection] `json:"diagnosticSections"`
+	Authorization               Opt[domain.Authorization]       `json:"authorization"`
+	DepositCents                Opt[int64]                      `json:"depositCents"`
+	DocumentDiscountBasisPoints Opt[int64]                      `json:"documentDiscountBasisPoints"`
+	Terms                       Opt[string]                     `json:"terms"`
+	Exclusions                  Opt[string]                     `json:"exclusions"`
+	Turnaround                  Opt[string]                     `json:"turnaround"`
+	Notes                       Opt[string]                     `json:"notes"`
 }
 
 func validLines(lines []domain.Line) error {
@@ -1037,6 +1038,9 @@ func validLines(lines []domain.Line) error {
 		}
 		if math.IsNaN(line.Qty) || math.IsInf(line.Qty, 0) || line.Qty <= 0 {
 			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: qty must be a finite number greater than 0", i+1)})
+		}
+		if line.DiscountBasisPoints < 0 || line.DiscountBasisPoints > 10000 {
+			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: discount must be between 0 and 100 percent", i+1)})
 		}
 		if line.UnitPriceCents < 0 {
 			return invalid("Invalid line items", map[string]string{"lines": fmt.Sprintf("Line %d: unit price cannot be negative", i+1)})
@@ -1054,7 +1058,7 @@ func validLines(lines []domain.Line) error {
 	return nil
 }
 
-func validateTaxableTotal(lines []domain.Line, taxRate float64) error {
+func validateTaxableTotal(lines []domain.Line, taxRate float64, documentDiscountBasisPoints ...int64) error {
 	const maxInt64 = int64(^uint64(0) >> 1)
 	var subtotal int64
 	for _, line := range lines {
@@ -1064,11 +1068,23 @@ func validateTaxableTotal(lines []domain.Line, taxRate float64) error {
 		}
 		subtotal += lineTotal
 	}
-	taxValue := float64(subtotal) * taxRate
-	if math.IsNaN(taxValue) || math.IsInf(taxValue, 0) || taxValue >= float64(maxInt64-subtotal) {
+	var lineDiscount int64
+	for _, line := range lines {
+		lineDiscount += domain.PercentOfCents(domain.LineTotal(line.Qty, line.UnitPriceCents), line.DiscountBasisPoints)
+	}
+	basisPoints := int64(0)
+	if len(documentDiscountBasisPoints) > 0 {
+		basisPoints = documentDiscountBasisPoints[0]
+	}
+	if basisPoints < 0 || basisPoints > 10000 {
+		return invalid("Document discount must be between zero and 100 percent", map[string]string{"documentDiscountBasisPoints": "Must be between 0 and 10000 basis points"})
+	}
+	taxable := subtotal - lineDiscount - domain.PercentOfCents(subtotal-lineDiscount, basisPoints)
+	taxValue := float64(taxable) * taxRate
+	if math.IsNaN(taxValue) || math.IsInf(taxValue, 0) || taxValue >= float64(maxInt64-taxable) {
 		return invalid("Document total exceeds the supported monetary range", map[string]string{"lines": "Tax-inclusive total is too large"})
 	}
-	if domain.Round(taxValue) > maxInt64-subtotal {
+	if domain.Round(taxValue) > maxInt64-taxable {
 		return invalid("Document total exceeds the supported monetary range", map[string]string{"lines": "Tax-inclusive total is too large"})
 	}
 	return nil
@@ -1251,6 +1267,7 @@ func createDraft(s *Service, q queryer, in DraftInput) (domain.Doc, error) {
 		return domain.Doc{}, err
 	}
 	lines := in.Lines.Or(nil)
+	documentDiscountBasisPoints := in.DocumentDiscountBasisPoints.Or(0)
 	if err := validLines(lines); err != nil {
 		return domain.Doc{}, err
 	}
@@ -1259,10 +1276,10 @@ func createDraft(s *Service, q queryer, in DraftInput) (domain.Doc, error) {
 	if err != nil {
 		return domain.Doc{}, err
 	}
-	if err := validateTaxableTotal(lines, st.TaxRate); err != nil {
+	if err := validateTaxableTotal(lines, st.TaxRate, documentDiscountBasisPoints); err != nil {
 		return domain.Doc{}, err
 	}
-	t := domain.CalcTotals(lines, st.TaxRate, nil)
+	t := domain.CalcTotals(lines, st.TaxRate, nil, documentDiscountBasisPoints)
 	if err := validateDeposit(in.DepositCents.Val, t.Total); err != nil {
 		return domain.Doc{}, err
 	}
@@ -1274,7 +1291,7 @@ func createDraft(s *Service, q queryer, in DraftInput) (domain.Doc, error) {
 		IntakeItems:        in.IntakeItems.Or([]domain.IntakeItem{}),
 		DiagnosticSections: in.DiagnosticSections.Or([]domain.DiagnosticSection{}),
 		Authorization:      in.Authorization.Or(domain.Authorization{}),
-		TaxCents:           t.Tax, SubtotalCents: t.Subtotal, TotalCents: t.Total, DepositCents: in.DepositCents.Val,
+		TaxCents:           t.Tax, SubtotalCents: t.Subtotal, TotalCents: t.Total, DocumentDiscountBasisPoints: documentDiscountBasisPoints, DocumentDiscountCents: t.DocumentDiscount, DiscountCents: t.Discount, DepositCents: in.DepositCents.Val,
 		Payments: []domain.Payment{}, Status: "draft",
 		Terms: in.Terms.Or(""), Exclusions: in.Exclusions.Or(""), Turnaround: in.Turnaround.Or(""), Notes: in.Notes.Or(""),
 		CreatedAt: now, UpdatedAt: now,
@@ -1386,6 +1403,9 @@ func (s *Service) updateDocumentFields(tx *sql.Tx, d *domain.Doc, in DraftInput)
 	if in.DepositCents.Set {
 		d.DepositCents = in.DepositCents.Val
 	}
+	if in.DocumentDiscountBasisPoints.Set {
+		d.DocumentDiscountBasisPoints = in.DocumentDiscountBasisPoints.Or(0)
+	}
 	d.Terms, d.Exclusions = in.Terms.Or(d.Terms), in.Exclusions.Or(d.Exclusions)
 	d.Turnaround, d.Notes = in.Turnaround.Or(d.Turnaround), in.Notes.Or(d.Notes)
 	if in.Lines.Set {
@@ -1406,14 +1426,16 @@ func (s *Service) updateDocumentFields(tx *sql.Tx, d *domain.Doc, in DraftInput)
 	if err != nil {
 		return err
 	}
-	if err := validateTaxableTotal(d.Lines, st.TaxRate); err != nil {
+	if err := validateTaxableTotal(d.Lines, st.TaxRate, d.DocumentDiscountBasisPoints); err != nil {
 		return err
 	}
-	t := domain.CalcTotals(d.Lines, st.TaxRate, nil)
+	t := domain.CalcTotals(d.Lines, st.TaxRate, nil, d.DocumentDiscountBasisPoints)
 	if err := validateDeposit(d.DepositCents, t.Total); err != nil {
 		return err
 	}
 	d.SubtotalCents, d.TaxCents, d.TotalCents = t.Subtotal, t.Tax, t.Total
+	d.DocumentDiscountCents = t.DocumentDiscount
+	d.DiscountCents = t.Discount
 	d.UpdatedAt = nowISO()
 	return nil
 }
@@ -1421,7 +1443,7 @@ func (s *Service) updateDocumentFields(tx *sql.Tx, d *domain.Doc, in DraftInput)
 func hasDocumentChanges(in DraftInput) bool {
 	return in.ClientID.Set || in.Reference.Set || in.Scope.Set || in.JobCardID.Set || in.QuotationID.Set ||
 		in.WorkItems.Set || in.Lines.Set || in.IntakeItems.Set || in.DiagnosticSections.Set ||
-		in.Authorization.Set || in.DepositCents.Set || in.Terms.Set || in.Exclusions.Set ||
+		in.Authorization.Set || in.DepositCents.Set || in.DocumentDiscountBasisPoints.Set || in.Terms.Set || in.Exclusions.Set ||
 		in.Turnaround.Set || in.Notes.Set
 }
 

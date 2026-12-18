@@ -72,16 +72,18 @@ var draftProps = func() map[string]any {
 			"detail":              str("Optional secondary line description"),
 			"qty":                 num("Quantity, greater than 0"),
 			"unitPriceCents":      integer("Unit price in cents, excluding tax"),
+			"discountBasisPoints": map[string]any{"type": "integer", "minimum": 0, "maximum": 10000, "description": "Optional line discount in basis points: 100 = 1%, 10000 = 100%."},
 			"serviceId":           str("Catalogue service ID this line came from. Keep it when rewriting lines"),
 			"serviceCode":         str("Catalogue service code, e.g. ONS-01. Keep it when rewriting lines"),
 			"priceBasis":          enum("Catalogue price basis. \"from\" means the price is indicative and blocks issuing an invoice; set to \"fixed\" only after the price is agreed with the client", "fixed", "from", "per_unit"),
 			"cataloguePriceCents": integer("Catalogue price at the time of selection. Keep it when rewriting lines"),
 		}, "description", "qty", "unitPriceCents"), "Line items. Totals are computed by the server."),
-		"depositCents": integer("Deposit in cents (quotations), or null"),
-		"terms":        str("Payment terms text"),
-		"exclusions":   str("Exclusions / assumptions (quotations)"),
-		"turnaround":   str("Estimated turnaround (quotations)"),
-		"notes":        str("Notes and recommendations"),
+		"depositCents":                integer("Deposit in cents (quotations), or null"),
+		"documentDiscountBasisPoints": map[string]any{"type": "integer", "minimum": 0, "maximum": 10000, "description": "Optional whole-document discount applied after line discounts and before VAT; 100 = 1%, 10000 = 100%."},
+		"terms":                       str("Payment terms text"),
+		"exclusions":                  str("Exclusions / assumptions (quotations)"),
+		"turnaround":                  str("Estimated turnaround (quotations)"),
+		"notes":                       str("Notes and recommendations"),
 	}
 }
 

@@ -259,7 +259,7 @@ export function applyServices(
   }
   const docNotes = appendUnique(doc.notes || '', ...notes);
 
-  const totals = calculateTotals(lines, taxRate, []);
+  const totals = calculateTotals(lines, taxRate, [],doc.documentDiscountBasisPoints||0);
   return {
     ...doc,
     lines,
@@ -272,6 +272,7 @@ export function applyServices(
     subtotalCents: totals.subtotalCents,
     taxCents: totals.taxCents,
     totalCents: totals.totalCents,
+    documentDiscountCents:totals.documentDiscountCents,discountCents:totals.discountCents,
     updatedAt: new Date().toISOString(),
   };
 }

@@ -23,6 +23,8 @@ export interface LineItem {
   qty: number;
   unitPriceCents: Cents;
   totalCents: Cents;
+  discountBasisPoints?: number;
+  discountCents?: Cents;
   /** Snapshot of the catalogue service this line was created from (all optional). */
   serviceId?: string;
   serviceCode?: string;
@@ -174,6 +176,9 @@ export interface Doc {
   taxCents: Cents;
   subtotalCents: Cents;
   totalCents: Cents;
+  documentDiscountBasisPoints?: number;
+  documentDiscountCents?: Cents;
+  discountCents?: Cents;
   depositCents: Cents | null; // quotations
   payments: Payment[]; // invoices
   status: string; // stored status (see domain rules)

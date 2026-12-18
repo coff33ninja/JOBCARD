@@ -27,6 +27,8 @@ Names match `mcpTool` in `src/api/endpoints.ts`. Money is always integer cents; 
 
 `create_draft` and `update_draft` support the same report fields as the editor: `intakeItems` (`label`, `value`), `diagnosticSections` (`title`, `status`, `details`), `authorization` (`technicianSignature`, `technicianDate`, `clientSignature`, `clientDate`), and the optional `lines[].detail`. When updating, send complete replacement arrays and a complete authorization object. `get_document` returns these fields, and `export_document` includes them using the built-in template or matching placeholders in a custom template.
 
+Both draft tools also accept `lines[].discountBasisPoints` and `documentDiscountBasisPoints` from 0 to 10000 (100 = 1%). Discounts are applied to line gross amounts first, then to the remaining document subtotal, and reduce the VAT base. Discount amounts and all totals are server-calculated. See `docs/financial-discounts.md`.
+
 Example:
 
 ```json

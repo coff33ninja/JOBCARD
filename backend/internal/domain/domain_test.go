@@ -25,6 +25,26 @@ func TestCalcTotals(t *testing.T) {
 	}
 }
 
+func TestDiscountCalculationsApplyBeforeVATWithHalfUpRounding(t *testing.T) {
+	lines := NormalizeLines([]Line{{Qty: 1, UnitPriceCents: 10000, DiscountBasisPoints: 1000}, {Qty: 1, UnitPriceCents: 5000, DiscountBasisPoints: 2000}})
+	if lines[0].DiscountCents != 1000 || lines[0].TotalCents != 9000 || lines[1].DiscountCents != 1000 || lines[1].TotalCents != 4000 {
+		t.Fatalf("line discount normalization: %+v", lines)
+	}
+	got := CalcTotals(lines, 0.15, nil, 1000)
+	if got.Subtotal != 15000 || got.LineDiscount != 2000 || got.DocumentDiscount != 1300 || got.Discount != 3300 || got.TaxableSubtotal != 11700 || got.Tax != 1755 || got.Total != 13455 {
+		t.Fatalf("discounted VAT totals: %+v", got)
+	}
+}
+
+func TestPercentOfCentsUsesIntegerHalfUpRoundingAndBounds(t *testing.T) {
+	cases := []struct{ amount, bps, want int64 }{{1, 5000, 1}, {1, 4999, 0}, {999, 100, 10}, {10000, 10000, 10000}, {10000, 0, 0}, {10000, -1, 0}}
+	for _, c := range cases {
+		if got := PercentOfCents(c.amount, c.bps); got != c.want {
+			t.Errorf("PercentOfCents(%d,%d)=%d want %d", c.amount, c.bps, got, c.want)
+		}
+	}
+}
+
 func TestFormatCents(t *testing.T) {
 	cases := map[int64]string{0: "R0.00", 40000: "R400.00", 100000: "R1,000.00", 123456789: "R1,234,567.89", -550: "-R5.50"}
 	for in, want := range cases {

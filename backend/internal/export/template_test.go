@@ -22,10 +22,10 @@ func sample(docType string) Ctx {
 		WorkItems:   []domain.WorkItem{{Title: "Screen", Detail: "Replaced panel"}, {Title: "Keyboard"}},
 		IntakeItems: []domain.IntakeItem{{Label: "Power adapter", Value: "Included"}},
 		Lines: []domain.Line{
-			{Description: "Panel & fitting", Qty: 1, UnitPriceCents: 100000, TotalCents: 100000},
+			{Description: "Panel & fitting", Qty: 1, UnitPriceCents: 100000, DiscountBasisPoints: 1000, DiscountCents: 10000, TotalCents: 90000},
 			{Description: "Keyboard", Qty: 2, UnitPriceCents: 25000, TotalCents: 50000},
 		},
-		SubtotalCents: 150000, TotalCents: 150000,
+		SubtotalCents: 150000, TaxCents: 18900, TotalCents: 144900, DocumentDiscountBasisPoints: 1000, DocumentDiscountCents: 14000, DiscountCents: 24000,
 		Payments: []domain.Payment{{AmountCents: 40000}},
 	}
 	switch docType {
@@ -38,7 +38,7 @@ func sample(docType string) Ctx {
 	}
 	return Ctx{
 		Doc: d, Client: domain.Client{Name: "Acme <Pty> & Co", Contact: "Jane"}, Today: "2026-11-08",
-		Settings: domain.Settings{BusinessName: "Example IT", Person: "Alex", Phone: "000", BankName: "Example Bank"},
+		Settings: domain.Settings{BusinessName: "Example IT", Person: "Alex", Phone: "000", BankName: "Example Bank", TaxRate: 0.15},
 		Related:  []string{"INV-2026-001", "QUO-2026-001"},
 	}
 }
@@ -90,6 +90,9 @@ func TestDefaultTemplatesRender(t *testing.T) {
 		}
 		if !strings.Contains(x, "Acme &lt;Pty&gt; &amp; Co") || !strings.Contains(x, "Example IT") {
 			t.Fatalf("%s: values missing/unescaped", typ)
+		}
+		if typ != "jobcard" && (!strings.Contains(x, "R100.00") || !strings.Contains(x, "R140.00") || !strings.Contains(x, "R1,260.00")) {
+			t.Fatalf("%s: discount/taxable subtotal missing", typ)
 		}
 		if !strings.Contains(x, "Power adapter") || !strings.Contains(x, "Included") {
 			t.Fatalf("%s: intake inventory not rendered", typ)
@@ -179,7 +182,7 @@ func TestInvoiceRepeatsLinesAndMoney(t *testing.T) {
 	tpl, _ := DefaultTemplate("invoice")
 	out, _, _ := Render(tpl, sample("invoice"))
 	x := part(t, out, "word/document.xml")
-	for _, want := range []string{"Panel &amp; fitting", ">Keyboard<", "1,000.00", "R1,500.00", "R400.00", "R1,100.00", "INV-2026-001 / Acme"} {
+	for _, want := range []string{"Panel &amp; fitting", ">Keyboard<", "1,000.00", "R1,500.00", "R400.00", "R1,049.00", "INV-2026-001 / Acme"} {
 		if !strings.Contains(x, want) {
 			t.Errorf("missing %q", want)
 		}

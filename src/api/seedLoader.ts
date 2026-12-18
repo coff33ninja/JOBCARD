@@ -10,7 +10,7 @@ import {
   ISODate,
 } from './types.ts';
 import { resolveRelativeDate, getTodayISO } from '../domain/dates.ts';
-import { calculateTotals } from '../domain/totals.ts';
+import { calculateTotals, calculateLineNetTotal, calculateLineDiscountCents } from '../domain/totals.ts';
 
 export interface RawSeedDoc
   extends Omit<
@@ -78,12 +78,9 @@ export function loadSeed(raw: RawSeedData, todayISO: ISODate = getTodayISO()): L
       date: resolveRelativeDate(p.date, todayISO),
     }));
 
-    const lines = (rawDoc.lines || []).map((l) => ({
-      ...l,
-      totalCents: l.totalCents !== undefined ? l.totalCents : Math.round(l.qty * l.unitPriceCents),
-    }));
-
-    const totals = calculateTotals(lines, taxRate, payments);
+    const lines = (rawDoc.lines || []).map((l) => ({...l,discountBasisPoints:l.discountBasisPoints||0,discountCents:calculateLineDiscountCents(l.qty,l.unitPriceCents,l.discountBasisPoints||0),totalCents:calculateLineNetTotal(l.qty,l.unitPriceCents,l.discountBasisPoints||0)}));
+    const documentDiscountBasisPoints=rawDoc.documentDiscountBasisPoints||0;
+    const totals = calculateTotals(lines, taxRate, payments,documentDiscountBasisPoints);
 
     return {
       ...rawDoc,
@@ -106,6 +103,7 @@ export function loadSeed(raw: RawSeedData, todayISO: ISODate = getTodayISO()): L
       subtotalCents: totals.subtotalCents,
       taxCents: totals.taxCents,
       totalCents: totals.totalCents,
+      documentDiscountBasisPoints,documentDiscountCents:totals.documentDiscountCents,discountCents:totals.discountCents,
       depositCents: rawDoc.depositCents ?? null,
       folderPath: rawDoc.folderPath ?? null,
     };

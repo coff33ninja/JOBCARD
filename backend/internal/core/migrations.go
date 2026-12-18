@@ -204,6 +204,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "client_payment_reversals",
 		Apply:   migrateClientPaymentReversals,
 	},
+	{
+		Version: 39,
+		Name:    "document_line_and_percentage_discounts",
+		Apply:   migrateDocumentDiscounts,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -3783,6 +3788,55 @@ BEGIN SELECT RAISE(ABORT,'invalid action approval request'); END;
 `)
 	if err != nil {
 		return fmt.Errorf("create client payment reversal ledger: %w", err)
+	}
+	return nil
+}
+
+func migrateDocumentDiscounts(q queryer) error {
+	columns := []struct{ name, ddl string }{
+		{"document_discount_basis_points", "document_discount_basis_points INTEGER NOT NULL DEFAULT 0 CHECK(document_discount_basis_points BETWEEN 0 AND 10000)"},
+		{"document_discount_cents", "document_discount_cents INTEGER NOT NULL DEFAULT 0 CHECK(document_discount_cents>=0)"},
+		{"discount_cents", "discount_cents INTEGER NOT NULL DEFAULT 0 CHECK(discount_cents>=0)"},
+	}
+	for _, column := range columns {
+		rows, err := q.Query("PRAGMA table_info(documents)")
+		if err != nil {
+			return err
+		}
+		found := false
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, kind string
+			var defaultValue sql.NullString
+			if err := rows.Scan(&cid, &name, &kind, &notnull, &defaultValue, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == column.name {
+				found = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if !found {
+			if _, err := q.Exec("ALTER TABLE documents ADD COLUMN " + column.ddl); err != nil {
+				return fmt.Errorf("add %s: %w", column.name, err)
+			}
+		}
+	}
+	_, err := q.Exec(`DROP TRIGGER IF EXISTS documents_discount_validate_insert;
+DROP TRIGGER IF EXISTS documents_discount_validate_update;
+CREATE TRIGGER documents_discount_validate_insert BEFORE INSERT ON documents
+WHEN NEW.document_discount_basis_points<0 OR NEW.document_discount_basis_points>10000 OR NEW.document_discount_cents<0 OR NEW.discount_cents<0 OR NEW.document_discount_cents>NEW.discount_cents OR NEW.discount_cents>NEW.subtotal_cents
+BEGIN SELECT RAISE(ABORT,'invalid document discount values'); END;
+CREATE TRIGGER documents_discount_validate_update BEFORE UPDATE OF document_discount_basis_points,document_discount_cents,discount_cents,subtotal_cents ON documents
+WHEN NEW.document_discount_basis_points<0 OR NEW.document_discount_basis_points>10000 OR NEW.document_discount_cents<0 OR NEW.discount_cents<0 OR NEW.document_discount_cents>NEW.discount_cents OR NEW.discount_cents>NEW.subtotal_cents
+BEGIN SELECT RAISE(ABORT,'invalid document discount values'); END;`)
+	if err != nil {
+		return fmt.Errorf("create document discount guards: %w", err)
 	}
 	return nil
 }

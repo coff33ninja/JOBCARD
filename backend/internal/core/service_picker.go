@@ -184,15 +184,17 @@ func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection
 	if err := validLines(d.Lines); err != nil {
 		return d, err
 	}
-	if err := validateTaxableTotal(d.Lines, st.TaxRate); err != nil {
+	if err := validateTaxableTotal(d.Lines, st.TaxRate, d.DocumentDiscountBasisPoints); err != nil {
 		return d, err
 	}
 	d.Lines = domain.NormalizeLines(d.Lines)
-	t := domain.CalcTotals(d.Lines, st.TaxRate, nil)
+	t := domain.CalcTotals(d.Lines, st.TaxRate, nil, d.DocumentDiscountBasisPoints)
 	if err := validateDeposit(d.DepositCents, t.Total); err != nil {
 		return d, err
 	}
 	d.SubtotalCents, d.TaxCents, d.TotalCents = t.Subtotal, t.Tax, t.Total
+	d.DocumentDiscountCents = t.DocumentDiscount
+	d.DiscountCents = t.Discount
 	d.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &d); err != nil {
 		return d, err

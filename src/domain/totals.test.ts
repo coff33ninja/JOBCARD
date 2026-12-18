@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateLineTotal, calculateTotals } from './totals.ts';
+import { calculateLineTotal, calculateLineNetTotal, calculateTotals, percentOfCents } from './totals.ts';
 
 test('calculateLineTotal rounds correctly', () => {
   assert.equal(calculateLineTotal(1, 5000), 5000);
@@ -23,6 +23,24 @@ test('calculateTotals computes subtotal, zero tax, payments, and balance', () =>
   assert.equal(result.totalCents, 25000);
   assert.equal(result.paidCents, 10000);
   assert.equal(result.balanceCents, 15000);
+});
+
+
+test('line and document percentage discounts reduce the VAT base before tax',()=>{
+  const lines=[
+    {description:'Service A',qty:1,unitPriceCents:10000,totalCents:9000,discountBasisPoints:1000},
+    {description:'Part B',qty:1,unitPriceCents:5000,totalCents:4000,discountBasisPoints:2000},
+  ];
+  assert.equal(calculateLineNetTotal(1,10000,1000),9000);
+  const result=calculateTotals(lines,0.15,[],1000);
+  assert.deepEqual({subtotal:result.subtotalCents,lineDiscount:result.lineDiscountCents,documentDiscount:result.documentDiscountCents,discount:result.discountCents,taxable:result.taxableSubtotalCents,tax:result.taxCents,total:result.totalCents},{subtotal:15000,lineDiscount:2000,documentDiscount:1300,discount:3300,taxable:11700,tax:1755,total:13455});
+});
+
+test('discount percentage arithmetic uses integer half-up rounding',()=>{
+  assert.equal(percentOfCents(1,5000),1);
+  assert.equal(percentOfCents(1,4999),0);
+  assert.equal(percentOfCents(999,100),10);
+  assert.equal(percentOfCents(10000,10000),10000);
 });
 
 test('calculateTotals handles tax rate > 0', () => {
