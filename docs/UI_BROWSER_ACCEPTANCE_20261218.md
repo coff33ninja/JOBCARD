@@ -82,7 +82,7 @@ The document editor now writes a local recovery snapshot while editing a new or 
 The frontend TSX source no longer contains calls to `window.confirm`, `window.prompt` or `window.alert`. Inventory, client archive, contract cancellation, catalogue service/category actions, supplier/courier/rate-card archive actions, purchase-order lifecycle, purchase-line removal and parcel delivery/status changes now use the shared accessible confirmation dialog. Category rename, supplier credit-note entry, supplier-payment reversal and supplier-invoice voiding now use the shared accessible multi-field prompt form. Both dialog patterns use the shared focus-management utility for initial focus, keyboard containment, Escape handling and focus restoration. The multi-field form uses native required-field validation and retains domain-level amount, length and balance validation in the action handlers.
 
 Verification on 2026-12-18:
-- `rg -n 'window\\.(confirm|alert|prompt)' src --glob '*.tsx'`: no matches.
+- `rg -n 'window\.(confirm|alert|prompt)' src --glob '*.tsx'`: no matches.
 - TypeScript lint: passed.
 - Frontend tests: 100/100 passed.
 - Desktop frontend build: passed.
@@ -113,3 +113,18 @@ A second isolated Edge/MockApi pass completed a full job-card lifecycle using a 
 ### Word export smoke with realistic sample data
 
 Using the actual Microsoft Word conversion path, temporary synthetic invoice, quotation and job-card DOCX files were rendered to PDF. All three Word conversions succeeded and produced valid PDF signatures. The invoice and quotation rendered to two pages each; the job card rendered to one page. Extracted PDF text contained the sample business/client identity, document references, service/work rows, line totals, tax, payment terms and sign-off details. The invoice's financial breakdown began on page 2 as designed. This is a Word conversion and content/pagination smoke test only: a reliable page-image capture was not available in the headless environment, so visual typography, clipping, spacing and page-break quality remain unverified. Temporary files are outside the repository and contain synthetic data only.
+
+
+### Additional isolated Windows executable payment UI acceptance (2026-12-18)
+
+A fresh headless Edge session was attached to the isolated Windows preview executable `C:\Temp\jobcard-preview-modal-a11y.exe`, served only on loopback port 18100. The executable used explicit disposable paths under `C:\Temp\JOBCARD-E2E-20261218-1745` for its database, client files and templates. The browser viewport was set to 1440x1000; the New Document menu was confirmed visible and opened with New Invoice, New Quotation and New Job Card actions. This corrected the earlier narrow-viewport test-harness false alarm.
+
+Verified through the real HTTP-backed UI:
+- Created a synthetic invoice for the existing isolated E2E client, with a R1,200 line item, and saved it as a draft.
+- Issued the invoice through the confirmation dialog. The server assigned `INV-2026-009` and the detail page showed the issue date and seven-day due date.
+- Recorded a R400 EFT payment with reference `E2E-MULTI-ALLOC-001`. The detail view showed R400 paid and R800 outstanding.
+- Recorded a second R800 EFT payment with reference `E2E-MULTI-ALLOC-002`. The detail view showed both immutable payment entries, R1,200 total paid and R0 balance.
+- Inspected the refund/reversal inline form and confirmed its date, amount ceiling and reason controls are present. No refund/reversal was committed in this pass; the financial reversal path remains NOT RUN for this executable UI session.
+- Stopped the isolated preview executable and Edge debugging session. Ran the executable's read-only integrity scan against the isolated Data directory: **0 findings**.
+
+Evidence files are in `C:\Temp\JOBCARD-E2E-20261218-1745\Evidence`, including `new-document-menu-desktop.json`, `create-multi-payment-invoice.json`, `issue-multi-payment-invoice.json`, `payment-partial-400.json`, `payment-final-800.json` and `payment-form-inspection.json`. No production database, Cloudflare setting, DNS record or tunnel configuration was used or changed. The configured application process was not stopped or reconfigured.
