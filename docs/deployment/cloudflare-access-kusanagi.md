@@ -343,3 +343,19 @@ Related decision: [ADR-0001: Cloudflare Access and loopback hosting](../adr/0001
 - DOM accessibility audit found no unnamed controls on the Purchases screen. The search field now has aria-label Search purchase orders by PO, supplier or invoice; the two selects now have aria-labels Filter purchase status and Filter purchase supplier. Supplier management passed a separate 32-control accessible-name audit.
 - The frontend change was typechecked, all 104 frontend tests passed, the desktop Vite build succeeded, and v44 served the labelled controls through the authenticated Cloudflare page. The full screen-reader/assistive-technology review remains open.
 - Existing Cloudflare Tunnel/ingress settings were not changed. The existing EGO TaskSpace and pages were retained; the separate p2 page's local recovery prompt was left untouched.
+
+
+## 2026-12-19 v44 installed-executable backup and restore acceptance
+
+The installed experimental executable was used for the complete backup/verify/restore sequence. The configured production profile and Cloudflare Tunnel configuration were not touched.
+
+- Backup command: jobcard-v44.exe --backup against the experimental Data, Clients and Templates directories.
+- Archive: C:\Temp\jobcard-v44-restore-acceptance-20261219.zip (1,395,384 bytes).
+- SHA-256: 1EBD019498F6A934B67D7262C3C6005BF13199C8E81D778812584504DF80FAFE.
+- The executable independently verified all 12 archive entries before restore.
+- Restore command: jobcard-v44.exe --restore with a new, unused destination at C:\Temp\jobcard-v44-restore-acceptance-20261219. Restore verified the extracted manifest and published separate data, clients and templates directories.
+- The restored database's application integrity scan returned zero findings. SQLite integrity_check returned ok and foreign_key_check returned zero violations.
+- A read-only comparison found identical row counts in every table, including 41 migration-ledger entries, 159 audit rows, 1 client, 6 documents, 3 contracts, 2 purchases, 1 supplier, 1 courier and 2 stock items.
+- All 5 non-database DataDir attachment files, both client files and all 4 template files matched their source SHA-256 hashes. No missing or extra files were found.
+
+The backup archive is retained at the path above as test evidence. The temporary restored copy was used only for comparison and integrity checks; it is not an active application profile.

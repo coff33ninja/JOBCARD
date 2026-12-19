@@ -96,7 +96,7 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - [ ] Test upgrade from the previous release while preserving database, settings, templates, and client files.
 - [ ] Test rollback after a failed upgrade and confirm database compatibility expectations.
 - [ ] Verify desktop packaging, data-directory selection, permissions, and first-run setup.
-- [ ] Verify backup/restore from the installed application, not only from developer tooling.
+- [x] Verify backup/restore from the installed application, not only from developer tooling. On 2026-12-19, the installed v44 executable created and independently verified a 12-entry archive (1,395,384 bytes; SHA-256 1EBD019498F6A934B67D7262C3C6005BF13199C8E81D778812584504DF80FAFE), restored it to a new isolated directory, and passed the application integrity scan with zero findings. SQLite integrity and foreign-key checks passed; every table row count matched the source, and all DataDir attachment, client and template files matched their SHA-256 hashes. The archive is retained in C:\Temp. Evidence: docs/deployment/cloudflare-access-kusanagi.md.
 - [ ] Provide clear diagnostics, support bundle guidance, and safe data export procedures.
 
 ## Stage 6: Real-world acceptance
