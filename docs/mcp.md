@@ -35,6 +35,7 @@ Example:
 {
   "type": "invoice",
   "reference": "Example laptop repair",
+  "idempotencyKey": "example-draft-create-001",
   "newClient": {
     "name": "Example Client",
     "phone": "000 000 0000",
@@ -77,3 +78,12 @@ Example:
 - **Quotation revisions.** `create_replacement_quotation` copies an open issued quotation into a linked draft. The source remains open until the replacement is issued; issuing it marks the source cancelled but retains it for reference. `update_quotation_revision` changes an open issued quotation in place only after explicit approval and saves the previous version, available through `list_quotation_revisions`.
 - **Audit log.** Writes through MCP and POST/PUT/DELETE API operations are recorded with time, source, action and safe redacted details. Raw tool arguments and client contact/address/note values are not copied into audit details. Approval expiry transitions are audited in the same SQLite transaction as the status change. Ask for `get_audit_log` to review activity.
 - **Errors are readable.** Failures come back as `{"error":{"code","message","fields"}}` so the model can correct itself.
+
+
+## Retry-safe writes
+
+Retry-sensitive MCP writes require an idempotencyKey (8-128 ASCII letters, digits, or . _ : -). If a tool response is uncertain, resend the exact same arguments with the same key. A matching request replays the original result; reusing the key with changed arguments returns IDEMPOTENCY_KEY_REUSED and does not create another business record or ledger entry.
+
+This applies to create_client, create_draft (the key covers both the draft and nested newClient transaction), add_services, stock intake/allocation, quotation revisions, payments and reversals, and every approval-producing action. Approval requests have their own durable ledger: repeating an identical approval request returns the same approval ID and current status, even if it has already been decided or executed. A changed payload with the same key is rejected.
+
+execute_approved_action is a one-shot state transition. If its response is uncertain, inspect the approval status and business ledger before requesting another action. A rejected or expired approval needs a new idempotencyKey for a new request. Do not reuse a key for a different operation. Detailed evidence: docs/mcp-idempotency-audit-20261219.md.

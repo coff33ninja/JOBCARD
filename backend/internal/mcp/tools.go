@@ -102,11 +102,18 @@ func clientProps() map[string]any {
 	}
 }
 
+func clientCreateProps() map[string]any {
+	return withProps(clientProps(), map[string]any{
+		"idempotencyKey": str("Required stable 8-128 character retry key"),
+	})
+}
+
 func draftCreateProps() map[string]any {
 	props := withProps(draftProps(), map[string]any{
-		"type":      enum("Document type", "quotation", "invoice", "jobcard"),
-		"clientId":  str("Existing client ID (use this or newClient)"),
-		"newClient": obj(clientProps(), "name"),
+		"type":           enum("Document type", "quotation", "invoice", "jobcard"),
+		"clientId":       str("Existing client ID (use this or newClient)"),
+		"newClient":      obj(clientProps(), "name"),
+		"idempotencyKey": str("Required stable 8-128 character retry key for the complete draft operation"),
 	})
 	return props
 }
@@ -137,6 +144,7 @@ func (s *Server) tools() []tool {
 		{Name: "create_stock_intake", Description: "Request app approval to record purchased stock or stock already on hand. Purchased stock requires its supplier; courier charges can be allocated by item value, quantity, weight in grams, or equally per line. Weight allocation requires a positive per-unit weight for every item. Each item must have an 8–10% markup. After approval, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
 				"source":                 enum("purchase or stock already on hand", "purchase", "on_hand"),
+				"idempotencyKey":         str("Required stable 8-128 character retry key"),
 				"supplier":               str("Supplier or shop; required for purchases"),
 				"couriered":              boolean("Whether this stock intake was couriered"),
 				"courierCostCents":       integer("Courier charge in cents, included in allocated client prices"),
@@ -148,13 +156,17 @@ func (s *Server) tools() []tool {
 					"markupPercent": integer("Markup for this stock line: 8, 9 or 10"),
 					"weightGrams":   integer("Optional per-unit item weight in grams; required when courierAllocationBasis is weight"),
 				}, "description", "quantity", "unitCostCents", "markupPercent"), "Items received in this intake"),
-			}, "source", "couriered", "courierCostCents", "items"),
+			}, "source", "couriered", "courierCostCents", "items", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
-				var in core.StockIntakeInput
+				var in struct {
+					core.StockIntakeInput
+					IdempotencyKey string `json:"idempotencyKey"`
+				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				if err := svc.ValidateStockIntake(in); err != nil {
+				in.StockIntakeInput.IdempotencyKey = in.IdempotencyKey
+				if err := svc.ValidateStockIntake(in.StockIntakeInput); err != nil {
 					return nil, err
 				}
 				return requestActionApproval(svc, "create_stock_intake", "inventory",
@@ -162,15 +174,17 @@ func (s *Server) tools() []tool {
 			}},
 		{Name: "allocate_stock", Description: "Request approval to assign available stock to a client. The app shows the item, client and quantity. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
-				"itemId":   str("Stock item ID from list_stock_items"),
-				"clientId": str("Existing client ID"),
-				"quantity": integer("Quantity to allocate from available stock"),
-			}, "itemId", "clientId", "quantity"),
+				"itemId":         str("Stock item ID from list_stock_items"),
+				"clientId":       str("Existing client ID"),
+				"quantity":       integer("Quantity to allocate from available stock"),
+				"idempotencyKey": str("Required stable 8-128 character retry key"),
+			}, "itemId", "clientId", "quantity", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ItemID   string `json:"itemId"`
-					ClientID string `json:"clientId"`
-					Quantity int    `json:"quantity"`
+					ItemID         string `json:"itemId"`
+					ClientID       string `json:"clientId"`
+					Quantity       int    `json:"quantity"`
+					IdempotencyKey string `json:"idempotencyKey"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
@@ -188,14 +202,18 @@ func (s *Server) tools() []tool {
 				}
 				return svc.FindPotentialDuplicateClients(in)
 			}},
-		{Name: "create_client", Description: "Create a client. Before creation, call find_duplicate_clients and surface any possible matches to the user. Only name is required.", Write: true,
-			Schema: obj(clientProps(), "name"),
+		{Name: "create_client", Description: "Create a client. Before creation, call find_duplicate_clients and surface any possible matches to the user. Name and a stable idempotencyKey are required; reuse the key only for an identical retry.", Write: true,
+			Schema: obj(clientCreateProps(), "name", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
-				var in core.ClientInput
+				var in struct {
+					core.ClientInput
+					IdempotencyKey string `json:"idempotencyKey"`
+				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				return svc.CreateClient(in)
+				in.ClientInput.IdempotencyKey = in.IdempotencyKey
+				return svc.CreateClient(in.ClientInput)
 			}},
 		{Name: "update_client", Description: "Update a client's details. Only fields you send change.", Write: true,
 			Schema: obj(withProps(clientProps(), map[string]any{"id": str("Client ID")}), "id"),
@@ -268,9 +286,9 @@ func (s *Server) tools() []tool {
 				}
 				return svc.GetDocument(id.ID)
 			}},
-		{Name: "create_draft", Description: "Create a draft quotation, invoice or job card. Supply either an existing clientId or newClient details to create and link a client in the same operation. Before using newClient, call find_duplicate_clients and surface any possible matches to the user. Drafts have no number yet and can be edited.", Write: true,
+		{Name: "create_draft", Description: "Create a draft quotation, invoice or job card. A stable idempotencyKey is required and covers the complete operation, including newClient creation. Reuse it only for an identical retry. Supply either an existing clientId or newClient details. Before using newClient, call find_duplicate_clients and surface any possible matches to the user.", Write: true,
 			Schema: func() map[string]any {
-				schema := obj(draftCreateProps(), "type", "reference")
+				schema := obj(draftCreateProps(), "type", "reference", "idempotencyKey")
 				schema["oneOf"] = []any{
 					map[string]any{"required": []string{"clientId"}, "not": map[string]any{"required": []string{"newClient"}}},
 					map[string]any{"required": []string{"newClient"}, "not": map[string]any{"required": []string{"clientId"}}},
@@ -280,11 +298,13 @@ func (s *Server) tools() []tool {
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					core.DraftInput
-					NewClient *core.ClientInput `json:"newClient,omitempty"`
+					IdempotencyKey string            `json:"idempotencyKey"`
+					NewClient      *core.ClientInput `json:"newClient,omitempty"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
+				in.DraftInput.IdempotencyKey = in.IdempotencyKey
 				if in.NewClient != nil {
 					if in.ClientID.Val != nil {
 						return nil, &core.AppError{
@@ -311,7 +331,7 @@ func (s *Server) tools() []tool {
 				return svc.UpdateDraft(id.ID, in)
 			}},
 		{Name: "archive_draft", Description: "Request app approval to archive an unissued draft. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Draft ID")}, "id"),
+			Schema: obj(map[string]any{"id": str("Draft ID"), "idempotencyKey": str("Required stable 8-128 character retry key")}, "id", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID string `json:"id"`
@@ -322,7 +342,7 @@ func (s *Server) tools() []tool {
 				return requestActionApproval(svc, "archive_draft", in.ID, approvalDocumentSummary(svc, "Archive", in.ID), a)
 			}},
 		{Name: "restore_draft", Description: "Request app approval to restore an archived draft. After the user approves in JobCard > Approvals, execute the returned approval ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Draft ID")}, "id"),
+			Schema: obj(map[string]any{"id": str("Draft ID"), "idempotencyKey": str("Required stable 8-128 character retry key")}, "id", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID string `json:"id"`
@@ -333,7 +353,7 @@ func (s *Server) tools() []tool {
 				return requestActionApproval(svc, "restore_draft", in.ID, approvalDocumentSummary(svc, "Restore", in.ID), a)
 			}},
 		{Name: "delete_draft", Description: "PERMANENT. Request app approval to delete an unissued draft. Issued or linked drafts cannot be removed. After approval, execute the returned ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Draft ID")}, "id"),
+			Schema: obj(map[string]any{"id": str("Draft ID"), "idempotencyKey": str("Required stable 8-128 character retry key")}, "id", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID string `json:"id"`
@@ -352,18 +372,20 @@ func (s *Server) tools() []tool {
 				}
 				return svc.CreateReplacementQuotation(id.ID)
 			}},
-		{Name: "update_quotation_revision", Description: "PERMANENT. Request app approval to revise an open issued quotation in place. The previous version is saved in revision history. After approval, execute the returned ID with execute_approved_action.", Write: true,
+		{Name: "update_quotation_revision", Description: "PERMANENT. Request app approval to revise an open issued quotation in place. A stable idempotencyKey is required and is preserved through approval execution. The previous version is saved in revision history. After approval, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(withProps(draftProps(), map[string]any{
-				"id": str("Issued quotation ID"), "clientId": str("Client ID"),
-			}), "id"),
+				"id": str("Issued quotation ID"), "clientId": str("Client ID"), "idempotencyKey": str("Required stable 8-128 character retry key"),
+			}), "id", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID string `json:"id"`
+					ID             string `json:"id"`
+					IdempotencyKey string `json:"idempotencyKey"`
 					core.DraftInput
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
+				in.DraftInput.IdempotencyKey = in.IdempotencyKey
 				return requestActionApproval(svc, "update_quotation_revision", in.ID, approvalDocumentSummary(svc, "Revise issued quotation", in.ID), a)
 			}},
 		{Name: "list_quotation_revisions", Description: "Read the saved pre-edit versions of a quotation, newest first.", Schema: obj(map[string]any{"id": str("Quotation ID")}, "id"),
@@ -375,7 +397,7 @@ func (s *Server) tools() []tool {
 				return svc.ListQuotationRevisions(id.ID)
 			}},
 		{Name: "issue_document", Description: "PERMANENT. Request app approval to issue a draft. Issuing assigns its permanent number and locks it. After approval, execute the returned ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Document ID"), "issueDate": str("YYYY-MM-DD, defaults to today")}, "id"),
+			Schema: obj(map[string]any{"id": str("Document ID"), "issueDate": str("YYYY-MM-DD, defaults to today"), "idempotencyKey": str("Required stable 8-128 character retry key")}, "id", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID        string `json:"id"`
@@ -401,19 +423,22 @@ func (s *Server) tools() []tool {
 				}
 				return svc.SetFollowUpDate(in.ID, in.FollowUpDate)
 			}},
-		{Name: "add_payment", Description: "PERMANENT. Request app approval to record a payment against an issued invoice. Payments cannot be deleted. After approval, execute the returned ID with execute_approved_action.", Write: true,
+		{Name: "add_payment", Description: "PERMANENT. Request app approval to record a payment against an issued invoice. A stable idempotencyKey is required and is preserved through approval execution. Payments cannot be deleted. After approval, execute the returned ID with execute_approved_action.", Write: true,
 			Schema: obj(map[string]any{
 				"id": str("Invoice ID"), "date": str("Payment date YYYY-MM-DD"), "amountCents": integer("Amount in cents, greater than 0"),
 				"method": str("e.g. EFT, cash"), "reference": str("Bank or transaction reference"),
-			}, "id", "date", "amountCents"),
+				"idempotencyKey": str("Required stable 8-128 character retry key"),
+			}, "id", "date", "amountCents", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID string `json:"id"`
+					ID             string `json:"id"`
+					IdempotencyKey string `json:"idempotencyKey"`
 					core.PaymentInput
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
+				in.PaymentInput.IdempotencyKey = in.IdempotencyKey
 				return requestActionApproval(svc, "add_payment", in.ID,
 					fmt.Sprintf("Record payment of R%d.%02d against %s", in.AmountCents/100, in.AmountCents%100, approvalDocumentSummary(svc, "", in.ID)), a)
 			}},
@@ -436,8 +461,8 @@ func (s *Server) tools() []tool {
 				}
 				return requestActionApproval(svc, "reverse_payment", in.ID, fmt.Sprintf("Refund R%d.%02d from invoice payment: %s", in.AmountCents/100, in.AmountCents%100, approvalDocumentSummary(svc, "", in.ID)), a)
 			}},
-		{Name: "update_status", Description: "Change a document's status. Cancellation creates a pending app approval request; after the user approves, execute the returned ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status"), "reason": str("Required when status is cancelled; retained in the document audit history")}, "id", "status"),
+		{Name: "update_status", Description: "Change a document's status. Cancellation creates a pending app approval request and requires a stable idempotencyKey; after the user approves, execute the returned ID with execute_approved_action.", Write: true,
+			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status"), "reason": str("Required when status is cancelled; retained in the document audit history"), "idempotencyKey": str("Required stable 8-128 character retry key when status is cancelled")}, "id", "status"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID     string `json:"id"`
@@ -459,7 +484,7 @@ func (s *Server) tools() []tool {
 				return svc.SetStatus(in.ID, in.Status)
 			}},
 		{Name: "convert_quotation", Description: "PERMANENT. Request app approval to create a draft invoice from an issued quotation and mark the quotation converted. After approval, execute the returned ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Quotation ID")}, "id"),
+			Schema: obj(map[string]any{"id": str("Quotation ID"), "idempotencyKey": str("Required stable 8-128 character retry key")}, "id", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID string `json:"id"`
@@ -663,20 +688,25 @@ func (s *Server) executeApprovedAction(id string) (any, error) {
 	var result any
 	switch a.Action {
 	case "create_stock_intake":
-		var in core.StockIntakeInput
+		var in struct {
+			core.StockIntakeInput
+			IdempotencyKey string `json:"idempotencyKey"`
+		}
 		err = decode(a.Payload, &in)
 		if err == nil {
-			result, err = s.Svc.CreateStockIntake(in)
+			in.StockIntakeInput.IdempotencyKey = in.IdempotencyKey
+			result, err = s.Svc.CreateStockIntake(in.StockIntakeInput)
 		}
 	case "allocate_stock":
 		var in struct {
-			ItemID   string `json:"itemId"`
-			ClientID string `json:"clientId"`
-			Quantity int    `json:"quantity"`
+			ItemID         string `json:"itemId"`
+			ClientID       string `json:"clientId"`
+			Quantity       int    `json:"quantity"`
+			IdempotencyKey string `json:"idempotencyKey"`
 		}
 		err = decode(a.Payload, &in)
 		if err == nil {
-			result, err = s.Svc.AllocateStock(in.ItemID, in.ClientID, in.Quantity)
+			result, err = s.Svc.AllocateStockWithIdempotency(in.ItemID, in.ClientID, in.Quantity, in.IdempotencyKey)
 		}
 	case "archive_draft", "restore_draft", "delete_draft":
 		var in idArgs
@@ -693,11 +723,13 @@ func (s *Server) executeApprovedAction(id string) (any, error) {
 		}
 	case "update_quotation_revision":
 		var in struct {
-			ID string `json:"id"`
+			ID             string `json:"id"`
+			IdempotencyKey string `json:"idempotencyKey"`
 			core.DraftInput
 		}
 		err = decode(a.Payload, &in)
 		if err == nil {
+			in.DraftInput.IdempotencyKey = in.IdempotencyKey
 			result, err = s.Svc.UpdateIssuedQuotation(in.ID, in.DraftInput, true)
 		}
 	case "issue_document":
@@ -716,11 +748,13 @@ func (s *Server) executeApprovedAction(id string) (any, error) {
 		}
 	case "add_payment":
 		var in struct {
-			ID string `json:"id"`
+			ID             string `json:"id"`
+			IdempotencyKey string `json:"idempotencyKey"`
 			core.PaymentInput
 		}
 		err = decode(a.Payload, &in)
 		if err == nil {
+			in.PaymentInput.IdempotencyKey = in.IdempotencyKey
 			result, err = s.Svc.AddPayment(in.ID, in.PaymentInput)
 		}
 	case "reverse_payment":
@@ -813,7 +847,16 @@ type approvalRequestResult struct {
 }
 
 func requestActionApproval(svc *core.Service, action, targetID, summary string, payload json.RawMessage) (any, error) {
-	a, err := svc.CreateActionApproval(action, targetID, summary, payload)
+	var request struct {
+		IdempotencyKey string `json:"idempotencyKey"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, err
+	}
+	if request.IdempotencyKey == "" {
+		return nil, fmt.Errorf("idempotencyKey is required for approval requests")
+	}
+	a, err := svc.CreateActionApprovalWithIdempotency(action, targetID, summary, payload, request.IdempotencyKey)
 	if err != nil {
 		return nil, err
 	}

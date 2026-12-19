@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jobcard/internal/core"
@@ -46,8 +47,19 @@ func rpc(t *testing.T, s *Server, lines ...string) []map[string]any {
 	return res
 }
 
+var mcpTestIdempotencySequence uint64
+
 func call(t *testing.T, s *Server, id int, name string, args any) (text string, isErr bool) {
 	t.Helper()
+	if input, ok := args.(map[string]any); ok {
+		switch name {
+		case "create_client", "create_draft", "add_payment", "create_stock_intake", "allocate_stock", "update_quotation_revision",
+			"archive_draft", "restore_draft", "delete_draft", "issue_document", "update_status", "convert_quotation":
+			if _, exists := input["idempotencyKey"]; !exists {
+				input["idempotencyKey"] = fmt.Sprintf("mcp-test-key-%d", atomic.AddUint64(&mcpTestIdempotencySequence, 1))
+			}
+		}
+	}
 	b, _ := json.Marshal(args)
 	r := rpc(t, s, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, b))
 	if len(r) != 1 {
@@ -88,11 +100,32 @@ func TestToolsListMatchesRegistryAndHidesSettingsWrite(t *testing.T) {
 	names := map[string]bool{}
 	for _, x := range tools {
 		m := x.(map[string]any)
-		names[m["name"].(string)] = true
+		name := m["name"].(string)
+		names[name] = true
 		if m["inputSchema"].(map[string]any)["type"] != "object" || m["description"] == "" {
 			t.Errorf("bad tool %v", m["name"])
 		}
-		if m["name"] == "create_stock_intake" {
+		if map[string]bool{
+			"create_client": true, "create_draft": true, "add_payment": true,
+			"create_stock_intake": true, "allocate_stock": true,
+			"update_quotation_revision": true, "add_services": true, "reverse_payment": true,
+			"archive_draft": true, "restore_draft": true, "delete_draft": true,
+			"issue_document": true, "convert_quotation": true,
+		}[name] {
+			required, ok := m["inputSchema"].(map[string]any)["required"].([]any)
+			found := false
+			if ok {
+				for _, field := range required {
+					if field == "idempotencyKey" {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s schema must require idempotencyKey", name)
+			}
+		}
+		if name == "create_stock_intake" {
 			properties := m["inputSchema"].(map[string]any)["properties"].(map[string]any)
 			if _, ok := properties["courierAllocationBasis"]; !ok {
 				t.Error("create_stock_intake schema is missing courierAllocationBasis")
@@ -153,12 +186,14 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	if text, isErr := call(t, s, 2, "create_stock_intake", map[string]any{}); !isErr {
 		t.Fatalf("invalid stock intake must not create an approval request: %s", text)
 	}
-	text, isErr := call(t, s, 3, "create_stock_intake", map[string]any{
+	intakeArgs := map[string]any{
 		"source": "purchase", "supplier": "Parts Shop", "couriered": true, "courierCostCents": 500, "courierAllocationBasis": "weight",
+		"idempotencyKey": "mcp-stock-intake-001",
 		"items": []any{map[string]any{
 			"description": "SSD", "quantity": 2, "unitCostCents": 10000, "markupPercent": 9, "weightGrams": 100,
 		}},
-	})
+	}
+	text, isErr := call(t, s, 3, "create_stock_intake", intakeArgs)
 	if isErr {
 		t.Fatalf("stock intake approval request: %s", text)
 	}
@@ -188,9 +223,21 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	if items[0].WeightGrams != 100 || items[0].CourierAllocationBasis != "weight" || items[0].CourierAllocatedCents != 500 {
 		t.Fatalf("MCP did not persist the selected freight basis and weight snapshot: %+v", items[0])
 	}
+	intakeJSON, _ := json.Marshal(intakeArgs)
+	var intakeReplay core.StockIntakeInput
+	if err := json.Unmarshal(intakeJSON, &intakeReplay); err != nil {
+		t.Fatal(err)
+	}
+	intakeReplay.IdempotencyKey = "mcp-stock-intake-001"
+	if _, err := s.Svc.CreateStockIntake(intakeReplay); err != nil {
+		t.Fatalf("replay of approved stock intake: %v", err)
+	}
+	if got, err := s.Svc.ListStockItems(); err != nil || len(got) != 1 || got[0].QuantityAvailable != 2 {
+		t.Fatalf("approved stock intake replay duplicated quantity: %+v %v", got, err)
+	}
 
 	text, isErr = call(t, s, 6, "allocate_stock", map[string]any{
-		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1, "confirm": true,
+		"itemId": items[0].ID, "clientId": client.ID, "quantity": 1, "confirm": true, "idempotencyKey": "mcp-stock-allocate-001",
 	})
 	if isErr {
 		t.Fatalf("allocation request should be queued: %s", text)
@@ -219,6 +266,12 @@ func TestStockToolsIntakeListAndAssignInventory(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].QuantityAvailable != 1 {
 		t.Fatalf("approved stock allocation did not update inventory: %+v", items)
+	}
+	if _, err := s.Svc.AllocateStockWithIdempotency(items[0].ID, client.ID, 1, "mcp-stock-allocate-001"); err != nil {
+		t.Fatalf("replay of approved stock allocation: %v", err)
+	}
+	if got, err := s.Svc.ListStockItems(); err != nil || len(got) != 1 || got[0].QuantityAvailable != 1 {
+		t.Fatalf("approved stock allocation replay duplicated movement: %+v %v", got, err)
 	}
 }
 
@@ -467,7 +520,8 @@ func TestDraftThenConfirmedIssueAndPayment(t *testing.T) {
 		t.Fatalf("approved issue: %v %s", isErr, text)
 	}
 
-	text, isErr = call(t, s, 5, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000, "reference": "EFT 1"})
+	paymentKey := "mcp-payment-approval-001"
+	text, isErr = call(t, s, 5, "add_payment", map[string]any{"id": d.ID, "date": "2026-11-08", "amountCents": 10000, "reference": "EFT 1", "idempotencyKey": paymentKey})
 	if isErr {
 		t.Fatalf("payment request: %s", text)
 	}
@@ -486,6 +540,12 @@ func TestDraftThenConfirmedIssueAndPayment(t *testing.T) {
 	paidDoc, err := s.Svc.GetDocument(d.ID)
 	if err != nil || len(paidDoc.Payments) != 1 {
 		t.Fatalf("read payment before refund approval: %+v %v", paidDoc, err)
+	}
+	replayedPayment, err := s.Svc.AddPayment(d.ID, core.PaymentInput{
+		Date: "2026-11-08", AmountCents: 10000, Reference: "EFT 1", IdempotencyKey: paymentKey,
+	})
+	if err != nil || len(replayedPayment.Payments) != 1 || replayedPayment.Payments[0].ID != paidDoc.Payments[0].ID {
+		t.Fatalf("approved payment did not preserve its idempotency key: %+v %v", replayedPayment, err)
 	}
 	text, isErr = call(t, s, 7, "reverse_payment", map[string]any{"id": d.ID, "paymentId": paidDoc.Payments[0].ID, "date": "2026-11-08", "amountCents": 2500, "reason": "Customer refund", "idempotencyKey": "mcp-refund-key-001"})
 	if isErr {
@@ -573,5 +633,76 @@ func TestEveryMCPWriteToolIsAuditedAndRiskDocumented(t *testing.T) {
 	}
 	for name := range approvalGated {
 		t.Errorf("approval-gated tool %q is not registered", name)
+	}
+}
+
+func TestMCPCreateClientAndDraftReplayWithStableKeys(t *testing.T) {
+	s := newServer(t)
+	clientArgs := map[string]any{"name": "MCP Idempotent Client", "idempotencyKey": "mcp-client-create-001"}
+	text, isErr := call(t, s, 1, "create_client", clientArgs)
+	if isErr {
+		t.Fatal(text)
+	}
+	var firstClient struct{ ID string }
+	if err := json.Unmarshal([]byte(text), &firstClient); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = call(t, s, 2, "create_client", clientArgs)
+	if isErr {
+		t.Fatal(text)
+	}
+	var replayClient struct{ ID string }
+	if err := json.Unmarshal([]byte(text), &replayClient); err != nil || replayClient.ID != firstClient.ID {
+		t.Fatalf("client retry did not replay original client: %s (%v)", text, err)
+	}
+	changedClient := map[string]any{"name": "Changed MCP Client", "idempotencyKey": "mcp-client-create-001"}
+	if text, isErr = call(t, s, 3, "create_client", changedClient); !isErr || !strings.Contains(text, "IDEMPOTENCY_KEY_REUSED") {
+		t.Fatalf("changed client payload should conflict: %v %s", isErr, text)
+	}
+
+	draftArgs := map[string]any{
+		"type": "invoice", "reference": "MCP Composite Draft",
+		"idempotencyKey": "mcp-draft-client-001",
+		"newClient":      map[string]any{"name": "MCP Composite Client", "email": "composite@example.test"},
+	}
+	text, isErr = call(t, s, 4, "create_draft", draftArgs)
+	if isErr {
+		t.Fatal(text)
+	}
+	var firstDraft struct {
+		ID       string
+		ClientID string
+	}
+	if err := json.Unmarshal([]byte(text), &firstDraft); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = call(t, s, 5, "create_draft", draftArgs)
+	if isErr {
+		t.Fatal(text)
+	}
+	var replayDraft struct {
+		ID       string
+		ClientID string
+	}
+	if err := json.Unmarshal([]byte(text), &replayDraft); err != nil || replayDraft.ID != firstDraft.ID || replayDraft.ClientID != firstDraft.ClientID {
+		t.Fatalf("composite draft retry changed result: %s (%v)", text, err)
+	}
+	changedDraft := map[string]any{
+		"type": "invoice", "reference": "MCP Composite Draft",
+		"idempotencyKey": "mcp-draft-client-001",
+		"newClient":      map[string]any{"name": "MCP Composite Client", "email": "changed@example.test"},
+	}
+	if text, isErr = call(t, s, 6, "create_draft", changedDraft); !isErr || !strings.Contains(text, "IDEMPOTENCY_KEY_REUSED") {
+		t.Fatalf("changed composite payload should conflict: %v %s", isErr, text)
+	}
+	var clients, drafts int
+	if err := s.Svc.DB.QueryRow("SELECT COUNT(*) FROM clients WHERE name='MCP Composite Client'").Scan(&clients); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Svc.DB.QueryRow("SELECT COUNT(*) FROM documents WHERE reference='MCP Composite Draft'").Scan(&drafts); err != nil {
+		t.Fatal(err)
+	}
+	if clients != 1 || drafts != 1 {
+		t.Fatalf("composite MCP retry duplicated records: clients=%d drafts=%d", clients, drafts)
 	}
 }

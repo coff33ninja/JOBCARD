@@ -137,6 +137,20 @@ CREATE TABLE IF NOT EXISTS action_approvals(
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
   decided_at TEXT, executed_at TEXT, result TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_action_approvals_status ON action_approvals(status, created_at);
+CREATE TABLE IF NOT EXISTS action_approval_idempotency(
+  action TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_fingerprint TEXT NOT NULL,
+  approval_id TEXT NOT NULL REFERENCES action_approvals(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(action,idempotency_key)
+);
+CREATE TRIGGER IF NOT EXISTS action_approval_idempotency_no_update
+BEFORE UPDATE ON action_approval_idempotency
+BEGIN SELECT RAISE(ABORT, 'action approval idempotency ledger is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS action_approval_idempotency_no_delete
+BEFORE DELETE ON action_approval_idempotency
+BEGIN SELECT RAISE(ABORT, 'action approval idempotency ledger is immutable'); END;
 `
 
 func NewService(dataDir, clientsDir string, today func() string) (*Service, error) {
@@ -1208,12 +1222,45 @@ func (s *Service) CreateDraft(in DraftInput) (domain.Doc, error) {
 	return s.GetDocument(d.ID)
 }
 
+func draftWithClientRequestFingerprint(in DraftInput, clientInput ClientInput) (string, error) {
+	in.IdempotencyKey = ""
+	clientInput.IdempotencyKey = ""
+	payload, err := json.Marshal(struct {
+		Draft  DraftInput  `json:"draft"`
+		Client ClientInput `json:"client"`
+	}{Draft: in, Client: clientInput})
+	if err != nil {
+		return "", fmt.Errorf("encode draft-with-client idempotency fingerprint: %w", err)
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
 func (s *Service) CreateDraftWithClient(in DraftInput, clientInput ClientInput) (domain.Doc, error) {
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != key || !validIdempotencyKey(key) {
+		return domain.Doc{}, invalid("A valid Idempotency-Key is required for draft creation with a new client", map[string]string{"idempotencyKey": "Required; use 8-128 ASCII letters, digits, or . _ : -"})
+	}
+	fingerprint, err := draftWithClientRequestFingerprint(in, clientInput)
+	if err != nil {
+		return domain.Doc{}, err
+	}
+
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return domain.Doc{}, err
 	}
 	defer tx.Rollback()
+
+	if existing, found, err := s.findIdempotentDraft(tx, key, fingerprint); err != nil {
+		return domain.Doc{}, err
+	} else if found {
+		if err := tx.Commit(); err != nil {
+			return domain.Doc{}, err
+		}
+		return existing, nil
+	}
 
 	client, err := createClient(tx, clientInput)
 	if err != nil {
@@ -1222,6 +1269,10 @@ func (s *Service) CreateDraftWithClient(in DraftInput, clientInput ClientInput) 
 	in.ClientID = Opt[string]{Set: true, Val: &client.ID}
 	doc, err := createDraft(s, tx, in)
 	if err != nil {
+		return domain.Doc{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO document_creation_idempotency(idempotency_key,request_fingerprint,document_id,created_at) VALUES(?,?,?,?)",
+		key, fingerprint, doc.ID, nowISO()); err != nil {
 		return domain.Doc{}, err
 	}
 	if err := tx.Commit(); err != nil {

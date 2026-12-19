@@ -50,3 +50,8 @@ Client/document/stock listings, duplicate checks, document retrieval, quotation 
 ## Review triggers
 
 Revisit this classification whenever a new MCP tool is added, an existing tool gains a side effect, or a service method changes its transaction/reversibility characteristics. Tests should verify the write flag, approval boundary where applicable, and privacy-safe audit output.
+
+
+## Retry and approval request idempotency
+
+Retry-sensitive write tools and all app-approved action requests require a stable idempotencyKey. The durable action-approval ledger replays the original approval ID/status for the same action/key/payload and rejects changed-payload reuse. The underlying payment, stock and quotation operations also receive the same key during execution, so approval retries cannot duplicate their business ledger effects.

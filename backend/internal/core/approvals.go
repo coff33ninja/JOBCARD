@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -184,8 +185,49 @@ func ensureActionApprovalReconciliationTable(q queryer) error {
 	return err
 }
 
+func actionApprovalRequestFingerprint(action, targetID string, payload json.RawMessage) (string, error) {
+	var normalized any
+	if err := json.Unmarshal(payload, &normalized); err != nil {
+		return "", fmt.Errorf("decode action approval request payload: %w", err)
+	}
+	normalizedPayload, err := json.Marshal(normalized)
+	if err != nil {
+		return "", fmt.Errorf("normalize action approval request payload: %w", err)
+	}
+	request, err := json.Marshal(struct {
+		Action  string          `json:"action"`
+		Target  string          `json:"target"`
+		Payload json.RawMessage `json:"payload"`
+	}{Action: action, Target: targetID, Payload: normalizedPayload})
+	if err != nil {
+		return "", fmt.Errorf("encode action approval request fingerprint: %w", err)
+	}
+	digest := sha256.Sum256(request)
+	return hex.EncodeToString(digest[:]), nil
+}
+
 // CreateActionApproval stores a frozen action request. It cannot be approved by the MCP caller.
+// This legacy entry point remains for internal tests and non-retryable local workflows.
 func (s *Service) CreateActionApproval(action, targetID, summary string, payload json.RawMessage) (ActionApproval, error) {
+	return s.createActionApproval(action, targetID, summary, payload, "")
+}
+
+// CreateActionApprovalWithIdempotency replays an existing approval request for the same action/key/payload.
+func (s *Service) CreateActionApprovalWithIdempotency(action, targetID, summary string, payload json.RawMessage, idempotencyKey string) (ActionApproval, error) {
+	key := strings.TrimSpace(idempotencyKey)
+	if idempotencyKey != key || !validIdempotencyKey(key) {
+		return ActionApproval{}, invalid("A valid Idempotency-Key is required for action approval requests", map[string]string{"idempotencyKey": "Required; use 8-128 ASCII letters, digits, or . _ : -"})
+	}
+	var payloadKey struct {
+		IdempotencyKey string `json:"idempotencyKey"`
+	}
+	if err := json.Unmarshal(payload, &payloadKey); err != nil || payloadKey.IdempotencyKey != key {
+		return ActionApproval{}, invalid("The action approval payload must contain the same idempotencyKey", map[string]string{"idempotencyKey": "Must match the request key"})
+	}
+	return s.createActionApproval(action, targetID, summary, payload, key)
+}
+
+func (s *Service) createActionApproval(action, targetID, summary string, payload json.RawMessage, idempotencyKey string) (ActionApproval, error) {
 	action, targetID, summary = strings.TrimSpace(action), strings.TrimSpace(targetID), strings.TrimSpace(summary)
 	if !approvalActions[action] || targetID == "" || summary == "" || len(summary) > 500 || len(payload) == 0 || !json.Valid(payload) {
 		return ActionApproval{}, invalid("A supported action, target, summary and valid payload are required", nil)
@@ -193,11 +235,35 @@ func (s *Service) CreateActionApproval(action, targetID, summary string, payload
 	if action == "create_stock_intake" && targetID != "inventory" {
 		return ActionApproval{}, invalid("Stock intake approvals must target the inventory register", nil)
 	}
+	requestFingerprint := ""
+	if idempotencyKey != "" {
+		var err error
+		requestFingerprint, err = actionApprovalRequestFingerprint(action, targetID, payload)
+		if err != nil {
+			return ActionApproval{}, err
+		}
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return ActionApproval{}, err
 	}
 	defer tx.Rollback()
+	if idempotencyKey != "" {
+		var existingID, existingFingerprint string
+		err := tx.QueryRow("SELECT approval_id,request_fingerprint FROM action_approval_idempotency WHERE action=? AND idempotency_key=?", action, idempotencyKey).Scan(&existingID, &existingFingerprint)
+		if err == nil {
+			if existingFingerprint != requestFingerprint {
+				return ActionApproval{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different action approval request")
+			}
+			if err := tx.Commit(); err != nil {
+				return ActionApproval{}, err
+			}
+			return s.GetActionApproval(existingID)
+		}
+		if err != sql.ErrNoRows {
+			return ActionApproval{}, err
+		}
+	}
 	fingerprint, targetSnapshot, err := s.approvalFingerprint(tx, action, targetID, payload)
 	if err != nil {
 		return ActionApproval{}, err
@@ -215,6 +281,12 @@ func (s *Service) CreateActionApproval(action, targetID, summary string, payload
 	if _, err := tx.Exec("INSERT INTO action_approvals(id,action,target_id,summary,payload,target_hash,target_snapshot,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
 		a.ID, a.Action, a.TargetID, a.Summary, string(a.Payload), fingerprint, string(a.TargetSnapshot), a.CreatedAt, a.ExpiresAt); err != nil {
 		return ActionApproval{}, err
+	}
+	if idempotencyKey != "" {
+		if _, err := tx.Exec("INSERT INTO action_approval_idempotency(action,idempotency_key,request_fingerprint,approval_id,created_at) VALUES(?,?,?,?,?)",
+			action, idempotencyKey, requestFingerprint, a.ID, a.CreatedAt); err != nil {
+			return ActionApproval{}, err
+		}
 	}
 	if err := insertApprovalAudit(tx, "mcp", "request_action_approval", a.TargetID, a.Action); err != nil {
 		return ActionApproval{}, err

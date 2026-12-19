@@ -55,19 +55,18 @@ This is effect-idempotency, not cached response replay. Clients should reload th
 - Existing core tests cover matching replay, changed-payload conflict, concurrent same-key requests, restart persistence, tombstones and transaction rollback for the underlying ledgers.
 - Full Go test suite and go vet pass with Go 1.27.5; govulncheck reports no vulnerabilities.
 
-## Remaining boundary
+## MCP boundary closed
 
-The HTTP API audit is closed for the current route inventory. MCP tools call core services directly and therefore do not pass through the HTTP Idempotency-Key requirement. A separate MCP write-tool audit remains open, especially direct create_client/create_draft operations and approved payment/stock actions. Do not treat the HTTP handler guard as protection for MCP.
+MCP tools call core services directly and do not pass through HTTP handler guards. A separate MCP audit was therefore completed:
 
-## Patched executable HTTP smoke
+- Direct create_client and create_draft require keys. The combined draft-plus-new-client operation uses one transaction and one composite request fingerprint in the document creation ledger.
+- add_services, reverse_payment, stock intake/allocation, payment, and issued-quotation revision tools require stable keys. Approval execution explicitly restores the key into the core input rather than losing it to JSON-hidden internal fields.
+- Every app-approved action request (issue, archive/restore/delete draft, cancellation, quotation conversion/revision, payment/refund, stock intake/allocation) requires a key. The new immutable action_approval_idempotency ledger replays the same approval ID/status for the same action/key/payload and rejects changed-payload reuse.
+- Approval execution remains a one-shot state transition. The underlying payment/stock/revision operation also receives its idempotency key, covering the uncertain commit/approval-completion window.
+- Tests cover composite create replay, changed payload conflicts, approval request replay, payment/stock/revision key propagation and required tool-schema fields.
 
-The final handler/CORS change was built through the supported desktop build script with Go 1.27.5:
+Evidence: docs/mcp-idempotency-audit-20261219.md and backend/internal/mcp/*_test.go. The HTTP API and MCP write boundaries are both audited for the current tool/route inventory.
 
-- Candidate: C:\Temp\jobcard-v54.exe, 27,490,816 bytes.
-- SHA-256: C004E89A59B0B03C5E2C78988607E49B9039544ECEAE2E5EF8C9A802E7E88ED9.
-- Isolated server on 127.0.0.1:18158 used temporary APPDATA, LOCALAPPDATA, Data, Clients and Templates.
-- POST /clients without a key returned 400 IDEMPOTENCY_KEY_REQUIRED. With a key it returned 201; an identical retry returned 201 with the same client ID; changed payload reuse returned 409.
-- POST /documents without a key returned 400 IDEMPOTENCY_KEY_REQUIRED. With a key it returned 201; an identical retry returned 201 with the same document ID.
-- Local Vite CORS preflight returned 204 and explicitly allowed Idempotency-Key.
-- Application integrity scan reported zero findings. The isolated server was stopped and port 18158 was closed.
-- The running v49 experimental executable and Cloudflare Tunnel were not changed.
+The MCP approval request ledger is append-only: SQLite update/delete triggers reject mutation, and an eight-worker concurrency test verifies one approval ID and one ledger row for identical concurrent requests.
+
+The v56 executable/schema smoke also confirmed the new approval ledger and immutable triggers are created on a fresh profile; SQLite integrity was ok, foreign-key violations were zero, and the required HTTP key guard still replayed a client create correctly. See docs/mcp-idempotency-audit-20261219.md for candidate hash and full evidence.
