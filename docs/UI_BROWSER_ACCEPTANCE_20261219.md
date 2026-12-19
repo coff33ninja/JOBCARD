@@ -194,3 +194,18 @@ The configured v49 executable was exercised through the existing EGO Browser Tas
 - Evidence: C:\Temp\ego-contracts-filter-check.txt.
 
 The specific client-directory and contracts search/filter acceptance gaps are closed. Broader all-view control, keyboard and screen-reader acceptance remains open.
+
+
+## 2026-12-19 Client Directory create/edit/archive/restore controls
+
+The configured v49 executable was exercised through EGO Browser against the JobCard-Experiments profile using one disposable client fixture.
+
+- New Client opened a labelled modal with all contact fields named. Submitting without the required Business / Client Name produced an inline role=alert validation message and no record was created.
+- Entered a unique synthetic client with contact, phone, email, address and notes. Create Client saved it once, selected it and displayed the correct empty document-history state.
+- Edit opened the existing values, changed the phone and notes, and Update Client persisted the new values in the selected detail pane.
+- Archive opened the shared confirmation dialog. Cancelling the first confirmation left the client active. Confirming the second archive moved the UI to Archived Clients and retained the client's contact data and history.
+- Restore returned the client to Client Directory with the edited phone/notes intact.
+- Create Document opened the editor with this client preselected. No document was saved; Back to Register was used, and an existing local recovery copy was left untouched.
+- Fixture: client ID cli-b8b668a4e4b6, name E2E UI Control Audit Client 20261219. Evidence: C:\Temp\ego-client-blank-validation.txt, C:\Temp\ego-client-create-submit.txt, C:\Temp\ego-client-edit-submit.txt, C:\Temp\ego-client-archive-final.txt, C:\Temp\ego-client-restore-final.txt and C:\Temp\ego-client-create-document-2.txt.
+
+These client create/edit/archive/restore and linked-document entry controls passed this focused real-browser acceptance. Full keyboard/screen-reader acceptance remains open.
