@@ -153,3 +153,20 @@ After isolated reasoned-cancellation acceptance and a zero-finding integrity sca
 - The configured experimental database passed the v48 integrity scan with zero findings; SQLite integrity_check returned ok and foreign_key_check returned no rows.
 - Anonymous HTTPS to https://ideagazm.dpdns.org/ still receives the expected Cloudflare Access 302 login challenge. The existing Cloudflare Tunnel, DNS, Access application and policy were not modified. This anonymous check does not claim a new authenticated public-browser workflow.
 - The isolated 18100 test server was stopped. The production profile and production business folders were not opened or modified.
+
+
+## 2026-12-19 customer invoice refund UI retry acceptance
+
+The configured v48 experimental executable was used with the synthetic JobCard-Experiments profile. The fixture was created through the local HTTP API; refund submission and retry were actual EGO Browser UI actions in the existing TaskSpace.
+
+- Synthetic invoice: INV-2026-004, document ID doc-959df43ae634, total R1,000.00.
+- Original EFT payment: R1,000.00, payment ID pay-d58138d4b272, reference REFUND-UI-SEED.
+- The invoice detail UI opened the inline Refund / reverse payment form. The form exposed refund date, amount, required reason, Record refund and Cancel actions.
+- Entered a R250.00 partial refund dated 2026-12-19 with reason: Customer returned an unused component; refund approved.
+- EGO wrapped the page fetch for the reversal request so the server request completed, then deliberately threw a simulated network error before the UI received the response. The UI displayed the failure alert, retained the entered amount/reason and kept the Record refund action available.
+- Clicking Record refund again sent the exact same Idempotency-Key and identical JSON payload. Captured key on both attempts: payment-reversal-1797686868767-7wvdb4ra. Both payloads were identical: date 2026-12-19, amountCents 25000 and the exact reason above.
+- The UI recovered to Partially Paid, showing R750.00 net received, R250.00 balance due, R250.00 refunded and one refund-history entry.
+- SQLite verification found exactly one payment_reversals row for the original payment, amount 25,000 cents, with the same idempotency key and reason. Exactly one client_payment_reversed audit event targets the reversal ID and records the original payment ID, amount, date and reason. The invoice remains partially_paid.
+- Evidence: C:\Temp\ego-refund-form.txt, C:\Temp\ego-refund-fail-after-commit.txt, C:\Temp\ego-refund-state.txt, C:\Temp\ego-refund-trace.txt and C:\Temp\verify_refund_ui_e2e.py.
+
+This closes the customer invoice partial-refund UI workflow and its lost-response retry acceptance. Full refund arithmetic and reversal limits remain covered by core/API/MockApi tests; the broader Stage 3 application-wide UI, keyboard and assistive-technology acceptance remains open.
