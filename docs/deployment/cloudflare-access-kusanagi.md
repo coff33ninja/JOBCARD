@@ -144,10 +144,10 @@ The broad Worker route intercepted the homepage before the request reached the t
 
 ## Current KUSANAGI process and data isolation
 
-The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v42.exe. The effective command-line shape is:
+The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v44.exe. The effective command-line shape is:
 
 ```powershell
-& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v42.exe" --addr 127.0.0.1:8080 `
+& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v44.exe" --addr 127.0.0.1:8080 `
   --data-dir "$env:LOCALAPPDATA\JobCard-Experiments\Data" `
   --clients-dir "$env:LOCALAPPDATA\JobCard-Experiments\Clients" `
   --templates-dir "$env:LOCALAPPDATA\JobCard-Experiments\Templates" `
@@ -160,7 +160,7 @@ The Startup-folder shortcut is:
 
 This starts the server in the interactive Windows user session. It is not a Windows service. If the user logs out or the process exits, the origin can become unavailable even while the Cloudflare Tunnel reports healthy. Confirm the shortcut target and arguments before changing it.
 
-The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to jobcard-v42.exe in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
+The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to jobcard-v44.exe in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
 
 Experimental directories:
 
@@ -330,3 +330,16 @@ Related decision: [ADR-0001: Cloudflare Access and loopback hosting](../adr/0001
 - Identical normalized PUT payloads now short-circuit for contracts, suppliers, couriers, courier services, purchases, purchase lines, catalogue services and catalogue categories. Same-state supplier/courier/courier-service archive and restore operations preserve their original timestamps.
 - Authenticated Cloudflare EGO Browser acceptance fetched contract-844449258861, changed its notes once, then repeated the exact same PUT. Both requests returned HTTP 200 and the same updatedAt (2026-12-19T11:26:14Z). Database verification found exactly one contract_updated audit row for that contract, proving the retry did not append a duplicate event.
 - Cloudflare Tunnel and ingress configuration were not changed. The separate production profile was not opened or modified.
+
+
+## 2026-12-19 procurement responsive/accessibility acceptance and current v44 process
+
+- The v43 intermediate build created during this pass was 27,634,688 bytes, SHA-256 5E5C6882B4F22A79FF369C241C8790FA30F1BB2BDE852C2ECA593674C8CCD351; it was preserved before v44 replaced the Startup target.
+- The v43 intermediate was preserved at C:\Temp\jobcard-v43-pre-v44.exe. A subsequent rebuild produced jobcard-v44.exe (19,672,064 bytes, SHA-256 FB464B5FBAE97E35D935D7C345946610E3207C73B19B72D951136E2E204F2C70). Go build metadata reports the same VCS revision 072a044378982b0fc43071debc17ffd956ce56bd as v43. The Startup shortcut and active port-8080 process point to v44 (PID 16928).
+- v44 application integrity scan: 0 findings. Local HTTP health: 200. The production profile was not opened or modified.
+- EGO Browser inspected the authenticated Cloudflare Purchases screen at desktop viewport 1309x818: document/body width 1295, no horizontal overflow containers.
+- At 390x844, document/body width remained exactly 390. The purchase-line table uses an internal overflow-x-auto container (292px client width, 560px scroll width), avoiding page-level horizontal overflow.
+- A 28-step keyboard Tab traversal reached purchase actions, supplier reference, expected date, notes, Save details, line edit/remove controls, add-line controls and navigation. No focus trap was observed.
+- DOM accessibility audit found no unnamed controls on the Purchases screen. The search field now has aria-label Search purchase orders by PO, supplier or invoice; the two selects now have aria-labels Filter purchase status and Filter purchase supplier. Supplier management passed a separate 32-control accessible-name audit.
+- The frontend change was typechecked, all 104 frontend tests passed, the desktop Vite build succeeded, and v44 served the labelled controls through the authenticated Cloudflare page. The full screen-reader/assistive-technology review remains open.
+- Existing Cloudflare Tunnel/ingress settings were not changed. The existing EGO TaskSpace and pages were retained; the separate p2 page's local recovery prompt was left untouched.

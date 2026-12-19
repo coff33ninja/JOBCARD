@@ -868,10 +868,10 @@ export const PurchasesView: React.FC = () => {
         <section className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
           <div className="border-b border-slate-200 p-3">
             <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold">Purchase register</h3><span className="text-[10px] text-slate-500">{visiblePurchases.length} records</span></div>
-            <input className={field} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search PO, supplier or invoice…" />
+            <input aria-label="Search purchase orders by PO, supplier or invoice" className={field} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search PO, supplier or invoice…" />
             <div className="mt-2 grid grid-cols-2 gap-2">
-              <select className={field} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="draft">Draft</option><option value="ordered">Ordered</option><option value="partially_received">Part received</option><option value="received">Received</option><option value="cancelled">Cancelled</option></select>
-              <select className={field} value={supplierFilter} onChange={(event) => setSupplierFilter(event.target.value)}><option value="all">All suppliers</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select>
+              <select aria-label="Filter purchase status" className={field} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="draft">Draft</option><option value="ordered">Ordered</option><option value="partially_received">Part received</option><option value="received">Received</option><option value="cancelled">Cancelled</option></select>
+              <select aria-label="Filter purchase supplier" className={field} value={supplierFilter} onChange={(event) => setSupplierFilter(event.target.value)}><option value="all">All suppliers</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select>
             </div>
           </div>
           {loading ? <div role="status" className="p-8 text-center text-xs text-slate-500">Loading purchases…</div> : (
