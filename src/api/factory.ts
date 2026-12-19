@@ -7,11 +7,24 @@ import { RawSeedData } from './seedLoader.ts';
 let clientInstance: ApiClient | null = null;
 
 export function createApiClient(mode?: 'mock' | 'http', apiUrl?: string): ApiClient {
-  const selectedMode = mode || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API) || 'mock';
-  const selectedUrl = apiUrl || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) || '';
+  const buildMode = import.meta.env?.VITE_API;
 
+  // The desktop build is always backed by the local Go API. Keeping this as a
+  // compile-time branch lets Vite remove MockApi and the sample seed payload
+  // from the shipped desktop bundle instead of merely leaving them unused.
+  if (buildMode === 'http') {
+    if (mode === 'mock') {
+      throw new Error('MockApi is unavailable in the desktop build');
+    }
+    const selectedUrl = apiUrl || import.meta.env?.VITE_API_URL || '';
+    const selectedToken = import.meta.env?.VITE_API_TOKEN || '';
+    return new HttpApi(selectedUrl, selectedToken);
+  }
+
+  const selectedMode = mode || buildMode || 'mock';
+  const selectedUrl = apiUrl || import.meta.env?.VITE_API_URL || '';
   if (selectedMode === 'http') {
-    const selectedToken = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_TOKEN) || '';
+    const selectedToken = import.meta.env?.VITE_API_TOKEN || '';
     return new HttpApi(selectedUrl, selectedToken);
   }
 
