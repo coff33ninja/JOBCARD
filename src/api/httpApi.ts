@@ -448,6 +448,7 @@ const StorageSchema = z.object({
   dataDir: z.string(),
   dbPath: z.string(),
   clientsDir: z.string(),
+  templatesDir: z.string(),
 });
 
 const DataImportResultSchema = z.object({ kind:z.enum(["database","full-profile"]), destination:z.string(), dataDir:z.string(), clientsDir:z.string(), templatesDir:z.string(), databasePath:z.string().optional(), sourceVersion:z.number().optional(), targetVersion:z.number().optional(), message:z.string() });
@@ -1270,8 +1271,12 @@ export class HttpApi implements ApiClient {
     await this.request("/data/activate",{method:"POST",body:JSON.stringify({destination})});
   }
 
-  async moveDataLocation(destination: string): Promise<void> {
-    await this.request("/data/move",{method:"POST",body:JSON.stringify({destination})});
+  async moveDataLocation(destination: string, kind: "data" | "clients" | "templates" = "data"): Promise<void> {
+    await this.request("/data/move",{method:"POST",body:JSON.stringify({destination,kind})});
+  }
+  async pickStorageFolder(initial: string, kind: string): Promise<string> {
+    const result = await this.request<{path: string}>("/storage/pick-folder", {method:"POST", body:JSON.stringify({initial,kind})});
+    return result.path;
   }
 
   async getCapabilities(): Promise<Capabilities> {

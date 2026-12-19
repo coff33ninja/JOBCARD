@@ -158,9 +158,10 @@ type Settings struct {
 }
 
 type Storage struct {
-	DataDir    string `json:"dataDir"`
-	DBPath     string `json:"dbPath"`
-	ClientsDir string `json:"clientsDir"`
+	DataDir      string `json:"dataDir"`
+	DBPath       string `json:"dbPath"`
+	ClientsDir   string `json:"clientsDir"`
+	TemplatesDir string `json:"templatesDir"`
 }
 
 type Capabilities struct {

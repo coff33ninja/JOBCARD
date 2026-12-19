@@ -2937,6 +2937,10 @@ export class MockApi implements ApiClient {
   async activateImportedProfile(_destination: string): Promise<void> {
     throw new ApiError(501,"DEMO_UNAVAILABLE","Profile activation is available in the desktop application only.");
   }
+  async pickStorageFolder(_initial: string, _kind: string): Promise<string> {
+    return "";
+  }
+
   async moveDataLocation(_destination: string): Promise<void> {
     throw new ApiError(501,"DEMO_UNAVAILABLE","Data location management is available in the desktop application only.");
   }

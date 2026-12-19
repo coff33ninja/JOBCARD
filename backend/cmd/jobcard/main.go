@@ -276,6 +276,7 @@ func main() {
 	}()
 
 	apiServer := &api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, TrustedHosts: trustedHosts, Token: *token}
+	apiServer.PickFolder = selectFolder
 	srv := &http.Server{Addr: *addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	apiServer.ActivateProfile = func(destination string) {
 		go func() {
@@ -283,10 +284,10 @@ func main() {
 			restartAfterAction(trayAction{kind: "profile", path: destination}, config, configPath, srv, svc)
 		}()
 	}
-	apiServer.MoveData = func(destination string) {
+	apiServer.MoveData = func(kind, destination string) {
 		go func() {
 			time.Sleep(700 * time.Millisecond)
-			restartAfterAction(trayAction{kind: "data", path: destination}, config, configPath, srv, svc)
+			restartAfterAction(trayAction{kind: kind, path: destination}, config, configPath, srv, svc)
 		}()
 	}
 	log.Printf("event=http_server_starting listen_addr=%q tls=%t loopback=%t", *addr, tlsEnabled, loopback)
@@ -617,7 +618,7 @@ func serverStillListening(address string) bool {
 }
 func applyTrayAction(action trayAction, config appConfig, configPath string, srv *http.Server, svc *core.Service) (appConfig, error) {
 	var safetyBackup string
-	if action.kind == "data" {
+	if action.kind == "data" || action.kind == "clients" || action.kind == "templates" {
 		tmp, err := os.CreateTemp("", "jobcard-pre-move-*.zip")
 		if err != nil {
 			return config, fmt.Errorf("prepare pre-move safety backup: %w", err)
@@ -656,22 +657,31 @@ func applyTrayAction(action trayAction, config appConfig, configPath string, srv
 		next.ClientsDir = filepath.Join(action.path, "clients")
 		next.TemplatesDir = filepath.Join(action.path, "templates")
 	case "clients":
-		if err := core.EnsurePrivateDir(action.path); err != nil {
-			return config, fmt.Errorf("create client files folder: %w", err)
+		if err := moveDataDirectory(config.ClientsDir, action.path); err != nil {
+			return config, fmt.Errorf("move client files folder: %w", err)
 		}
 		next.ClientsDir = action.path
 	case "templates":
-		if err := ensurePrivateDirectory(action.path); err != nil {
-			return config, fmt.Errorf("create templates folder: %w", err)
+		if err := moveDataDirectory(config.TemplatesDir, action.path); err != nil {
+			return config, fmt.Errorf("move templates folder: %w", err)
 		}
 		next.TemplatesDir = action.path
 	default:
 		return config, fmt.Errorf("unknown tray action %q", action.kind)
 	}
 	if err := saveAppConfig(configPath, next); err != nil {
-		if action.kind == "data" {
-			if rollbackErr := moveDataDirectory(next.DataDir, config.DataDir); rollbackErr != nil {
-				return next, fmt.Errorf("save settings: %v; restore old data location: %w", err, rollbackErr)
+		source, target := "", ""
+		switch action.kind {
+		case "data":
+			source, target = next.DataDir, config.DataDir
+		case "clients":
+			source, target = next.ClientsDir, config.ClientsDir
+		case "templates":
+			source, target = next.TemplatesDir, config.TemplatesDir
+		}
+		if source != "" {
+			if rollbackErr := moveDataDirectory(source, target); rollbackErr != nil {
+				return next, fmt.Errorf("save settings: %v; restore old folder location: %w", err, rollbackErr)
 			}
 		}
 		return config, err

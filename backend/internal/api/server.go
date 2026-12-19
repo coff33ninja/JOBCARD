@@ -34,7 +34,8 @@ type Server struct {
 	// Token, when set, is required as "Authorization: Bearer <token>" on every /api/ request.
 	Token           string
 	ActivateProfile func(string)
-	MoveData        func(string)
+	MoveData        func(string, string)
+	PickFolder      func(string, string) (string, error)
 }
 
 // Handler returns the secured HTTP handler for the API and optional frontend.
@@ -172,9 +173,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+v+"/data/import", s.importData)
 	mux.HandleFunc("POST "+v+"/data/activate", s.activateImportedProfile)
 	mux.HandleFunc("POST "+v+"/data/move", s.moveDataLocation)
+	mux.HandleFunc("POST "+v+"/storage/pick-folder", s.pickStorageFolder)
 	mux.HandleFunc("GET "+v+"/settings", s.getSettings)
 	mux.HandleFunc("PUT "+v+"/settings", s.putSettings)
-	mux.HandleFunc("GET "+v+"/storage", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, s.Svc.Storage()) })
+	mux.HandleFunc("GET "+v+"/storage", func(w http.ResponseWriter, _ *http.Request) {
+		storage := s.Svc.Storage()
+		storage.TemplatesDir = s.Templates.Dir
+		writeJSON(w, 200, storage)
+	})
 	mux.HandleFunc("GET "+v+"/capabilities", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, export.DetectCapabilities()) })
 	mux.HandleFunc("GET "+v+"/register/export.xlsx", s.registerXLSX)
 	mux.HandleFunc(v+"/", func(w http.ResponseWriter, _ *http.Request) {
@@ -1202,25 +1208,38 @@ func (s *Server) moveDataLocation(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		Destination string `json:"destination"`
+		Kind        string `json:"kind"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
 		writeErr(w, bad("A valid new data folder path is required"))
 		return
 	}
 	destination := strings.TrimSpace(input.Destination)
-	if destination == "" || !filepath.IsAbs(destination) {
-		writeErr(w, bad("New data folder must be an absolute path"))
+	kind := strings.TrimSpace(input.Kind)
+	if kind == "" {
+		kind = "data"
+	}
+	if kind != "data" && kind != "clients" && kind != "templates" {
+		writeErr(w, bad("Storage kind must be data, clients or templates"))
 		return
 	}
-	for _, root := range []string{s.Svc.DataDir, s.Svc.ClientsDir, s.Templates.Dir} {
+	if destination == "" || !filepath.IsAbs(destination) {
+		writeErr(w, bad("New folder must be an absolute path"))
+		return
+	}
+	active := map[string]string{"data": s.Svc.DataDir, "clients": s.Svc.ClientsDir, "templates": s.Templates.Dir}
+	for name, root := range active {
+		if name == kind {
+			continue
+		}
 		if root != "" && pathsOverlap(destination, root) {
-			writeErr(w, bad("New data folder must be separate from the active data, client and template folders"))
+			writeErr(w, bad("New folder must be separate from the other active storage folders"))
 			return
 		}
 	}
 	if info, err := os.Stat(destination); err == nil {
 		if !info.IsDir() {
-			writeErr(w, bad("New data location exists and is not a directory"))
+			writeErr(w, bad("New location exists and is not a directory"))
 			return
 		}
 		entries, readErr := os.ReadDir(destination)
@@ -1236,6 +1255,28 @@ func (s *Server) moveDataLocation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "DATA_MOVE_UNAVAILABLE", Message: "Data-folder move is not available in this server session"})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "message": "A verified safety backup will be created, then JobCard will move the complete data folder and restart."})
-	s.MoveData(destination)
+	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "message": "A verified safety backup will be created, then JobCard will move the selected folder and restart."})
+	s.MoveData(kind, destination)
+}
+
+// pickStorageFolder opens the native OS folder picker for a storage destination.
+func (s *Server) pickStorageFolder(w http.ResponseWriter, r *http.Request) {
+	if s.PickFolder == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "FOLDER_PICKER_UNAVAILABLE", Message: "Native folder picker is unavailable"})
+		return
+	}
+	var input struct {
+		Initial string `json:"initial"`
+		Kind    string `json:"kind"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
+		writeErr(w, bad("A valid folder picker request is required"))
+		return
+	}
+	selected, err := s.PickFolder(input.Initial, "Choose JobCard "+input.Kind+" folder")
+	if err != nil {
+		writeErr(w, &core.AppError{Status: http.StatusInternalServerError, Code: "FOLDER_PICKER_FAILED", Message: "Could not open the native folder picker"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": selected})
 }

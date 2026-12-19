@@ -30,7 +30,7 @@ func TestMoveDataLocationRequiresSeparateAbsoluteDestinationAndSchedulesRestart(
 	defer svc.Close()
 	destination := filepath.Join(root, "moved data")
 	scheduled := ""
-	handler := (&Server{Svc: svc, Templates: export.Templates{Dir: templates}, Loopback: true, MoveData: func(path string) { scheduled = path }}).Handler()
+	handler := (&Server{Svc: svc, Templates: export.Templates{Dir: templates}, Loopback: true, MoveData: func(kind, path string) { scheduled = path }}).Handler()
 	payload, _ := json.Marshal(map[string]string{"destination": destination})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/data/move", bytes.NewReader(payload))
 	request.Host = "127.0.0.1"
@@ -67,7 +67,7 @@ func TestMoveDataLocationRejectsOverlapAndNonEmptyDestination(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nonEmpty, "keep.txt"), []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	handler := (&Server{Svc: svc, Templates: export.Templates{Dir: templates}, Loopback: true, MoveData: func(string) { t.Fatal("invalid move was scheduled") }}).Handler()
+	handler := (&Server{Svc: svc, Templates: export.Templates{Dir: templates}, Loopback: true, MoveData: func(string, string) { t.Fatal("invalid move was scheduled") }}).Handler()
 	for _, destination := range []string{filepath.Join(activeData, "nested"), nonEmpty, "relative-folder"} {
 		payload, _ := json.Marshal(map[string]string{"destination": destination})
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/data/move", bytes.NewReader(payload))

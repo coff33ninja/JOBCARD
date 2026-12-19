@@ -256,7 +256,8 @@ export interface ApiClient {
   exportFullBackup(): Promise<Blob>;
   importData(file: File, destination: string): Promise<DataImportResult>;
   activateImportedProfile(destination: string): Promise<void>;
-  moveDataLocation(destination: string): Promise<void>;
+  moveDataLocation(destination: string, kind?: "data" | "clients" | "templates"): Promise<void>;
+  pickStorageFolder(initial: string, kind: string): Promise<string>;
   getCapabilities(): Promise<Capabilities>;
   exportRegisterSpreadsheet(): Promise<Blob>;
 }
