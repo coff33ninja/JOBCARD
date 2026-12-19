@@ -173,6 +173,10 @@ A follow-up browser interaction exposed a stacking defect in the desktop disclos
 The temporary Vite server on port 3001 was stopped after browser acceptance. The running v49 executable on port 8080 and Cloudflare Tunnel configuration were not changed. The new frontend bundle is built in backend/cmd/jobcard/dist but has not yet been deployed in a replacement executable. Full screen-reader acceptance, broader keyboard traversal, Escape behavior and per-control validation/loading/failure checks remain open.
 
 
+### v49 inventory required-field rejection (2026-12-19)
+
+On the Inventory screen, attempted to submit a completely blank new-purchase stock intake. The browser identified Supplier or shop, Item description and Unit cost as invalid required fields (Quantity retained its default value of 1). Submission was blocked by native constraint validation: the invalid controls remained focused/identifiable, no fetch/API request was issued, and no stock record was created. This confirms the invalid-submit path does not reach the server. The browser uses native required-field feedback here rather than a custom role=alert message; this distinction remains part of the broader validation/assistive-technology review.
+
 ### v49 read-only dashboard, register and approvals action checks (2026-12-19)
 
 Against the existing v49 loopback application and synthetic JobCard-Experiments dataset:
