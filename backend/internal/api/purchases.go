@@ -36,12 +36,17 @@ func (s *Server) listPurchases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createPurchase(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var input core.PurchaseInput
 	if err := decode(r, &input); err != nil {
 		writeErr(w, err)
 		return
 	}
-	value, err := s.Svc.CreatePurchase(input, r.Header.Get("Idempotency-Key"))
+	value, err := s.Svc.CreatePurchase(input, key)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -89,12 +94,17 @@ func (s *Server) setPurchaseStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addPurchaseLine(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var input core.PurchaseLineInput
 	if err := decode(r, &input); err != nil {
 		writeErr(w, err)
 		return
 	}
-	value, err := s.Svc.AddPurchaseLine(r.PathValue("id"), input, r.Header.Get("Idempotency-Key"))
+	value, err := s.Svc.AddPurchaseLine(r.PathValue("id"), input, key)
 	if err != nil {
 		writeErr(w, err)
 		return

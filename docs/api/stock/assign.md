@@ -14,7 +14,7 @@ Assign available stock to a client and add its all-in charge to a draft invoice.
 
 Path parameter `id` is the stock item ID.
 
-Optional HTTP header:
+Required HTTP header:
 - `Idempotency-Key`: 8-128 ASCII letters, digits, or `._:-` characters. Reuse the same key only when retrying the exact same item/client/quantity request after an uncertain network result.
 
 ```json
@@ -30,6 +30,7 @@ Optional HTTP header:
 
 ## Errors
 
+- 400 IDEMPOTENCY_KEY_REQUIRED: missing Idempotency-Key header.
 - `400 VALIDATION_FAILED` — invalid quantity or client.
 - `404 NOT_FOUND` — stock item does not exist.
 - `409 INSUFFICIENT_STOCK` — requested quantity exceeds the available quantity.

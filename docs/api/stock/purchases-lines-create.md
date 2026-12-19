@@ -10,7 +10,7 @@ not_exposed.
 
 ## Request
 
-JSON body: description, quantity, unitCostCents, markupPercent (8-10), optional weightGrams and notes. Supply an Idempotency-Key header (8-128 ASCII characters) for retry-safe creation. The frontend generates a key for each add attempt and retains it after an uncertain response; editing the payload generates a new key.
+JSON body: description, quantity, unitCostCents, markupPercent (8-10), optional weightGrams and notes. An Idempotency-Key header (8-128 ASCII characters) is required for retry-safe creation. The frontend generates a key for each add attempt and retains it after an uncertain response; editing the payload generates a new key.
 
 ## Response
 

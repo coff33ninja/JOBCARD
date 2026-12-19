@@ -1,6 +1,6 @@
 # POST /documents
 
-Create a new draft document (invoice, quotation, or job card). An optional idempotency key makes uncertain network retries safe.
+Create a new draft document (invoice, quotation, or job card). A required idempotency key makes uncertain network retries safe.
 
 ## ApiClient method
 `createDraft`
@@ -9,8 +9,8 @@ Create a new draft document (invoice, quotation, or job card). An optional idemp
 `create_draft`
 
 ## Request
-Optional header:
-- `Idempotency-Key` (string, optional): 8-128 ASCII letters, digits, or `._:-` characters. Reuse this key only for an identical document-creation request.
+Required header:
+- `Idempotency-Key` (string, required): 8-128 ASCII letters, digits, or `._:-` characters. Reuse this key only for an identical document-creation request.
 
 Body:
 - `type` ("quotation" | "invoice" | "jobcard", required)
@@ -39,13 +39,14 @@ Body:
 ## Errors
 | Status | Code | Condition |
 |---|---|---|
+| 400 | `IDEMPOTENCY_KEY_REQUIRED` | Idempotency-Key header is missing |
 | 400 | `VALIDATION_FAILED` | Missing type, clientId, or reference, or invalid idempotency key |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | The key was already used with a different document payload |
 | 409 | `IDEMPOTENCY_TARGET_DELETED` | The original draft was deleted; use a new key to create a new document |
 
 ## Rules and side effects
 - Document is saved with `number: null` and `status: "draft"`.
-- When `Idempotency-Key` is supplied, the key and normalized request fingerprint are stored atomically with the document. A matching retry returns the original draft; a changed payload is rejected. The key tombstone remains if the draft is later deleted so a delayed retry cannot silently recreate it.
+- The required key and normalized request fingerprint are stored atomically with the document. A matching retry returns the original draft; a changed payload is rejected. The key tombstone remains if the draft is later deleted so a delayed retry cannot silently recreate it.
 - Calculates gross subtotal, line discounts, document discount, taxable subtotal, VAT and total based on the configured tax rate. Discounts are applied before VAT; all discount amounts and totals are server-calculated.
 - When using `newClient`, check for existing clients with [POST /clients/check-duplicates](../clients/check-duplicates.md) first; this warns about possible matches but does not block creation.
 
@@ -53,6 +54,7 @@ Money is server-authoritative: each gross line amount is recomputed as round(qty
 
 ## Example
 Request: `POST /api/v1/documents`
+Header: `Idempotency-Key: document-create-001`
 ```json
 {
   "type": "quotation",

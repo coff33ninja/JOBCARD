@@ -17,12 +17,17 @@ func (s *Server) listStockItems(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) createStockIntake(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in core.StockIntakeInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	in.IdempotencyKey = key
 	items, err := s.Svc.CreateStockIntake(in)
 	if err != nil {
 		writeErr(w, err)
@@ -32,6 +37,11 @@ func (s *Server) createStockIntake(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) assignStock(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in struct {
 		ClientID string `json:"clientId"`
 		Quantity int    `json:"quantity"`
@@ -40,7 +50,7 @@ func (s *Server) assignStock(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	result, err := s.Svc.AllocateStockWithIdempotency(r.PathValue("id"), in.ClientID, in.Quantity, r.Header.Get("Idempotency-Key"))
+	result, err := s.Svc.AllocateStockWithIdempotency(r.PathValue("id"), in.ClientID, in.Quantity, key)
 	if err != nil {
 		writeErr(w, err)
 		return

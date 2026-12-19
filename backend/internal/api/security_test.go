@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jobcard/internal/core"
@@ -23,12 +25,17 @@ func testServer(t *testing.T, token string) *httptest.Server {
 	return ts
 }
 
+var apiTestIdempotencySequence uint64
+
 func do(t *testing.T, method, url, body string, hdr map[string]string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest(method, url, strings.NewReader(body))
 	if body == "" {
 		req.Body = nil
 		req.ContentLength = 0
+	}
+	if (method == http.MethodPost || method == http.MethodPut) && hdr["Idempotency-Key"] == "" {
+		req.Header.Set("Idempotency-Key", fmt.Sprintf("api-test-%d", atomic.AddUint64(&apiTestIdempotencySequence, 1)))
 	}
 	for k, v := range hdr {
 		if k == "Host" {

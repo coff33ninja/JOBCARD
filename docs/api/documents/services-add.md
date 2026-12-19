@@ -10,7 +10,7 @@ add_services.
 
 ## Request
 
-JSON body: services, an array of 1-50 catalogue selections containing serviceId and optional qty (zero defaults to one). Supply an Idempotency-Key header (8-128 ASCII characters) for HTTP clients. The add_services MCP tool requires idempotencyKey in its arguments. Reuse the same key and exact payload after an uncertain response.
+JSON body: services, an array of 1-50 catalogue selections containing serviceId and optional qty (zero defaults to one). An Idempotency-Key header (8-128 ASCII characters) is required for HTTP clients. The add_services MCP tool requires idempotencyKey in its arguments. Reuse the same key and exact payload after an uncertain response.
 
 ## Response
 

@@ -224,7 +224,7 @@ func cors(next http.Handler) http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", o)
 					w.Header().Set("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization")
+					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, Idempotency-Key")
 					w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Saved-Path")
 				}
 			}
@@ -267,12 +267,17 @@ func (s *Server) listArchivedClients(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in core.ClientInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	in.IdempotencyKey = key
 	c, err := s.Svc.CreateClient(in)
 	if err != nil {
 		writeErr(w, err)
@@ -399,12 +404,17 @@ func (s *Server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createDraft(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in core.DraftInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	in.IdempotencyKey = key
 	d, err := s.Svc.CreateDraft(in)
 	if err != nil {
 		writeErr(w, err)
@@ -437,6 +447,11 @@ func (s *Server) createReplacementQuotation(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) updateIssuedQuotation(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in struct {
 		core.DraftInput
 		Confirm bool `json:"confirm"`
@@ -445,7 +460,7 @@ func (s *Server) updateIssuedQuotation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	in.IdempotencyKey = key
 	d, err := s.Svc.UpdateIssuedQuotation(r.PathValue("id"), in.DraftInput, in.Confirm)
 	if err != nil {
 		writeErr(w, err)
@@ -515,12 +530,17 @@ func (s *Server) setFollowUp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addPayment(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in core.PaymentInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	in.IdempotencyKey = key
 	d, err := s.Svc.AddPayment(r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, err)

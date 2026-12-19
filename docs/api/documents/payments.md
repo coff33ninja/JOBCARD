@@ -19,7 +19,7 @@ Body:
 - `reference` (string, optional): bank or transaction reference
 
 Header:
-- `Idempotency-Key` (string, optional): 8-128 ASCII letters, digits, or `._:-` characters. Reuse the same key only when retrying the exact same payment request after an uncertain network result. A key is scoped globally to the payment ledger, not just one invoice.
+- `Idempotency-Key` (string, required): 8-128 ASCII letters, digits, or `._:-` characters. Reuse the same key only when retrying the exact same payment request after an uncertain network result. A key is scoped globally to the payment ledger, not just one invoice.
 
 ## Response
 - Status: `201 Created`
@@ -30,6 +30,7 @@ Header:
 ## Errors
 | Status | Code | Condition |
 |---|---|---|
+| 400 | `IDEMPOTENCY_KEY_REQUIRED` | Idempotency-Key header is missing |
 | 400 | `VALIDATION_FAILED` | Missing payment date or amount |
 | 404 | `NOT_FOUND` | Document not found |
 | 422 | `OVERPAYMENT_REJECTED` | Payment amount exceeds remaining balance |
@@ -38,7 +39,7 @@ Header:
 
 ## Rules and side effects
 - Appends payment to document payments list.
-- When `Idempotency-Key` is supplied, the same key and exact payload can be safely retried. A different payload or invoice using the same key is rejected.
+- The required key and exact payload can be safely retried. A different payload or invoice using the same key is rejected.
 - Keys are stored in a unique SQLite index. Payments remain append-only; the key does not permit updates or deletion.
 - Calculates new balance.
 - If balance reaches 0, status transitions to `paid`.

@@ -4,6 +4,8 @@ Base path: `/api/v1`
 Protocol: JSON over HTTP  
 Authentication: None for the loopback single-user app; non-loopback listeners require API-only mode, a bearer token and TLS. Cloudflare Access is the external browser gate for the documented KUSANAGI tunnel deployment.
 
+Retry-sensitive create and append endpoints require an Idempotency-Key header. Reuse the same 8-128 character ASCII key only for the identical request after an uncertain response; a changed payload with the same key is rejected with HTTP 409. The API rejects a missing key with HTTP 400 IDEMPOTENCY_KEY_REQUIRED. This applies to client/contract/draft creation, issued-quotation revisions, payments, stock intake/allocation, purchase creation/line addition and document service appends, in addition to supplier, shipment, return and stock-ledger writes.
+
 Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<string, string> } }`
 
 ## Type Glossary
@@ -45,7 +47,7 @@ Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<
 - [PUT /contracts/{id}](contracts/update.md) — Update a non-terminal contract
 - [POST /contracts/{id}/status](contracts/status.md) — Change contract lifecycle status
 
-These routes support contract metadata CRUD/status, a dedicated Contracts screen, and private contract-document upload/download. Contract creation also supports the optional Idempotency-Key header; see contracts/create.md for replay and conflict behaviour. Contract billing is metadata only and does not automatically create invoices.
+These routes support contract metadata CRUD/status, a dedicated Contracts screen, and private contract-document upload/download. Contract creation requires the Idempotency-Key header; see contracts/create.md for replay and conflict behaviour. Contract billing is metadata only and does not automatically create invoices.
 
 ### Inventory, Suppliers & Couriers
 
@@ -102,3 +104,5 @@ These routes support contract metadata CRUD/status, a dedicated Contracts screen
 ## Security
 
 The server accepts only localhost `Host` headers and local or same-origin `Origin`s (403 `FORBIDDEN_HOST` / `FORBIDDEN_ORIGIN`), requires `application/json` for request bodies (415 `UNSUPPORTED_MEDIA_TYPE`), and, when started with `--token`, requires `Authorization: Bearer <token>` on every `/api/` request (401 `UNAUTHORIZED`). The UI client sends the token when built with `VITE_API_TOKEN`.
+
+Retry/idempotency audit and endpoint classification: [idempotency-audit-20261219.md](idempotency-audit-20261219.md).

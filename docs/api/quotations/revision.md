@@ -16,9 +16,9 @@ Path parameter:
 
 - `id` (string, required): issued quotation ID
 
-Optional header:
+Required header:
 
-- `Idempotency-Key` (string, optional): 8-128 ASCII letters, digits, or `._:-` characters. Reuse this key only for an identical revision request.
+- `Idempotency-Key` (string, required): 8-128 ASCII letters, digits, or `._:-` characters. Reuse this key only for an identical revision request.
 
 Body: Editable document fields accepted by `PUT /documents/{id}` plus:
 
@@ -36,6 +36,7 @@ The MCP tool also requires `confirm: true`, representing explicit user approval.
 
 | Status | Code | Condition |
 |---|---|---|
+| 400 | `IDEMPOTENCY_KEY_REQUIRED` | Idempotency-Key header is missing |
 | 400 | `CONFIRMATION_REQUIRED` | `confirm` is not `true` |
 | 400 | `VALIDATION_FAILED` | No editable fields or invalid field values |
 | 404 | `NOT_FOUND` | Quotation ID not found |
@@ -45,7 +46,7 @@ The MCP tool also requires `confirm: true`, representing explicit user approval.
 ## Rules and side effects
 
 - Each successful edit saves a complete snapshot of the quotation before the edit.
-- When `Idempotency-Key` is supplied, the request fingerprint, document ID and resulting document snapshot are committed with the revision. A matching retry returns the stored result and does not append another revision.
+- The required key, request fingerprint, document ID and resulting document snapshot are committed with the revision. A matching retry returns the stored result and does not append another revision.
 - The snapshot and document update are committed together; a failed update does not create a revision.
 - The quotation number and status remain unchanged. Other issued document types cannot be revised in place.
 - Read prior versions with `GET /quotations/{id}/revisions`.

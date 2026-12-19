@@ -13,7 +13,7 @@ No MCP tool yet.
 All routes are under `/api/v1/stock/purchases`:
 
 - `GET /stock/purchases?supplierId=&status=&from=&to=` lists orders with optional supplier, lifecycle status and inclusive order-date filters.
-- `POST /stock/purchases` creates a draft order with a supplier, order date, optional expected date, supplier invoice reference, notes and 1-100 lines. Send an `Idempotency-Key` header for retry safety.
+- `POST /stock/purchases` creates a draft order with a supplier, order date, optional expected date, supplier invoice reference, notes and 1-100 lines. An `Idempotency-Key` header is required for retry safety.
 - `GET /stock/purchases/{id}` returns the order, supplier name, lines and total purchase value in ZAR cents.
 - `PUT /stock/purchases/{id}` updates supplier invoice number, expected date and notes while the order is draft.
 - `POST /stock/purchases/{id}/status` accepts `{ "status": "ordered" }` or `{ "status": "cancelled" }`; a partially received order may be cancelled to close its outstanding remainder.

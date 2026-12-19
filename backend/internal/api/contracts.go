@@ -19,12 +19,17 @@ func (s *Server) listContracts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createContract(w http.ResponseWriter, r *http.Request) {
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var in core.ContractInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	in.IdempotencyKey = key
 	contract, err := s.Svc.CreateContract(in)
 	if err != nil {
 		writeErr(w, err)
