@@ -51,3 +51,17 @@ The same authenticated Purchases page was also checked at a desktop viewport of 
 A 28-step Tab traversal reached purchase actions, supplier reference, expected date, notes, Save details, line edit/remove controls, add-line controls and navigation. Focus returned to the document body between the purchase content and navigation, then continued through the remaining controls; no focus trap was observed. The page was restored to its default 807x640 viewport afterward.
 
 This supplements the first-20-tab-stop audit above. Full screen-reader announcement review and application-wide keyboard acceptance remain open.
+
+
+## Closed job-card DOCX/PDF visual review
+
+The current v44 public UI was used to search the Register for the closed synthetic job card JC-2026-001 and open its detail view. EGO Browser's actual download event was awaited and the downloaded DOCX was saved to C:\Temp\JOBCARD-E2E-20261219\JC-2026-001.docx; the download reported no failure.
+
+- DOCX: 2,776 bytes; SHA-256 86D963F579AF1E55EA04862A056240E9759A573FE81DFDA84837E66A635E73D2.
+- Package validation: ZIP CRC passed; all five package entries were present; document XML parsed; 27 non-empty paragraphs and 137 words.
+- Content checks passed for job number/client, intake inventory, work log, technical diagnostic report, authorization/sign-off, the “No linked documents.” fallback and “No additional notes recorded.” fallback.
+- Microsoft Word 16.0 opened the DOCX read-only and reported one page. A rendered Word-window screenshot is preserved at C:\Temp\JOBCARD-E2E-20261219\JC-2026-001-word-review.png (1616 × 884).
+- Word exported the same document to PDF: 196,493 bytes; SHA-256 B0C35671D5B8E6FA1D2ACD86FB6C6A0E399D54F219B52138014475740DE4A6A8. The PDF header is %PDF-1.7, the file ends with %%EOF, and its page tree contains exactly one /Page object. The rendered PDF import screenshot is C:\Temp\JOBCARD-E2E-20261219\JC-2026-001-pdf-review.png.
+- Visual review found the section hierarchy, separators, bullets, sign-off and empty-section fallbacks visible on one page, with no clipped or overlapping content.
+
+Word's PDF-to-document import reports two pages because its reflowed editable representation adds a trailing page; the exported PDF itself has one page object. This is not treated as a two-page PDF. The native operating-system Save As confirmation dialog remains untested: EGO's browser download event and explicit saveAs path were verified instead. Quotation and invoice export visual samples remain open.
