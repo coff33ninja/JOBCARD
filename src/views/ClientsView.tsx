@@ -43,9 +43,32 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const setSearchQuery = (value: string) => onNavigationStateChange({ searchQuery: value });
   const setShowArchived = (value: boolean | ((current: boolean) => boolean)) =>
     onNavigationStateChange({ showArchived: typeof value === 'function' ? value(showArchived) : value });
-  const selectedClient = clients.find((client) => client.id === selectedClientId) ?? clients[0] ?? null;
+  const filteredClients = clients.filter((client) => {
+    if (!searchQuery.trim()) return true;
+    const query = searchQuery.toLowerCase();
+    return (
+      client.name.toLowerCase().includes(query) ||
+      client.contact.toLowerCase().includes(query) ||
+      client.phone.toLowerCase().includes(query) ||
+      client.email.toLowerCase().includes(query)
+    );
+  });
+  const selectedClient = filteredClients.find((client) => client.id === selectedClientId) ?? filteredClients[0] ?? null;
   const setSelectedClient = (client: Client | null) =>
     onNavigationStateChange({ selectedClientId: client?.id ?? '' });
+  const handleSearchQueryChange = (value: string) => {
+    setSearchQuery(value);
+    const query = value.trim().toLowerCase();
+    const matches = clients.filter((client) => !query ||
+      client.name.toLowerCase().includes(query) ||
+      client.contact.toLowerCase().includes(query) ||
+      client.phone.toLowerCase().includes(query) ||
+      client.email.toLowerCase().includes(query)
+    );
+    if (selectedClientId && !matches.some((client) => client.id === selectedClientId)) {
+      setSelectedClient(matches[0] ?? null);
+    }
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -98,17 +121,6 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to restore client');
     }
   };
-
-  const filteredClients = clients.filter((c) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.contact.toLowerCase().includes(q) ||
-      c.phone.toLowerCase().includes(q) ||
-      c.email.toLowerCase().includes(q)
-    );
-  });
 
   const getClientMetrics = (clientId: string) => {
     const clientDocs = documents.filter((d) => d.clientId === clientId);
@@ -182,7 +194,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               aria-label="Search clients"
               placeholder="Search clients by name, contact, phone..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => handleSearchQueryChange(e.target.value)}
               className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-md focus:outline-hidden focus:ring-2 focus:ring-slate-900 text-xs shadow-xs"
             />
           </div>

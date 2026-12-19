@@ -170,3 +170,27 @@ The configured v48 experimental executable was used with the synthetic JobCard-E
 - Evidence: C:\Temp\ego-refund-form.txt, C:\Temp\ego-refund-fail-after-commit.txt, C:\Temp\ego-refund-state.txt, C:\Temp\ego-refund-trace.txt and C:\Temp\verify_refund_ui_e2e.py.
 
 This closes the customer invoice partial-refund UI workflow and its lost-response retry acceptance. Full refund arithmetic and reversal limits remain covered by core/API/MockApi tests; the broader Stage 3 application-wide UI, keyboard and assistive-technology acceptance remains open.
+
+
+## 2026-12-19 client directory and contracts filter acceptance
+
+The configured v49 executable was exercised through the existing EGO Browser TaskSpace using the JobCard-Experiments synthetic profile.
+
+### Client Directory
+
+- Exact search for E2E Refund UI 20261219 returned one client and selected that same client's detail pane, showing its one linked invoice and R250.00 balance.
+- The previous implementation left the previously selected client's details visible even when the filtered list contained a different client. This mismatch was reproduced and fixed: selected details are now derived from the filtered result set, and the search handler moves the selected ID to the first match or clears it when no matches remain.
+- Searching for NO-SUCH-CLIENT-20261219 displayed No clients found and cleared the stale detail pane to Select a client to view details.
+- Clearing search restored the active client list and the default selected client.
+- View archived clients correctly showed the empty-state message No archived clients found; Show active clients restored the active directory.
+- Evidence: C:\Temp\ego-client-filter-v49.txt and C:\Temp\ego-client-filter-check.txt.
+
+### Contracts
+
+- Exact title search for Cloudflare POST Retry 20261219 returned only that draft contract.
+- Combining that search with Active status correctly showed No contracts match this view.
+- Clearing the title query while keeping Active selected returned only E2E Monthly Maintenance Contract Revised.
+- Resetting status to All statuses restored all three contracts.
+- Evidence: C:\Temp\ego-contracts-filter-check.txt.
+
+The specific client-directory and contracts search/filter acceptance gaps are closed. Broader all-view control, keyboard and screen-reader acceptance remains open.
