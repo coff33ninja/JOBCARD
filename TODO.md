@@ -148,3 +148,5 @@ This is the working delivery checklist for taking JOBCARD from active developmen
 - Do not mark a checklist item complete without test evidence or a documented manual verification result.
 
 - 2026-12-19 promotion: current main build is deployed as jobcard-v54.exe on 127.0.0.1:8080, using the existing JobCard-Experiments Data/Clients/Templates paths and trusted-host argument. HTTP root, embedded JS bundle, clients, documents, contracts and approvals GET smoke checks passed. Previous v49 executable is backed up under C:\Temp\JobCard-Promotion-20261219; no Cloudflare Tunnel/DNS/Access changes. Evidence: docs/deployment/v54-port8080-promotion-20261219.md. This was read-only smoke acceptance, not full browser or integrity-scan sign-off.
+
+- [x] Production database forward-upgrade: legacy G: profile migrated through schema 41 without re-entering records; added documented forward-only migration contract and actionable newer-schema startup guidance. Full-profile pre/post migration backups verified.

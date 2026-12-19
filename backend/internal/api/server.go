@@ -1228,10 +1228,7 @@ func (s *Server) moveDataLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	active := map[string]string{"data": s.Svc.DataDir, "clients": s.Svc.ClientsDir, "templates": s.Templates.Dir}
-	for name, root := range active {
-		if name == kind {
-			continue
-		}
+	for _, root := range active {
 		if root != "" && pathsOverlap(destination, root) {
 			writeErr(w, bad("New folder must be separate from the other active storage folders"))
 			return

@@ -142,7 +142,11 @@ func main() {
 	}
 	svc, err := core.NewService(*dataDir, *clientsDir, today)
 	if err != nil {
-		fatalStartupError("database_open_failed", "Cannot open the JobCard database.", err)
+		if strings.Contains(err.Error(), "newer than this application supports") {
+			log.Printf("event=database_schema_ahead detail=%q", err.Error())
+			fatalStartup("This database was upgraded by a newer JobCard version. Update JobCard before opening it. Do not delete, reset, recreate or replace the database; this version has not changed its data.")
+		}
+		fatalStartupError("database_open_failed", "Cannot open the JobCard database. Its data has not been reset. Use a verified backup before attempting recovery.", err)
 	}
 	defer svc.Close()
 	if settings, settingsErr := svc.GetSettings(); settingsErr == nil && settings.BackupDirectory == "" {
