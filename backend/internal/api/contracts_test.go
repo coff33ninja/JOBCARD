@@ -70,12 +70,22 @@ func TestContractLifecycleEndpoints(t *testing.T) {
 		t.Fatalf("pause contract status = %d", pause.StatusCode)
 	}
 	pause.Body.Close()
+	pauseRetry := do(t, http.MethodPost, base+"/contracts/"+contract.ID+"/status", `{"status":"paused"}`, jsonHdr)
+	if pauseRetry.StatusCode != http.StatusOK {
+		t.Fatalf("same paused status retry = %d, want 200", pauseRetry.StatusCode)
+	}
+	pauseRetry.Body.Close()
 
 	end := do(t, http.MethodPost, base+"/contracts/"+contract.ID+"/status", `{"status":"ended"}`, jsonHdr)
 	if end.StatusCode != http.StatusOK {
 		t.Fatalf("end contract status = %d", end.StatusCode)
 	}
 	end.Body.Close()
+	endRetry := do(t, http.MethodPost, base+"/contracts/"+contract.ID+"/status", `{"status":"ended"}`, jsonHdr)
+	if endRetry.StatusCode != http.StatusOK {
+		t.Fatalf("same ended status retry = %d, want 200", endRetry.StatusCode)
+	}
+	endRetry.Body.Close()
 
 	reopen := do(t, http.MethodPost, base+"/contracts/"+contract.ID+"/status", `{"status":"active"}`, jsonHdr)
 	if reopen.StatusCode != http.StatusConflict {

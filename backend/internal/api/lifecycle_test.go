@@ -47,8 +47,20 @@ func TestDocumentLifecycleThroughAPI(t *testing.T) {
 
 	archivedDraft := create("Archive this")
 	archiveResponse := do(t, http.MethodPost, base+"/documents/"+archivedDraft+"/archive", "", nil)
-	if archiveResponse.StatusCode != http.StatusOK {
-		t.Fatalf("archive draft: status %d", archiveResponse.StatusCode)
+	var archivedFirst map[string]any
+	if err := json.NewDecoder(archiveResponse.Body).Decode(&archivedFirst); err != nil {
+		t.Fatal(err)
+	}
+	if archiveResponse.StatusCode != http.StatusOK || archivedFirst["archivedAt"] == nil {
+		t.Fatalf("archive draft: status=%d value=%v", archiveResponse.StatusCode, archivedFirst)
+	}
+	archiveRetry := do(t, http.MethodPost, base+"/documents/"+archivedDraft+"/archive", "", nil)
+	var archivedAgain map[string]any
+	if err := json.NewDecoder(archiveRetry.Body).Decode(&archivedAgain); err != nil {
+		t.Fatal(err)
+	}
+	if archiveRetry.StatusCode != http.StatusOK || archivedAgain["updatedAt"] != archivedFirst["updatedAt"] || archivedAgain["archivedAt"] != archivedFirst["archivedAt"] {
+		t.Fatalf("archive retry changed timestamps: first=%v retry=%v", archivedFirst, archivedAgain)
 	}
 	archivedResponse := do(t, http.MethodGet, base+"/documents/archived", "", nil)
 	var archived []struct {
@@ -61,8 +73,20 @@ func TestDocumentLifecycleThroughAPI(t *testing.T) {
 		t.Fatalf("archived documents: %v", archived)
 	}
 	restoreResponse := do(t, http.MethodPost, base+"/documents/"+archivedDraft+"/restore", "", nil)
-	if restoreResponse.StatusCode != http.StatusOK {
-		t.Fatalf("restore draft: status %d", restoreResponse.StatusCode)
+	var restoredFirst map[string]any
+	if err := json.NewDecoder(restoreResponse.Body).Decode(&restoredFirst); err != nil {
+		t.Fatal(err)
+	}
+	if restoreResponse.StatusCode != http.StatusOK || restoredFirst["archivedAt"] != nil {
+		t.Fatalf("restore draft: status=%d value=%v", restoreResponse.StatusCode, restoredFirst)
+	}
+	restoreRetry := do(t, http.MethodPost, base+"/documents/"+archivedDraft+"/restore", "", nil)
+	var restoredAgain map[string]any
+	if err := json.NewDecoder(restoreRetry.Body).Decode(&restoredAgain); err != nil {
+		t.Fatal(err)
+	}
+	if restoreRetry.StatusCode != http.StatusOK || restoredAgain["updatedAt"] != restoredFirst["updatedAt"] || restoredAgain["archivedAt"] != nil {
+		t.Fatalf("restore retry changed timestamps: first=%v retry=%v", restoredFirst, restoredAgain)
 	}
 	deleteWithoutConfirmation := do(t, http.MethodDelete, base+"/documents/"+archivedDraft, `{"confirm":false}`, jsonHdr)
 	if deleteWithoutConfirmation.StatusCode != http.StatusBadRequest {
@@ -72,6 +96,19 @@ func TestDocumentLifecycleThroughAPI(t *testing.T) {
 	if deleteResponse.StatusCode != http.StatusOK {
 		t.Fatalf("delete confirmed draft: status %d", deleteResponse.StatusCode)
 	}
+
+	statusQuote := create("Status retry")
+	issue(statusQuote)
+	accept := do(t, http.MethodPost, base+"/documents/"+statusQuote+"/status", `{"status":"accepted"}`, jsonHdr)
+	if accept.StatusCode != http.StatusOK {
+		t.Fatalf("accept quotation status=%d", accept.StatusCode)
+	}
+	accept.Body.Close()
+	acceptRetry := do(t, http.MethodPost, base+"/documents/"+statusQuote+"/status", `{"status":"accepted"}`, jsonHdr)
+	if acceptRetry.StatusCode != http.StatusBadRequest {
+		t.Fatalf("duplicate document status transition=%d, want 400", acceptRetry.StatusCode)
+	}
+	acceptRetry.Body.Close()
 
 	quoteID := create("Revise and replace")
 	issue(quoteID)

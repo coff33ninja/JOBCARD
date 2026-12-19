@@ -196,9 +196,27 @@ func TestSupplierReturnHTTPWorkflowReservesAndReconcilesStock(t *testing.T) {
 		t.Fatalf("duplicate proof was not deduplicated: status=%d proof=%+v", duplicateProof.StatusCode, duplicate)
 	}
 	collected := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"collected","note":"Courier collected parcel"}`, jsonHdr)
+	var collectedValue core.SupplierReturnDispatch
+	if err := json.NewDecoder(collected.Body).Decode(&collectedValue); err != nil {
+		t.Fatal(err)
+	}
 	collected.Body.Close()
 	if collected.StatusCode != http.StatusOK {
 		t.Fatalf("courier collection status=%d", collected.StatusCode)
+	}
+	collectedRetry := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"collected","note":"Courier collected parcel"}`, jsonHdr)
+	var collectedAgain core.SupplierReturnDispatch
+	if err := json.NewDecoder(collectedRetry.Body).Decode(&collectedAgain); err != nil {
+		t.Fatal(err)
+	}
+	collectedRetry.Body.Close()
+	if collectedRetry.StatusCode != http.StatusOK || len(collectedAgain.Events) != len(collectedValue.Events) {
+		t.Fatalf("dispatch status retry duplicated events: status=%d first=%d retry=%d", collectedRetry.StatusCode, len(collectedValue.Events), len(collectedAgain.Events))
+	}
+	changedNoteRetry := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"collected","note":"Different note"}`, jsonHdr)
+	changedNoteRetry.Body.Close()
+	if changedNoteRetry.StatusCode != http.StatusConflict {
+		t.Fatalf("same dispatch status with changed note=%d, want 409", changedNoteRetry.StatusCode)
 	}
 	inTransit := do(t, http.MethodPost, base+"/return-dispatches/"+dispatch.ID+"/status", `{"status":"in_transit","note":"Courier scan received"}`, jsonHdr)
 	inTransit.Body.Close()

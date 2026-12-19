@@ -47,8 +47,105 @@ An existing matching attachment that fails integrity verification is not silentl
 
 ## Remaining verification
 
-1. Reconcile the inventory against every POST/PATCH route in server.go, including any route not yet represented above, and add API-level replay assertions where only core-level coverage currently exists.
+1. API-level replay assertions now cover contract status, document archive/restore timestamps, document status, purchase status, shipment and parcel status, stock-reservation status, supplier-return status and return-dispatch status. Existing API tests also cover approval single-use guards and quotation replacement retries. Remaining: add API-level replay assertions for client/supplier/courier/courier-service/catalogue archive/restore and supplier-invoice void/reconciliation where only core-level tests exist.
+2. Verify replacement-style PUT and DELETE routes for duplicate audit/history effects; these operations do not create duplicate resources, but identical PUT retries and repeated DELETE responses still need an explicit route-level audit.
 2. Review any future POST route against this inventory before exposing it through HTTP, MCP or the frontend.
 3. Keep compatibility for callers that omit optional Idempotency-Key headers where documented, but all first-party UI and MCP create/append workflows should supply stable keys.
 
 Do not close the broader API idempotency TODO until the remaining state-transition routes have explicit tests and the route inventory is reconciled with server.go.
+
+
+## Complete write-route inventory from server.go
+
+Reconciled against the registered routes in backend/internal/api/server.go on 2026-12-19. This includes all 83 POST, PUT and DELETE routes; GET routes are excluded. An automated set comparison reported 83 routes in server.go, 83 documented, zero missing and zero extra.
+
+| Method and route | Classification | Retry semantics / notes |
+|---|---|---|
+| POST /clients/check-duplicates | Read-only | Does not mutate records. |
+| POST /clients | Explicit key | Client creation ledger; same key/fingerprint returns original client. |
+| PUT /clients/{id} | Replacement update | Updates one client record; not an append/create operation. |
+| DELETE /clients/{id} | Archive transition | Archives the client; repeated archive does not create a second record. |
+| POST /clients/{id}/restore | Restore transition | Restores the existing client. |
+| POST /contracts | Explicit key | v40 contract creation ledger. |
+| PUT /contracts/{id} | Replacement update | Updates the existing contract. |
+| POST /contracts/{id}/status | State transition | Same target status returns the existing contract without a second status event. |
+| GET /contracts/{id}/documents | Read-only | List only. |
+| POST /contracts/{id}/documents | Content-addressed upload | Same contract, kind and SHA-256 content returns the existing verified attachment. |
+| POST /stock/suppliers | Natural-key create | Case-insensitive unique supplier name; duplicate creates are rejected. |
+| PUT /stock/suppliers/{id} | Replacement update | Updates one supplier. |
+| POST /stock/suppliers/{id}/archive | Archive transition | Existing supplier state only; no new resource. |
+| POST /stock/suppliers/{id}/restore | Restore transition | Existing supplier state only; no new resource. |
+| POST /stock/suppliers/{id}/payment-batches | Explicit key | Payment-batch ledger. |
+| POST /stock/couriers | Natural-key create | Case-insensitive unique courier name; duplicate creates are rejected. |
+| PUT /stock/couriers/{id} | Replacement update | Updates one courier. |
+| POST /stock/couriers/{id}/archive | Archive transition | Existing courier state only. |
+| POST /stock/couriers/{id}/restore | Restore transition | Existing courier state only. |
+| POST /stock/couriers/{id}/services | Natural-key create | Unique service name within the courier. |
+| PUT /stock/courier-services/{id} | Replacement update | Updates one courier service. |
+| POST /stock/courier-services/{id}/archive | Archive transition | Existing courier-service state only. |
+| POST /stock/courier-services/{id}/restore | Restore transition | Existing courier-service state only. |
+| POST /stock/purchases | Explicit key | Purchase creation ledger. |
+| PUT /stock/purchases/{id} | Replacement update | Updates a draft purchase. |
+| POST /stock/purchases/{id}/status | Guarded transition | Repeated same-state transition returns a conflict before another audit event. |
+| POST /stock/purchases/{id}/receive | Explicit key | Purchase receipt ledger. |
+| POST /stock/purchases/{id}/supplier-invoices | Explicit key | Supplier-invoice creation ledger. |
+| POST /stock/purchases/{id}/shipments | Explicit key | Shipment creation ledger. |
+| POST /stock/shipments/{id}/status | Guarded transition | Repeated same-state transition returns a conflict before another event or landed-cost allocation. |
+| POST /stock/shipments/{id}/parcels | Explicit key | Parcel creation ledger. |
+| POST /stock/shipments/{id}/parcels/{parcelId}/status | Guarded transition | Repeated same-state transition returns a conflict before another parcel event. |
+| POST /stock/supplier-invoices/{id}/payments | Explicit key | Supplier payment allocation ledger. |
+| POST /stock/supplier-invoices/{id}/credit-notes | Explicit key | Supplier credit-note ledger. |
+| POST /stock/supplier-invoices/{id}/reconciliation | Fingerprinted replay | Identical reconciliation returns the existing reconciliation; conflicting details are rejected. |
+| POST /stock/supplier-invoices/{invoiceId}/payments/{paymentId}/reversals | Explicit key | Supplier payment reversal ledger. |
+| POST /stock/supplier-invoices/{id}/void | State/result replay | Same void reason returns the existing voided invoice; changed reason conflicts. |
+| POST /stock/supplier-invoices/{id}/documents | Content-addressed upload | Same invoice, kind and file content returns the existing verified attachment. |
+| POST /stock/supplier-invoices/{invoiceId}/payments/{paymentId}/proofs | Content-addressed upload | Identical payment proof returns existing verified metadata. |
+| POST /stock/purchases/{id}/lines | Explicit key | v41 append ledger; matching retry returns the same purchase without adding a second line. |
+| PUT /stock/purchases/{id}/lines/{lineId} | Replacement update | Updates one purchase line. |
+| DELETE /stock/purchases/{id}/lines/{lineId} | Delete operation | Deletes one line; repeat returns not-found and cannot delete another line. |
+| POST /stock/returns | Explicit key | Supplier-return creation ledger. |
+| POST /stock/returns/{id}/status | State/result replay | Same status and note returns existing event history; changed note conflicts. |
+| POST /stock/returns/{id}/credit-note | Natural-link replay | Same credit-note ID and amount returns the existing link; a different link conflicts. |
+| POST /stock/returns/{id}/dispatch | Explicit key | Return-dispatch creation ledger. |
+| POST /stock/return-dispatches/{id}/status | State/result replay | Same status and note returns existing event history; changed note conflicts. |
+| POST /stock/return-dispatches/{id}/proofs | Content-addressed upload | Identical dispatch proof returns existing verified metadata. |
+| POST /stock/reservations | Explicit key | Reservation creation ledger. |
+| POST /stock/reservations/{id}/status | State/result replay | Same status and note returns existing event history; changed note conflicts. |
+| POST /stock/reservations/{id}/convert | Explicit key | Reservation conversion ledger. |
+| POST /stock/serials/{id}/events | Explicit key | Serialized-unit event ledger. |
+| POST /stock/intakes | Explicit key | Stock-intake ledger. |
+| POST /stock/items/{id}/assign | Explicit key | Stock-allocation ledger. |
+| POST /stock/allocations/{id}/reverse | Explicit key | Allocation reversal ledger. |
+| POST /stock/items/{id}/adjustments | Explicit key | Stock-adjustment ledger. |
+| POST /services | Natural-key create | Unique catalogue service code; duplicate codes are rejected. |
+| POST /services/categories | Natural-key create | Category key is the primary key; duplicate category keys are rejected. |
+| PUT /services/categories/{key} | Replacement update | Updates one category. |
+| DELETE /services/categories/{key} | Delete operation | Deletes one category; repeat returns not-found. |
+| PUT /services/{id} | Replacement update | Updates one catalogue service. |
+| POST /services/{id}/archive | Archive transition | Existing service state only. |
+| POST /services/{id}/restore | Restore transition | Existing service state only. |
+| POST /documents/{id}/services | Explicit key | v41 append ledger; matching retry returns the document without repeating lines, work items or usage events. |
+| POST /documents | Explicit key | Draft creation ledger. |
+| PUT /documents/{id} | Replacement update | Updates one draft. |
+| POST /documents/{id}/archive | State transition | Repeated archive is a no-op and preserves the original timestamp. |
+| POST /documents/{id}/restore | State transition | Repeated restore is a no-op and preserves the original timestamp. |
+| DELETE /documents/{id} | Delete operation | Deletes one eligible draft; repeat returns not-found. |
+| POST /documents/{id}/issue | State/result replay | Same issue date returns the existing issued document; a changed date conflicts. |
+| POST /documents/{id}/follow-up | Replacement setter | Sets or clears one follow-up date; does not append a payment or document. |
+| POST /documents/{id}/payments | Explicit key | Customer payment ledger. |
+| POST /documents/{id}/payments/{paymentId}/reversals | Explicit key | Customer payment reversal ledger. |
+| POST /payments/{id}/proofs | Content-addressed upload | Identical customer payment proof returns existing verified metadata. |
+| POST /documents/{id}/status | Guarded transition | Repeated same-state transition is rejected before a second status effect. |
+| POST /quotations/{id}/replacement | Natural-link replay | Returns an existing active replacement draft for the source quotation. |
+| PUT /quotations/{id}/revision | Explicit key | Quotation revision ledger; same revision request returns the original revision. |
+| POST /quotations/{id}/convert | Natural-link replay | If already converted, returns the linked invoice rather than creating another. |
+| POST /documents/{id}/export | Non-business write | Generates an export; does not create a new business record. |
+| POST /documents/{id}/reveal | Non-business write | Reveals an existing file; does not mutate business data. |
+| POST /approvals/{id}/decision | Single-use state machine | A pending approval can be decided once; subsequent decisions conflict and cannot execute the action twice. |
+| POST /approvals/{id}/reconciliation | Single-use state machine | A reconciliation is persisted once; concurrent submissions produce one winner and one record. |
+| POST /backup/run | Intentionally repeatable | Each call creates a distinct backup archive; no business records are appended. |
+| PUT /settings | Replacement update | Replaces validated application settings. |
+
+## Inventory conclusion
+
+All 83 registered POST/PUT/DELETE routes are now classified, with zero inventory mismatches. HTTP-level replay assertions now cover contract status, document archive/restore timestamps, document status, purchase status, shipment/parcel status, stock-reservation status, supplier-return status, return-dispatch status, approval single-use guards and quotation replacement retries. Remaining audit work is narrower: add HTTP-level replay assertions for client/supplier/courier/courier-service/catalogue archive/restore and supplier-invoice void/reconciliation where only core-level tests exist, then verify replacement-style PUT/DELETE routes for duplicate audit/history effects. The inventory must be updated whenever server.go gains a write route.

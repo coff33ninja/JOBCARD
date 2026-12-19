@@ -91,6 +91,15 @@ func TestCustomerStockReservationHTTPLifecycleAndAtomicConversion(t *testing.T) 
 	if release.StatusCode != http.StatusOK || released.Status != core.StockReservationReleased {
 		t.Fatalf("release status=%d reservation=%+v", release.StatusCode, released)
 	}
+	releaseRetry := do(t, http.MethodPost, base+"/stock/reservations/"+reservation.ID+"/status", `{"status":"released","note":"Client postponed repair"}`, jsonHdr)
+	var releasedAgain core.StockReservation
+	if err := json.NewDecoder(releaseRetry.Body).Decode(&releasedAgain); err != nil {
+		t.Fatal(err)
+	}
+	releaseRetry.Body.Close()
+	if releaseRetry.StatusCode != http.StatusOK || len(releasedAgain.Events) != len(released.Events) {
+		t.Fatalf("release retry duplicated events: status=%d first=%d retry=%d", releaseRetry.StatusCode, len(released.Events), len(releasedAgain.Events))
+	}
 	second := create(2, "customer-reservation-http-002")
 	var pending core.StockReservation
 	if err := json.NewDecoder(second.Body).Decode(&pending); err != nil {

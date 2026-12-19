@@ -297,6 +297,11 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 	if ordered.StatusCode != http.StatusOK {
 		t.Fatalf("order status=%d", ordered.StatusCode)
 	}
+	orderedRetry := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/status", `{"status":"ordered"}`, jsonHdr)
+	if orderedRetry.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate purchase status=%d, want 409", orderedRetry.StatusCode)
+	}
+	orderedRetry.Body.Close()
 	receive := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/receive", `{"lines":[{"lineId":"`+purchase.Lines[0].ID+`","quantity":2},{"lineId":"`+purchase.Lines[1].ID+`","quantity":1}]}`, map[string]string{"Content-Type": "application/json", "Idempotency-Key": "shipment-http-receive-001"})
 	var receipt core.PurchaseReceiptResult
 	if err := json.NewDecoder(receive.Body).Decode(&receipt); err != nil {
@@ -347,21 +352,41 @@ func TestPurchaseShipmentHTTPWorkflow(t *testing.T) {
 		t.Fatalf("primary in_transit status=%d", response.StatusCode)
 	}
 	response.Body.Close()
+	primaryInTransitRetry := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"in_transit"}`, jsonHdr)
+	if primaryInTransitRetry.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate primary in_transit=%d, want 409", primaryInTransitRetry.StatusCode)
+	}
+	primaryInTransitRetry.Body.Close()
 	response = do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels/"+extra.ID+"/status", `{"status":"in_transit"}`, jsonHdr)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("extra in_transit status=%d", response.StatusCode)
 	}
 	response.Body.Close()
+	extraInTransitRetry := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels/"+extra.ID+"/status", `{"status":"in_transit"}`, jsonHdr)
+	if extraInTransitRetry.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate extra in_transit=%d, want 409", extraInTransitRetry.StatusCode)
+	}
+	extraInTransitRetry.Body.Close()
 	response = do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"delivered"}`, jsonHdr)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("primary delivered status=%d", response.StatusCode)
 	}
 	response.Body.Close()
+	primaryDeliveredRetry := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/status", `{"status":"delivered"}`, jsonHdr)
+	if primaryDeliveredRetry.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate primary delivered=%d, want 409", primaryDeliveredRetry.StatusCode)
+	}
+	primaryDeliveredRetry.Body.Close()
 	response = do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels/"+extra.ID+"/status", `{"status":"delivered"}`, jsonHdr)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("extra delivered status=%d", response.StatusCode)
 	}
 	response.Body.Close()
+	extraDeliveredRetry := do(t, http.MethodPost, base+"/shipments/"+shipment.ID+"/parcels/"+extra.ID+"/status", `{"status":"delivered"}`, jsonHdr)
+	if extraDeliveredRetry.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate extra delivered=%d, want 409", extraDeliveredRetry.StatusCode)
+	}
+	extraDeliveredRetry.Body.Close()
 	listed := do(t, http.MethodGet, base+"/purchases/"+purchase.ID+"/shipments", "", nil)
 	var shipments []core.PurchaseShipment
 	if err := json.NewDecoder(listed.Body).Decode(&shipments); err != nil {
