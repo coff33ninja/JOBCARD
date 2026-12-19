@@ -21,13 +21,13 @@ Hard rules:
 
 ## 1. Test-driven by default (mandatory process)
 
-For **every** feature below: write the failing test first, run it and show it fail (red), implement the minimum code, run it and show it pass (green), then refactor. Do not move to the next feature until `npm test` is fully green and `npm run typecheck` is clean. If a requirement is ambiguous, write the test that encodes your reading of it and note the assumption in the reply.
+For **every** feature below: write the failing test first, run it and show it fail (red), implement the minimum code, run it and show it pass (green), then refactor. Do not move to the next feature until `bun test` is fully green and `bun run typecheck` is clean. If a requirement is ambiguous, write the test that encodes your reading of it and note the assumption in the reply.
 
 Required test layers:
 1. **Pure logic unit tests** (no React): totals/tax/balance maths, status and stamp derivation, days overdue, due-date calculation, money formatting, quote-to-invoice conversion, export-capability decision (section 6).
 2. **Component tests:** document form, line-item editor, payment dialog, stamp display, status pill, dashboard cards, export menu.
 3. **API contract suite** `src/api/apiContract.test.ts`: one test suite parametrised over an `ApiClient` factory. It runs against `MockApi` now, and must run unchanged against `HttpApi` when `VITE_API_URL` is set (skipped otherwise). This suite is how the real backend will be verified, so make it thorough: numbering, validation errors, payment effects, status transitions, immutability of issued numbers.
-4. A `npm run test:ci` script that runs everything once and exits non-zero on failure.
+4. A `bun run test:ci` script that runs everything once and exits non-zero on failure.
 5. **API docs sync test** `docs/api/docs.test.ts` (section 9): fails if any endpoint lacks a doc file, any doc describes an endpoint that does not exist, or a doc is missing a required section. Write this test first, before the first endpoint.
 
 Definition of done for the whole project: all tests green, typecheck clean, every screen in section 5 reachable and working against `MockApi`, one API doc per endpoint in `docs/api/` (section 9), and `README.md` explaining how to switch to the real backend.

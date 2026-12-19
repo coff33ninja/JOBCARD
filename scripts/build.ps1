@@ -7,21 +7,29 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        throw "npm is required to build the frontend bundle."
+    if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
+        throw "Bun 1.5.0 or newer is required to build the frontend bundle."
+    }
+    $bunVersionText = (& bun --version).Trim()
+    try {
+        $bunVersion = [version]$bunVersionText
+    }
+    catch {
+        throw "Unable to determine the Bun version: $bunVersionText"
+    }
+    if ($bunVersion -lt [version]"1.5.0") {
+        throw "Bun 1.5.0 or newer is required for the committed lockfile; found $bunVersionText."
     }
     if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
         throw "Go is required to build the JobCard binary."
     }
 
-    if (-not (Test-Path (Join-Path $root "node_modules"))) {
-        npm install
-        if ($LASTEXITCODE -ne 0) {
-            throw "npm install failed with exit code $LASTEXITCODE."
-        }
+    bun install --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) {
+        throw "bun install --frozen-lockfile failed with exit code $LASTEXITCODE."
     }
 
-    npm run build:desktop
+    bun run build:desktop
     if ($LASTEXITCODE -ne 0) {
         throw "Frontend build failed with exit code $LASTEXITCODE."
     }

@@ -37,11 +37,35 @@ Using Go 1.27.5 on KUSANAGI:
 - bun run build passed: 1,802 modules transformed; largest initial route chunk was Procurement at 121.63 kB (21.73 kB gzip), and the shared factory chunk was 305.34 kB (74.85 kB gzip).
 - git diff --check passed.
 
+## Frontend dependency audit and remediation
+
+The first frontend audit was blocked by Bun 1.3.14, which could not parse the repository's lockfile v2. The global Bun installation was left untouched. Bun 1.5.0 was downloaded into C:\Temp, and its official Windows archive SHA-256 was checked against the GitHub release asset digest before extraction.
+
+The actual committed lockfile then reported two advisories:
+
+- Vite 8.3.6 was inside the critical remote-code-execution advisory range (<8.3.7) affecting the development server.
+- ws 8.22.2 was inside the high-severity unbounded pong/denial-of-service advisory range (<8.23.0).
+
+Remediation:
+- Vite updated to 8.4.4 (package range ^8.4.4).
+- A package override now keeps all ws resolutions at ^8.23.0; the lockfile resolves ws 8.23.4.
+- package.json pins packageManager to bun@1.5.0.
+- scripts/build.ps1 now requires Bun 1.5.0 or newer, runs bun install --frozen-lockfile, and builds with bun run build:desktop. It no longer falls back to an unlocked npm install.
+- Active README, AI Studio and project-brief setup instructions now use Bun.
+
+Validation using the isolated Bun 1.5.0 binary:
+- bun install --lockfile-only and bun install --frozen-lockfile passed.
+- bun audit --json returned an empty advisory result after remediation.
+- bun outdated vite ws reported no newer versions within the selected ranges.
+- bun run typecheck passed.
+- bun test passed: 106 tests, 0 failures.
+- bun run build:desktop passed.
+- The supported PowerShell build script ran twice from the same source and environment. Both Windows executables were 27,501,056 bytes and byte-identical: SHA-256 E8D3FB95F6CC2E99F5925BF682B1DC91E670AB4E69A6AD32381BC0A4F3F62538.
+
 ## Remaining limitations
 
-- This review does not claim a full frontend package audit. The repository's bun.lock uses lockfile version 2, which the installed Bun 1.3.14 bun pm ls --all command could not parse. Do not regenerate or rewrite the lockfile as a side effect of an audit.
-- No .github/workflows CI workflow directory exists in this repository. Reproducible CI build pinning and automated vulnerability scanning remain open.
-- The frontend already lazy-loads its major views. The shared API factory still includes both MockApi and HttpApi code; changing that architecture requires a separate measured decision because tests and development mode rely on MockApi.
+- A pinned GitHub Actions workflow now runs the Bun/Go audits, tests and two-build hash comparison. actionlint v1.7.12 validates the workflow locally. The first remote GitHub Actions run is still pending.
+- The shared API factory still includes both MockApi and HttpApi code; changing that architecture requires a separate measured decision because tests and development mode rely on MockApi.
 - No production profile, Cloudflare Tunnel, DNS or Access policy was changed. The configured experimental v49 server was not replaced as part of this dependency review.
 
 ## Reproducible build artifact
@@ -53,3 +77,15 @@ The patched toolchain built the desktop frontend and Windows executable without 
 - SHA-256: 0525C32F288BF36493CEC0DBAB977173FEC6247BCF222135B1E7D747E5685E8F.
 - Embedded Go build metadata identifies Go 1.27.5, Windows/AMD64, trimpath enabled and source revision 5b67c348bba9a60cd19d40e1ef84a046af321ccc.
 - The candidate's CLI help executed successfully. The configured v49 server and Cloudflare Tunnel were left untouched.
+
+## Reproducible build verification after dependency remediation
+
+- Candidate A: C:\Temp\jobcard-v57-a.exe
+- Candidate B: C:\Temp\jobcard-v57-b.exe
+- Both: 27,501,056 bytes.
+- Both SHA-256: E8D3FB95F6CC2E99F5925BF682B1DC91E670AB4E69A6AD32381BC0A4F3F62538.
+- Both were produced by scripts/build.ps1 using Bun 1.5.0, frozen lockfile installation, Vite desktop bundle generation and Go 1.27.5 with the same source tree. The outputs were byte-identical.
+- The configured v49 experimental server and Cloudflare Tunnel remained untouched.
+
+
+The new .github/workflows/ci.yml also runs pinned actionlint v1.7.12 before the test/build pipeline. Local actionlint validation completed with exit code 0. The first GitHub-hosted run remains the final acceptance gate for the CI item.

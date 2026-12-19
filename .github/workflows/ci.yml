@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-validation:
+    name: Windows tests, security audit and reproducible build
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.5
+          cache-dependency-path: backend/go.sum
+
+      - name: Verify toolchains
+        run: |
+          bun --version
+          go version
+
+      - name: Validate workflow syntax
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/ci.yml
+
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Audit frontend dependencies
+        run: bun audit
+
+      - name: TypeScript validation
+        run: bun run typecheck
+
+      - name: Frontend tests
+        run: bun test
+
+      - name: API documentation tests
+        run: bun test docs/api/docs.test.ts
+
+      - name: Build embedded frontend
+        run: bun run build:desktop
+
+      - name: Go tests
+        working-directory: backend
+        run: go test -count=1 ./...
+
+      - name: Go vet
+        working-directory: backend
+        run: go vet ./...
+
+      - name: Go vulnerability audit
+        working-directory: backend
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Build Windows executable A
+        shell: pwsh
+        run: ./scripts/build.ps1 -OutputPath "$env:RUNNER_TEMP/jobcard-a.exe"
+
+      - name: Build Windows executable B
+        shell: pwsh
+        run: ./scripts/build.ps1 -OutputPath "$env:RUNNER_TEMP/jobcard-b.exe"
+
+      - name: Verify byte-for-byte reproducibility
+        shell: pwsh
+        run: |
+          $a = (Get-FileHash "$env:RUNNER_TEMP/jobcard-a.exe" -Algorithm SHA256).Hash
+          $b = (Get-FileHash "$env:RUNNER_TEMP/jobcard-b.exe" -Algorithm SHA256).Hash
+          if ($a -ne $b) {
+            throw "Non-reproducible Windows build: A=$a B=$b"
+          }
+          Write-Output "Reproducible SHA-256: $a"

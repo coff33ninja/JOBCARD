@@ -28,3 +28,4 @@ Samples/
 .serena/
 ai-memory/model.onnx
 /ai-memory
+.mcp.json

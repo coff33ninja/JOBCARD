@@ -7,6 +7,8 @@ JobCard is a single-user operations app for a South African sole-proprietor IT r
 
 The app uses ZAR, keeps money in integer cents, and keeps business logic isolated in tested pure domain functions so formatting and totals remain consistent.
 
+Frontend tooling requires Bun 1.5.0 or newer. The committed bun.lock is authoritative: use bun install --frozen-lockfile, bun audit, and bun run for package scripts.
+
 ---
 
 ## Quick start
@@ -14,20 +16,21 @@ The app uses ZAR, keeps money in integer cents, and keeps business logic isolate
 ### Option 1: run the UI with the built-in mock API
 
 ```bash
-npm install
-npm run dev
+bun install --frozen-lockfile
+bun run dev
 ```
 
 This starts Vite on port 3000 and uses `MockApi`, which loads `seed/seed.json` into memory. The mock resets on page reload and is intended for local development.
 
 ### Option 2: run the real backend
 
-1. Build the Go backend:
+1. Build the embedded desktop frontend and Go backend:
 
-   ```bash
-   cd backend
-   go build -o jobcard.exe ./cmd/jobcard
+   ```powershell
+   .\scripts\build.ps1 -OutputPath .\backend\jobcard.exe
    ```
+
+   This uses the frozen Bun lockfile, builds the desktop Vite bundle, and embeds it in the Windows executable.
 
 2. Start the API with seeded sample data for development:
 
@@ -41,7 +44,7 @@ This starts Vite on port 3000 and uses `MockApi`, which loads `seed/seed.json` i
    cd ..
    set VITE_API=http
    set VITE_API_URL=http://127.0.0.1:8080
-   npm run dev
+   bun run dev
    ```
 
    On Linux/macOS use `export` instead of `set`.
@@ -68,13 +71,13 @@ This starts Vite on port 3000 and uses `MockApi`, which loads `seed/seed.json` i
 ## Available scripts
 
 ```bash
-npm run dev        # Vite dev server on port 3000
-npm run build      # production bundle to dist/
-npm run build:desktop # frontend bundle embedded by the Go desktop EXE
-npm test          # unit + contract + API docs tests
-npm run test:ci    # same as npm test but exits non-zero on failure
-npm run typecheck # TypeScript compiler check
-npm run lint      # TypeScript validation
+bun run dev        # Vite dev server on port 3000
+bun run build      # production bundle to dist/
+bun run build:desktop # frontend bundle embedded by the Go desktop EXE
+bun test          # unit + contract + API docs tests
+bun run test:ci    # same as bun test but exits non-zero on failure
+bun run typecheck # TypeScript compiler check
+bun run lint      # TypeScript validation
 ```
 
 ---
@@ -89,13 +92,13 @@ By default JobCard uses `MockApi` and reads from `seed/seed.json` in memory. Thi
 
 When `VITE_API=http`, the frontend routes requests through `HttpApi`, which validates responses with `zod` and throws structured API errors when something is wrong. The contract suite in [`src/api/apiContract.test.ts`](src/api/apiContract.test.ts) is designed to work against both the mock and the real backend.
 
-The Windows desktop build uses Vite only at build time. `npm run build:desktop` loads `.env.desktop` to select `HttpApi`, writes the static bundle to `backend/cmd/jobcard/dist`, and the Go build embeds that bundle in `backend/jobcard.exe`. At runtime, the EXE serves both the UI and `/api/v1` on the same origin; no Vite process or separate frontend port is used.
+The Windows desktop build uses Vite only at build time. `bun run build:desktop` loads `.env.desktop` to select `HttpApi`, writes the static bundle to `backend/cmd/jobcard/dist`, and the Go build embeds that bundle in `backend/jobcard.exe`. At runtime, the EXE serves both the UI and `/api/v1` on the same origin; no Vite process or separate frontend port is used.
 
 To verify the live API contract:
 
 ```bash
 set VITE_API_URL=http://127.0.0.1:8080
-npm test
+bun test
 ```
 
 ---
@@ -164,7 +167,7 @@ The tray replaces everyday folder switches with remembered settings. Security-se
 ### Running the app against the backend
 
 ```bash
-VITE_API=http VITE_API_URL=http://127.0.0.1:8080 npm run dev
+VITE_API=http VITE_API_URL=http://127.0.0.1:8080 bun run dev
 ```
 
 ### Verification
@@ -176,7 +179,7 @@ cd backend
 
 # in another terminal
 cd ..
-VITE_API_URL=http://127.0.0.1:8080 npm run test:ci
+VITE_API_URL=http://127.0.0.1:8080 bun run test:ci
 
 # Go unit tests
 cd backend
@@ -249,8 +252,8 @@ For safe diagnostics, complete backup/verification/restore instructions, and gui
 If you want the fastest path:
 
 ```bash
-npm install
-npm run dev
+bun install --frozen-lockfile
+bun run dev
 ```
 
 If you want the full local business workflow with real persistence:
@@ -262,7 +265,7 @@ go build -o jobcard.exe ./cmd/jobcard
 cd ..
 set VITE_API=http
 set VITE_API_URL=http://127.0.0.1:8080
-npm run dev
+bun run dev
 ```
 
 This gives you the UI, the real backend, SQLite storage, export templates, and the same API contract the frontend is built against.
