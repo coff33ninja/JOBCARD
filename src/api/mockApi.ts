@@ -190,6 +190,7 @@ export class MockApi implements ApiClient {
         dataDir: '%APPDATA%\\JobCard',
         dbPath: '%APPDATA%\\JobCard\\jobcard.sqlite',
         clientsDir: '%APPDATA%\\JobCard\\Clients',
+        templatesDir: '%APPDATA%\\JobCard\\Templates',
       };
       this.capabilities = {
         docx: true,

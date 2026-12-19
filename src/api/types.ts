@@ -813,6 +813,7 @@ export interface Storage {
   dataDir: string;
   dbPath: string;
   clientsDir: string;
+  templatesDir: string;
 }
 
 export interface DataImportResult {

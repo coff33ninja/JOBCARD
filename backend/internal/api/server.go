@@ -1270,7 +1270,20 @@ func (s *Server) pickStorageFolder(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, bad("A valid folder picker request is required"))
 		return
 	}
-	selected, err := s.PickFolder(input.Initial, "Choose JobCard "+input.Kind+" folder")
+	kind := strings.TrimSpace(input.Kind)
+	descriptions := map[string]string{
+		"data":      "Choose JobCard application data folder",
+		"clients":   "Choose JobCard client files folder",
+		"templates": "Choose JobCard templates folder",
+		"backups":   "Choose JobCard backup folder",
+		"import":    "Choose parent folder for a new imported JobCard profile",
+	}
+	description, ok := descriptions[kind]
+	if !ok {
+		writeErr(w, bad("Folder picker kind must be data, clients, templates, backups or import"))
+		return
+	}
+	selected, err := s.PickFolder(input.Initial, description)
 	if err != nil {
 		writeErr(w, &core.AppError{Status: http.StatusInternalServerError, Code: "FOLDER_PICKER_FAILED", Message: "Could not open the native folder picker"})
 		return

@@ -266,12 +266,23 @@ export const SettingsView: React.FC = () => {
       setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Data-folder move failed. The current data location remains active." });
     }
   };
-  const handlePickFolder = async (kind: "clients" | "templates") => {
+  const handlePickFolder = async (kind: "data" | "clients" | "templates" | "backups" | "import") => {
+    const initial = kind === "data" ? moveDestination || storage?.dataDir || ""
+      : kind === "clients" ? clientsDestination || storage?.clientsDir || ""
+      : kind === "templates" ? templatesDestination || storage?.templatesDir || ""
+      : kind === "backups" ? settings?.backupDirectory || ""
+      : importDestination.includes("\\") ? importDestination.slice(0, importDestination.lastIndexOf("\\")) : "";
     try {
-      const selected = await api.pickStorageFolder(kind === "clients" ? storage?.clientsDir ?? "" : "", kind);
+      const selected = await api.pickStorageFolder(initial, kind);
       if (!selected) return;
-      if (kind === "clients") setClientsDestination(selected);
-      else setTemplatesDestination(selected);
+      if (kind === "data") setMoveDestination(selected);
+      else if (kind === "clients") setClientsDestination(selected);
+      else if (kind === "templates") setTemplatesDestination(selected);
+      else if (kind === "backups") setSettings(current => current ? { ...current, backupDirectory: selected } : current);
+      else {
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        setImportDestination(`${selected}\\JobCard-Imported-${stamp}`);
+      }
     } catch (err: unknown) {
       setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Could not open the native folder picker." });
     }
@@ -603,14 +614,17 @@ export const SettingsView: React.FC = () => {
               <label htmlFor="backup-directory" className="block font-semibold text-slate-700 mb-1">
                 Backup folder (absolute path)
               </label>
-              <input
-                id="backup-directory"
-                type="text"
-                value={settings.backupDirectory}
-                onChange={(e) => setSettings({ ...settings, backupDirectory: e.target.value })}
-                placeholder="e.g. D:\\JobCard Backups"
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md focus:bg-white text-xs font-mono"
-              />
+              <div className="flex gap-2">
+                <input
+                  id="backup-directory"
+                  type="text"
+                  value={settings.backupDirectory}
+                  onChange={(e) => setSettings({ ...settings, backupDirectory: e.target.value })}
+                  placeholder="e.g. D:\\JobCard Backups"
+                  className="min-w-0 flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-md focus:bg-white text-xs font-mono"
+                />
+                <button type="button" onClick={() => handlePickFolder("backups")} className="inline-flex shrink-0 items-center gap-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-semibold hover:bg-slate-50"><FolderOpen className="w-3.5 h-3.5" />Browse</button>
+              </div>
               <p className="mt-1 text-[10px] text-slate-500">
                 Must be outside the application data and client-file folders. The app will also reject a destination inside the templates folder.
               </p>
@@ -694,7 +708,7 @@ export const SettingsView: React.FC = () => {
         <div className="border-t border-slate-100 pt-4 space-y-3">
           <h3 className="text-xs font-bold text-slate-800">Import into a new profile</h3>
           <div><label htmlFor="jobcard-import-file" className="block text-xs font-semibold text-slate-700 mb-1">Existing JobCard backup ZIP or SQLite database</label><input id="jobcard-import-file" type="file" accept=".zip,.sqlite,.db,application/zip,application/vnd.sqlite3" onChange={(event) => setImportFile(event.currentTarget.files?.[0] ?? null)} className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-slate-50 file:px-3 file:py-1.5 file:text-xs" /></div>
-          <div><label htmlFor="jobcard-import-destination" className="block text-xs font-semibold text-slate-700 mb-1">New destination profile folder (must not already exist)</label><input id="jobcard-import-destination" type="text" value={importDestination} onChange={(event) => setImportDestination(event.target.value)} placeholder="e.g. D:\JobCard Imported Profile" className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-xs font-mono" /></div>
+          <div><label htmlFor="jobcard-import-destination" className="block text-xs font-semibold text-slate-700 mb-1">New destination profile folder (must not already exist)</label><div className="flex gap-2"><input id="jobcard-import-destination" type="text" value={importDestination} onChange={(event) => setImportDestination(event.target.value)} placeholder="e.g. D:\JobCard Imported Profile" className="min-w-0 flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-xs font-mono" /><button type="button" onClick={() => handlePickFolder("import")} className="inline-flex shrink-0 items-center gap-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-semibold hover:bg-slate-50"><FolderOpen className="w-3.5 h-3.5" />Browse</button></div><p className="mt-1 text-[10px] text-slate-500">Browse chooses the parent folder and fills a new, uniquely named child folder. You can edit the generated destination before importing.</p></div>
           <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-[10px] text-slate-500">Import never merges databases or overwrites the active profile. A separate profile is created and verified first.</p><button type="button" onClick={handleImportProfile} disabled={importingProfile || !importFile || !importDestination.trim()} className="px-3 py-2 rounded-md bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50">{importingProfile ? "Verifying and importing..." : "Import & verify profile"}</button></div>
         </div>
       </section>
@@ -729,7 +743,7 @@ export const SettingsView: React.FC = () => {
 
           <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
             <label htmlFor="jobcard-data-move-destination" className="block text-xs font-semibold text-slate-700">Move data directory to</label>
-            <input id="jobcard-data-move-destination" type="text" value={moveDestination} onChange={(event) => setMoveDestination(event.target.value)} placeholder="e.g. D:\JobCard Data" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-md text-xs font-mono" />
+            <div className="flex gap-2"><input id="jobcard-data-move-destination" type="text" value={moveDestination} onChange={(event) => setMoveDestination(event.target.value)} placeholder="e.g. D:\JobCard Data" className="min-w-0 flex-1 px-3 py-2 bg-white border border-slate-300 rounded-md text-xs font-mono" /><button type="button" onClick={() => handlePickFolder("data")} className="inline-flex shrink-0 items-center gap-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-semibold hover:bg-white"><FolderOpen className="w-3.5 h-3.5" />Browse</button></div>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-[10px] text-slate-500">Choose a new or empty folder. The existing location is retained if backup or move validation fails.</p>
               <button type="button" onClick={handleMoveDataLocation} disabled={movingData || !moveDestination.trim()} className="px-3 py-2 rounded-md bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">{movingData ? "Backing up and moving..." : "Move data & restart"}</button>
@@ -739,11 +753,11 @@ export const SettingsView: React.FC = () => {
             <p className="text-[10px] text-slate-500">These folders can live on different drives. Existing files are moved, checksum-verified and the saved launcher configuration is updated before restart.</p>
             <div className="space-y-1">
               <label className="block text-xs font-semibold text-slate-700">Client files destination</label>
-              <div className="flex gap-2"><input value={clientsDestination} onChange={e => setClientsDestination(e.target.value)} placeholder="e.g. D:\JobCard\Clients" className="min-w-0 flex-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-mono" /><button type="button" onClick={() => handlePickFolder("clients")} className="px-3 py-2 rounded-md border border-slate-300 text-xs">Browse?</button><button type="button" onClick={() => handleMoveSeparateFolder("clients", clientsDestination)} disabled={movingData || !clientsDestination.trim()} className="px-3 py-2 rounded-md bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">Move & restart</button></div>
+              <div className="flex gap-2"><input value={clientsDestination} onChange={e => setClientsDestination(e.target.value)} placeholder="e.g. D:\JobCard\Clients" className="min-w-0 flex-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-mono" /><button type="button" onClick={() => handlePickFolder("clients")} className="px-3 py-2 rounded-md border border-slate-300 text-xs">Browse</button><button type="button" onClick={() => handleMoveSeparateFolder("clients", clientsDestination)} disabled={movingData || !clientsDestination.trim()} className="px-3 py-2 rounded-md bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">Move & restart</button></div>
             </div>
             <div className="space-y-1">
               <label className="block text-xs font-semibold text-slate-700">Templates destination</label>
-              <div className="flex gap-2"><input value={templatesDestination} onChange={e => setTemplatesDestination(e.target.value)} placeholder="e.g. D:\JobCard\Templates" className="min-w-0 flex-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-mono" /><button type="button" onClick={() => handlePickFolder("templates")} className="px-3 py-2 rounded-md border border-slate-300 text-xs">Browse?</button><button type="button" onClick={() => handleMoveSeparateFolder("templates", templatesDestination)} disabled={movingData || !templatesDestination.trim()} className="px-3 py-2 rounded-md bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">Move & restart</button></div>
+              <div className="flex gap-2"><input value={templatesDestination} onChange={e => setTemplatesDestination(e.target.value)} placeholder="e.g. D:\JobCard\Templates" className="min-w-0 flex-1 px-3 py-2 border border-slate-300 rounded-md text-xs font-mono" /><button type="button" onClick={() => handlePickFolder("templates")} className="px-3 py-2 rounded-md border border-slate-300 text-xs">Browse</button><button type="button" onClick={() => handleMoveSeparateFolder("templates", templatesDestination)} disabled={movingData || !templatesDestination.trim()} className="px-3 py-2 rounded-md bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">Move & restart</button></div>
             </div>
           </div>
           <div className="space-y-2.5 text-xs font-mono">
