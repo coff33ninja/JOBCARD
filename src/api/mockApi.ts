@@ -29,6 +29,7 @@ import {
   ISODate,
   ActionApproval,
   BackupStatus,
+  DataImportResult,
   CatalogueService,
   ServiceCategory,
   ServiceSelection,
@@ -526,7 +527,7 @@ export class MockApi implements ApiClient {
         Number.isInteger(line.weightGrams ?? 0) && (line.weightGrams ?? 0) >= 0 && (line.weightGrams ?? 0) <= 1_000_000_000 &&
         Number.isInteger(line.markupPercent) && line.markupPercent >= 8 && line.markupPercent <= 10;
       if (!valid) {
-        throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8Gï¿½ï¿½10% markup');
+        throw new ApiError(400, 'VALIDATION_FAILED', 'Stock items require a description, positive quantity and cost, and 8GÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¿Ãƒâ€šÃ‚Â½ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¿Ãƒâ€šÃ‚Â½10% markup');
       }
       return line.unitCostCents * line.quantity;
     });
@@ -2927,6 +2928,18 @@ export class MockApi implements ApiClient {
     return { ...this.backupStatus };
   }
 
+  async exportFullBackup(): Promise<Blob> {
+    return new Blob(["Mock JobCard backup is unavailable in demo mode."],{type:"text/plain"});
+  }
+  async importData(_file: File, _destination: string): Promise<DataImportResult> {
+    throw new ApiError(501,"DEMO_UNAVAILABLE","Data import is available in the desktop application only.");
+  }
+  async activateImportedProfile(_destination: string): Promise<void> {
+    throw new ApiError(501,"DEMO_UNAVAILABLE","Profile activation is available in the desktop application only.");
+  }
+  async moveDataLocation(_destination: string): Promise<void> {
+    throw new ApiError(501,"DEMO_UNAVAILABLE","Data location management is available in the desktop application only.");
+  }
   async getCapabilities(): Promise<Capabilities> {
     return { ...this.capabilities };
   }

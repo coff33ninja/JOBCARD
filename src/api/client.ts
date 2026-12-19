@@ -27,6 +27,7 @@ import {
   StockItem,
   ActionApproval,
   BackupStatus,
+  DataImportResult,
   CatalogueService,
   ServiceCategory,
   ServiceSelection,
@@ -252,6 +253,10 @@ export interface ApiClient {
   getStorage(): Promise<Storage>;
   getBackupStatus(): Promise<BackupStatus>;
   runBackup(): Promise<BackupStatus>;
+  exportFullBackup(): Promise<Blob>;
+  importData(file: File, destination: string): Promise<DataImportResult>;
+  activateImportedProfile(destination: string): Promise<void>;
+  moveDataLocation(destination: string): Promise<void>;
   getCapabilities(): Promise<Capabilities>;
   exportRegisterSpreadsheet(): Promise<Blob>;
 }

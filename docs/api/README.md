@@ -1,7 +1,7 @@
 # JobCard API Reference
 
 Base path: `/api/v1`  
-Protocol: JSON over HTTP  
+Protocol: JSON over HTTP; multipart/form-data on documented upload routes
 Authentication: None for the loopback single-user app; non-loopback listeners require API-only mode, a bearer token and TLS. Cloudflare Access is the external browser gate for the documented KUSANAGI tunnel deployment.
 
 Retry-sensitive create and append endpoints require an Idempotency-Key header. Reuse the same 8-128 character ASCII key only for the identical request after an uncertain response; a changed payload with the same key is rejected with HTTP 409. The API rejects a missing key with HTTP 400 IDEMPOTENCY_KEY_REQUIRED. This applies to client/contract/draft creation, issued-quotation revisions, payments, stock intake/allocation, purchase creation/line addition and document service appends, in addition to supplier, shipment, return and stock-ledger writes.
@@ -97,6 +97,10 @@ These routes support contract metadata CRUD/status, a dedicated Contracts screen
 - [PUT /settings](settings/update.md) — Update business and banking settings
 - [GET /backup/status](backup/status.md) — Read scheduled backup status
 - [POST /backup/run](backup/run.md) — Create and verify a backup immediately
+- [GET /backup/export](backup/export.md) - Export a verified full-profile ZIP archive
+- [POST /data/import](data/import.md) - Import a full-profile ZIP or legacy SQLite database into a new profile
+- [POST /data/activate](data/activate.md) - Switch to a verified imported profile and restart
+- [POST /data/move](data/move.md) - Move the active data directory with a verified backup and restart
 - [GET /storage](storage/get.md) — Read-only data storage directory paths
 - [GET /capabilities](capabilities/get.md) — Export engine capabilities
 - [GET /register/export.xlsx](register/export.md) — Download register spreadsheet

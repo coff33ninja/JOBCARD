@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"jobcard/internal/core"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,12 +161,13 @@ func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dbPath := filepath.Join(data, "jobcard.sqlite")
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	svc, err := core.NewService(data, clients, func() string { return "2026-12-19" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO records(value) VALUES ('restore-me')"); err != nil {
+	db := svc.DB
+	dbPath := svc.DBPath
+	if _, err := db.Exec("INSERT INTO clients(id,name,created_at) VALUES('restore-client','Restore Client','2026-01-01T00:00:00Z')"); err != nil {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(root, "backup.zip")
@@ -201,7 +203,7 @@ func TestRestoreCreatesVerifiedIndependentTree(t *testing.T) {
 	}
 	defer restoredDB.Close()
 	var value string
-	if err := restoredDB.QueryRow("SELECT value FROM records WHERE id=1").Scan(&value); err != nil || value != "restore-me" {
+	if err := restoredDB.QueryRow("SELECT name FROM clients WHERE id='restore-client'").Scan(&value); err != nil || value != "Restore Client" {
 		t.Fatalf("restored database value = %q, %v", value, err)
 	}
 	if _, err := os.Stat(filepath.Join(destination, "restore-config.json")); err != nil {

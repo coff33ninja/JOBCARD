@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"jobcard/internal/backup"
 	"jobcard/internal/core"
@@ -30,7 +32,9 @@ type Server struct {
 	Loopback     bool
 	TrustedHosts []string // exact hostnames accepted behind a trusted reverse proxy
 	// Token, when set, is required as "Authorization: Bearer <token>" on every /api/ request.
-	Token string
+	Token           string
+	ActivateProfile func(string)
+	MoveData        func(string)
 }
 
 // Handler returns the secured HTTP handler for the API and optional frontend.
@@ -164,6 +168,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+v+"/attachments/diagnostics", s.attachmentDiagnostics)
 	mux.HandleFunc("GET "+v+"/backup/status", s.backupStatus)
 	mux.HandleFunc("POST "+v+"/backup/run", s.runBackup)
+	mux.HandleFunc("GET "+v+"/backup/export", s.exportBackup)
+	mux.HandleFunc("POST "+v+"/data/import", s.importData)
+	mux.HandleFunc("POST "+v+"/data/activate", s.activateImportedProfile)
+	mux.HandleFunc("POST "+v+"/data/move", s.moveDataLocation)
 	mux.HandleFunc("GET "+v+"/settings", s.getSettings)
 	mux.HandleFunc("PUT "+v+"/settings", s.putSettings)
 	mux.HandleFunc("GET "+v+"/storage", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, s.Svc.Storage()) })
@@ -771,7 +779,8 @@ func (s *Server) auditWrites(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if (r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodDelete) || !strings.HasPrefix(r.URL.Path, "/api/") {
+		isBackupExport := r.Method == http.MethodGet && r.URL.Path == "/api/v1/backup/export"
+		if ((r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodDelete) && !isBackupExport) || !strings.HasPrefix(r.URL.Path, "/api/") || s.Svc == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -862,6 +871,17 @@ func safeAuditAction(method, path string) string {
 		}
 	case "settings":
 		// No dynamic path segments.
+	case "backup":
+		if len(parts) >= 4 && parts[3] == "export" {
+			appendKnown("export")
+		}
+	case "data":
+		if len(parts) >= 4 {
+			switch parts[3] {
+			case "import", "activate", "move":
+				appendKnown(parts[3])
+			}
+		}
 	case "register":
 		if len(parts) >= 4 && parts[3] == "export.xlsx" {
 			appendKnown("export.xlsx")
@@ -895,3 +915,327 @@ func (r *statusRecorder) Write(data []byte) (int, error) {
 }
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// exportBackup creates a verified full-profile archive and streams it to the caller.
+func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
+	if s.Svc == nil || s.Svc.DB == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "STORAGE_UNAVAILABLE", Message: "Storage service is unavailable"})
+		return
+	}
+	tmp, err := os.CreateTemp("", "jobcard-export-*.zip")
+	if err != nil {
+		writeErr(w, &core.AppError{Status: 500, Code: "EXPORT_FAILED", Message: "Could not prepare the export archive"})
+		return
+	}
+	path := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(path)
+	defer os.Remove(path)
+	_, err = backup.Create(r.Context(), backup.Options{DB: s.Svc.DB, DatabasePath: s.Svc.DBPath, DataDir: s.Svc.DataDir, ClientsDir: s.Svc.ClientsDir, TemplatesDir: s.Templates.Dir, OutputPath: path})
+	if err != nil {
+		log.Printf("event=data_export_failed error_type=%T", err)
+		writeErr(w, &core.AppError{Status: 500, Code: "EXPORT_FAILED", Message: "Full-profile export failed. Check storage availability and the application log."})
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		writeErr(w, &core.AppError{Status: 500, Code: "EXPORT_FAILED", Message: "Could not read the completed export"})
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		writeErr(w, &core.AppError{Status: 500, Code: "EXPORT_FAILED", Message: "Could not inspect the completed export"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=jobcard-full-backup-%s.zip", time.Now().UTC().Format("20060102-150405")))
+	w.Header().Set("Cache-Control", "no-store, private")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, file); err != nil {
+		log.Printf("event=data_export_stream_failed error_type=%T", err)
+	}
+}
+
+// importData accepts a verified full-profile archive or an existing JobCard SQLite database.
+// Both formats are staged into a new profile. The active profile is never overwritten.
+func (s *Server) importData(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.Svc == nil || s.Svc.DB == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "STORAGE_UNAVAILABLE", Message: "Storage service is unavailable"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<30)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeErr(w, &core.AppError{Status: http.StatusRequestEntityTooLarge, Code: "PAYLOAD_TOO_LARGE", Message: "Import request exceeds the 1 GB limit"})
+			return
+		}
+		writeErr(w, bad("Select a JobCard backup archive or SQLite database and a new destination folder"))
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	destination := strings.TrimSpace(r.FormValue("destination"))
+	if destination == "" {
+		writeErr(w, bad("A new destination folder is required"))
+		return
+	}
+	if !filepath.IsAbs(destination) {
+		writeErr(w, bad("Destination must be an absolute folder path on the computer running JobCard"))
+		return
+	}
+	if err := rejectImportDestinationOverlap(destination, s.Svc.DataDir, s.Svc.DBPath, s.Svc.ClientsDir, s.Templates.Dir); err != nil {
+		writeErr(w, bad("Choose a new destination folder outside the active JobCard data, client and template folders"))
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, bad("A backup archive or SQLite database file is required"))
+		return
+	}
+	defer file.Close()
+	tmp, err := os.CreateTemp("", "jobcard-import-*")
+	if err != nil {
+		writeErr(w, &core.AppError{Status: 500, Code: "IMPORT_FAILED", Message: "Could not prepare the import workspace"})
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	prefix := make([]byte, 16)
+	n, readErr := io.ReadFull(file, prefix)
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		tmp.Close()
+		writeErr(w, bad("The selected import file could not be read"))
+		return
+	}
+	if _, err := tmp.Write(prefix[:n]); err != nil {
+		tmp.Close()
+		writeErr(w, &core.AppError{Status: 500, Code: "IMPORT_FAILED", Message: "Could not stage the import file"})
+		return
+	}
+	if _, err := io.Copy(tmp, file); err != nil {
+		tmp.Close()
+		writeErr(w, &core.AppError{Status: 500, Code: "IMPORT_FAILED", Message: "Could not stage the complete import file"})
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		writeErr(w, &core.AppError{Status: 500, Code: "IMPORT_FAILED", Message: "Could not flush the staged import file"})
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		writeErr(w, &core.AppError{Status: 500, Code: "IMPORT_FAILED", Message: "Could not close the staged import file"})
+		return
+	}
+	switch {
+	case n >= 4 && string(prefix[:2]) == "PK":
+		result, err := backup.Restore(r.Context(), tmpPath, destination)
+		if err != nil {
+			log.Printf("event=backup_import_failed error=%q", err)
+			writeErr(w, bad(importErrorMessage(err)))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind": "full-profile", "destination": result.Destination,
+			"dataDir": result.DataDir, "clientsDir": result.ClientsDir, "templatesDir": result.TemplatesDir,
+			"message": "Full profile imported and verified into a new location. Active business data and files were not changed; this import request was recorded in the active audit log.",
+		})
+	case n >= 16 && string(prefix[:15]) == "SQLite format 3":
+		result, err := backup.ImportDatabase(r.Context(), tmpPath, destination)
+		if err != nil {
+			log.Printf("event=sqlite_import_failed error=%q", err)
+			writeErr(w, bad(importErrorMessage(err)))
+			return
+		}
+		limitations := []string{
+			"A SQLite-only import contains database records only.",
+			"Client attachments, client export files and custom templates are not included.",
+			"Use a full-profile ZIP export to preserve those files.",
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind": "database", "destination": result.Destination,
+			"dataDir":       filepath.Join(result.Destination, "data"),
+			"clientsDir":    filepath.Join(result.Destination, "clients"),
+			"templatesDir":  filepath.Join(result.Destination, "templates"),
+			"databasePath":  result.DatabasePath,
+			"sourceVersion": result.SourceVersion, "targetVersion": result.TargetVersion,
+			"limitations": limitations,
+			"message":     "Database records imported and migrated into a new profile. Attached files and custom templates are not included; use a full-profile ZIP to preserve them. Active business data and files were not changed; this import request was recorded in the active audit log.",
+		})
+	default:
+		writeErr(w, bad("Unsupported file. Select a JobCard full-backup ZIP or a SQLite database file."))
+	}
+}
+
+func importErrorMessage(err error) string {
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "already exists"):
+		return "The destination folder already exists. Choose a new, empty folder."
+	case strings.Contains(message, "newer than this application supports"):
+		return "This database was created by a newer JobCard version and cannot be imported by this version."
+	case strings.Contains(message, "expected jobcard"):
+		return "The selected SQLite file is not a valid JobCard database."
+	case strings.Contains(message, "integrity_check") || strings.Contains(message, "foreign_key_check"):
+		return "The selected database failed integrity validation and was not imported."
+	case strings.Contains(message, "migration"):
+		return "The selected database could not be migrated to this version; the active profile was not changed."
+	default:
+		return "Import failed. Verify that the file is a valid JobCard backup or database and choose a new destination."
+	}
+}
+
+func rejectImportDestinationOverlap(destination string, activeRoots ...string) error {
+	target, err := canonicalImportPath(destination)
+	if err != nil {
+		return err
+	}
+	for _, root := range activeRoots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		active, err := canonicalImportPath(root)
+		if err != nil {
+			return err
+		}
+		if importPathContains(target, active) || importPathContains(active, target) {
+			return errors.New("import destination overlaps the active profile")
+		}
+	}
+	return nil
+}
+
+func canonicalImportPath(path string) (string, error) {
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	resolved := absolute
+	current := absolute
+	var suffix []string
+	for {
+		candidate, evalErr := filepath.EvalSymlinks(current)
+		if evalErr == nil {
+			resolved = candidate
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			break
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
+	return strings.ToLower(filepath.Clean(resolved)), nil
+}
+
+func importPathContains(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	rel = strings.ToLower(rel)
+	return rel == "." || (rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// activateImportedProfile switches the launcher to a previously verified profile.
+// The active profile is retained on disk; only the remembered folder paths change.
+func (s *Server) activateImportedProfile(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Destination string `json:"destination"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
+		writeErr(w, bad("A valid imported profile destination is required"))
+		return
+	}
+	destination := strings.TrimSpace(input.Destination)
+	if destination == "" || !filepath.IsAbs(destination) {
+		writeErr(w, bad("Imported profile destination must be an absolute path"))
+		return
+	}
+	for _, root := range []string{s.Svc.DataDir, s.Svc.ClientsDir, s.Templates.Dir} {
+		if root != "" && pathsOverlap(destination, root) {
+			writeErr(w, bad("Imported profile must be separate from the active profile"))
+			return
+		}
+	}
+	for _, path := range []string{filepath.Join(destination, "data", "jobcard.sqlite"), filepath.Join(destination, "clients"), filepath.Join(destination, "templates"), filepath.Join(destination, "restore-config.json")} {
+		if _, err := os.Stat(path); err != nil {
+			writeErr(w, bad("Selected folder is not a completed, verified JobCard import profile"))
+			return
+		}
+	}
+	if s.ActivateProfile == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "PROFILE_ACTIVATION_UNAVAILABLE", Message: "Profile activation is not available in this server session"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "message": "Imported profile verified. JobCard is restarting with the selected profile."})
+	s.ActivateProfile(destination)
+}
+
+func pathsOverlap(a, b string) bool {
+	aAbs, errA := filepath.Abs(filepath.Clean(a))
+	bAbs, errB := filepath.Abs(filepath.Clean(b))
+	if errA != nil || errB != nil {
+		return true
+	}
+	return importPathContains(aAbs, bAbs) || importPathContains(bAbs, aAbs)
+}
+
+// moveDataLocation moves the complete active data directory and restarts JobCard.
+// The move callback uses the verified pre-move backup and checksum-verified copy path.
+func (s *Server) moveDataLocation(w http.ResponseWriter, r *http.Request) {
+	if s.Svc == nil || s.Svc.DB == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "STORAGE_UNAVAILABLE", Message: "Storage service is unavailable"})
+		return
+	}
+	var input struct {
+		Destination string `json:"destination"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
+		writeErr(w, bad("A valid new data folder path is required"))
+		return
+	}
+	destination := strings.TrimSpace(input.Destination)
+	if destination == "" || !filepath.IsAbs(destination) {
+		writeErr(w, bad("New data folder must be an absolute path"))
+		return
+	}
+	for _, root := range []string{s.Svc.DataDir, s.Svc.ClientsDir, s.Templates.Dir} {
+		if root != "" && pathsOverlap(destination, root) {
+			writeErr(w, bad("New data folder must be separate from the active data, client and template folders"))
+			return
+		}
+	}
+	if info, err := os.Stat(destination); err == nil {
+		if !info.IsDir() {
+			writeErr(w, bad("New data location exists and is not a directory"))
+			return
+		}
+		entries, readErr := os.ReadDir(destination)
+		if readErr != nil || len(entries) > 0 {
+			writeErr(w, bad("Choose a new or empty destination folder"))
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		writeErr(w, bad("Could not inspect the new data location"))
+		return
+	}
+	if s.MoveData == nil {
+		writeErr(w, &core.AppError{Status: http.StatusServiceUnavailable, Code: "DATA_MOVE_UNAVAILABLE", Message: "Data-folder move is not available in this server session"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "message": "A verified safety backup will be created, then JobCard will move the complete data folder and restart."})
+	s.MoveData(destination)
+}

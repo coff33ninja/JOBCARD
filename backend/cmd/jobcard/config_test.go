@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -282,5 +283,34 @@ func TestValidateNetworkConfigRequiresTLSAndAPIOnlyForRemoteListeners(t *testing
 				t.Fatalf("validateNetworkConfig error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCopyDataFileVerifiesAndPreservesBytes(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source", "database.sqlite")
+	destination := filepath.Join(root, "destination", "database.sqlite")
+	payload := make([]byte, 2<<20)
+	for i := range payload {
+		payload[i] = byte((i*31 + i/17) % 251)
+	}
+	if err := os.MkdirAll(filepath.Dir(source), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyDataFile(source, destination, 0600); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(copied, payload) {
+		t.Fatal("copied file bytes differ from source")
+	}
+	if err := copyDataFile(source, destination, 0600); err == nil {
+		t.Fatal("copy unexpectedly overwrote an existing destination")
 	}
 }

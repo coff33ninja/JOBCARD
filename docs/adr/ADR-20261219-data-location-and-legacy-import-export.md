@@ -1,6 +1,6 @@
 # ADR: User-selectable data location and legacy database import/export
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-19
 
 ## Context
@@ -35,3 +35,13 @@ Add a dedicated Data Management section to Settings with the following capabilit
 - Test on Windows paths with spaces, Unicode, removable drives and unavailable destinations.
 - Provide clear progress, validation findings, confirmation, success and recovery instructions in the UI.
 - Never change Cloudflare Tunnel, DNS or Access configuration as part of local data management.
+
+## Implementation status (2026-12-19)
+
+Implemented in the application:
+- Settings full-profile ZIP export and import.
+- Legacy SQLite import to an isolated profile with registered forward migrations.
+- Activation/restart of a verified imported profile while retaining the previous profile.
+- Settings data-location move UI and restart action, with a verified pre-move backup and per-file SHA-256 validation for cross-volume copies.
+
+The application deliberately does not merge independent databases or destructively replace the active profile. Remaining acceptance work is tracked in TODO.md, especially fault injection and fixtures from actual historical releases.

@@ -275,7 +275,20 @@ func main() {
 		backupManager.Wait()
 	}()
 
-	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, TrustedHosts: trustedHosts, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
+	apiServer := &api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, TrustedHosts: trustedHosts, Token: *token}
+	srv := &http.Server{Addr: *addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	apiServer.ActivateProfile = func(destination string) {
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			restartAfterAction(trayAction{kind: "profile", path: destination}, config, configPath, srv, svc)
+		}()
+	}
+	apiServer.MoveData = func(destination string) {
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			restartAfterAction(trayAction{kind: "data", path: destination}, config, configPath, srv, svc)
+		}()
+	}
 	log.Printf("event=http_server_starting listen_addr=%q tls=%t loopback=%t", *addr, tlsEnabled, loopback)
 	if *static != "" {
 		log.Printf("event=frontend_served url=%q", uiURL)
@@ -570,7 +583,55 @@ func openTrayFolder(path string) {
 	}
 }
 
+func restartAfterAction(action trayAction, config appConfig, configPath string, srv *http.Server, svc *core.Service) {
+	next, err := applyTrayAction(action, config, configPath, srv, svc)
+	if err != nil {
+		logFailure("data_management_restart_action_failed", err)
+		if serverStillListening(srv.Addr) {
+			return
+		}
+		if restartErr := restartApplication(config); restartErr != nil {
+			logFailure("application_restart_failed", restartErr)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if err := restartApplication(next); err != nil {
+		logFailure("application_restart_failed", err)
+		_ = saveAppConfig(configPath, config)
+		if rollbackErr := restartApplication(config); rollbackErr != nil {
+			logFailure("application_rollback_restart_failed", rollbackErr)
+			os.Exit(1)
+		}
+	}
+	os.Exit(0)
+}
+
+func serverStillListening(address string) bool {
+	connection, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
+}
 func applyTrayAction(action trayAction, config appConfig, configPath string, srv *http.Server, svc *core.Service) (appConfig, error) {
+	var safetyBackup string
+	if action.kind == "data" {
+		tmp, err := os.CreateTemp("", "jobcard-pre-move-*.zip")
+		if err != nil {
+			return config, fmt.Errorf("prepare pre-move safety backup: %w", err)
+		}
+		safetyBackup = tmp.Name()
+		_ = tmp.Close()
+		if _, err := backup.Create(context.Background(), backup.Options{DB: svc.DB, DatabasePath: svc.DBPath, DataDir: svc.DataDir, ClientsDir: svc.ClientsDir, TemplatesDir: config.TemplatesDir, OutputPath: safetyBackup}); err != nil {
+			_ = os.Remove(safetyBackup)
+			return config, fmt.Errorf("create verified pre-move backup: %w", err)
+		}
+		if _, err := backup.Verify(context.Background(), safetyBackup); err != nil {
+			return config, fmt.Errorf("verify pre-move backup: %w (backup retained at %s)", err, safetyBackup)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownErr := srv.Shutdown(ctx)
 	cancel()
@@ -590,6 +651,10 @@ func applyTrayAction(action trayAction, config appConfig, configPath string, srv
 		next.DataDir = action.path
 		next.ClientsDir = rebaseConfiguredPath(config.ClientsDir, config.DataDir, action.path)
 		next.TemplatesDir = rebaseConfiguredPath(config.TemplatesDir, config.DataDir, action.path)
+	case "profile":
+		next.DataDir = filepath.Join(action.path, "data")
+		next.ClientsDir = filepath.Join(action.path, "clients")
+		next.TemplatesDir = filepath.Join(action.path, "templates")
 	case "clients":
 		if err := core.EnsurePrivateDir(action.path); err != nil {
 			return config, fmt.Errorf("create client files folder: %w", err)
@@ -610,6 +675,9 @@ func applyTrayAction(action trayAction, config appConfig, configPath string, srv
 			}
 		}
 		return config, err
+	}
+	if safetyBackup != "" {
+		_ = os.Remove(safetyBackup)
 	}
 	return next, nil
 }

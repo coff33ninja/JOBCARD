@@ -815,6 +815,18 @@ export interface Storage {
   clientsDir: string;
 }
 
+export interface DataImportResult {
+  kind: "database" | "full-profile";
+  destination: string;
+  dataDir: string;
+  clientsDir: string;
+  templatesDir: string;
+  databasePath?: string;
+  sourceVersion?: number;
+  targetVersion?: number;
+  message: string;
+}
+
 export interface BackupStatus {
   enabled: boolean;
   running: boolean;

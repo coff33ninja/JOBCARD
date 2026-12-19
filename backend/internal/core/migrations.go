@@ -3,6 +3,8 @@ package core
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 )
 
 type schemaMigration struct {
@@ -3892,4 +3894,25 @@ func migrateAppendOperationIdempotency(q queryer) error {
 		"CREATE TRIGGER IF NOT EXISTS append_operation_idempotency_prevent_update BEFORE UPDATE ON append_operation_idempotency BEGIN SELECT RAISE(ABORT,'append operation idempotency records are immutable'); END;\n" +
 		"CREATE TRIGGER IF NOT EXISTS append_operation_idempotency_prevent_delete BEFORE DELETE ON append_operation_idempotency BEGIN SELECT RAISE(ABORT,'append operation idempotency records are retained'); END;")
 	return err
+}
+
+// MigrateDatabaseFile applies the registered forward-only migrations to an
+// existing database file. Callers must operate on a private staging copy.
+func MigrateDatabaseFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("inspect database file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("database path is not a regular file")
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(DELETE)&_pragma=synchronous(FULL)")
+	if err != nil {
+		return fmt.Errorf("open staged database: %w", err)
+	}
+	defer db.Close()
+	if err := migrateDatabase(db); err != nil {
+		return fmt.Errorf("apply registered database migrations: %w", err)
+	}
+	return nil
 }

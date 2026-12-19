@@ -81,3 +81,38 @@ func TestAuditWritesRedactsApprovalReconciliationPath(t *testing.T) {
 		t.Fatal("reconciliation approval ID leaked into audit action")
 	}
 }
+
+func TestAuditWritesRecordsProfileImportAndBackupExport(t *testing.T) {
+	svc := auditTestService(t)
+	handler := (&Server{Svc: svc}).auditWrites(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, tc := range []struct {
+		method, path, want string
+	}{
+		{method: http.MethodGet, path: "/api/v1/backup/export", want: "GET /api/v1/backup/export"},
+		{method: http.MethodPost, path: "/api/v1/data/import", want: "POST /api/v1/data/import"},
+		{method: http.MethodPost, path: "/api/v1/data/activate", want: "POST /api/v1/data/activate"},
+		{method: http.MethodPost, path: "/api/v1/data/move", want: "POST /api/v1/data/move"},
+	} {
+		request := httptest.NewRequest(tc.method, tc.path, nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s %s status = %d", tc.method, tc.path, response.Code)
+		}
+	}
+
+	entries, err := svc.ListAudit(10)
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("audit entries: %+v, %v", entries, err)
+	}
+	actions := map[string]bool{}
+	for _, entry := range entries {
+		actions[entry.Action] = true
+	}
+	if !actions["GET /api/v1/backup/export"] || !actions["POST /api/v1/data/import"] || !actions["POST /api/v1/data/activate"] || !actions["POST /api/v1/data/move"] {
+		t.Fatalf("profile portability actions missing from audit: %+v", actions)
+	}
+}

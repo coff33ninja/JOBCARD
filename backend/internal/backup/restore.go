@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jobcard/internal/core"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,7 +111,14 @@ func Restore(ctx context.Context, archivePath, destination string) (RestoreResul
 			return result, err
 		}
 	}
-	if err := checkDatabase(ctx, filepath.Join(dataDir, "jobcard.sqlite")); err != nil {
+	databasePath := filepath.Join(dataDir, "jobcard.sqlite")
+	if err := requireJobCardDatabase(ctx, databasePath); err != nil {
+		return result, fmt.Errorf("restored file is not a JobCard database: %w", err)
+	}
+	if err := core.MigrateDatabaseFile(databasePath); err != nil {
+		return result, fmt.Errorf("restored database migration failed: %w", err)
+	}
+	if err := checkDatabase(ctx, databasePath); err != nil {
 		return result, fmt.Errorf("restored database failed integrity checks: %w", err)
 	}
 	stagedResult := RestoreResult{

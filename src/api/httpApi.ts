@@ -29,6 +29,7 @@ import {
   StockIntakeInput,
   StockItem,
   BackupStatus,
+  DataImportResult,
   CatalogueService,
   ServiceCategory,
   ServiceSelection,
@@ -448,6 +449,8 @@ const StorageSchema = z.object({
   dbPath: z.string(),
   clientsDir: z.string(),
 });
+
+const DataImportResultSchema = z.object({ kind:z.enum(["database","full-profile"]), destination:z.string(), dataDir:z.string(), clientsDir:z.string(), templatesDir:z.string(), databasePath:z.string().optional(), sourceVersion:z.number().optional(), targetVersion:z.number().optional(), message:z.string() });
 
 const BackupStatusSchema = z.object({
   enabled: z.boolean(),
@@ -1251,6 +1254,24 @@ export class HttpApi implements ApiClient {
   async runBackup(): Promise<BackupStatus> {
     const result = await this.request<{ status: BackupStatus }>('/backup/run', { method: 'POST' });
     return result.status;
+  }
+
+  async exportFullBackup(): Promise<Blob> {
+    const res = await fetch(this.baseUrl+"/backup/export", { method:"GET", headers:this.token ? { Authorization:"Bearer "+this.token } : {} });
+    if (!res.ok) throw new ApiError(res.status,"EXPORT_FAILED","Full-profile export failed");
+    return res.blob();
+  }
+
+  async importData(file: File, destination: string): Promise<DataImportResult> {
+    return this.uploadFile("/data/import",file,DataImportResultSchema,{destination});
+  }
+
+  async activateImportedProfile(destination: string): Promise<void> {
+    await this.request("/data/activate",{method:"POST",body:JSON.stringify({destination})});
+  }
+
+  async moveDataLocation(destination: string): Promise<void> {
+    await this.request("/data/move",{method:"POST",body:JSON.stringify({destination})});
   }
 
   async getCapabilities(): Promise<Capabilities> {

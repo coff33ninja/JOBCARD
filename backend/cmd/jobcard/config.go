@@ -2,9 +2,12 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -263,12 +266,32 @@ func copyDataFile(source, destination string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := out.ReadFrom(in)
+	sourceHash := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(out, sourceHash), in)
+	syncErr := out.Sync()
 	closeErr := out.Close()
 	if copyErr != nil {
 		return copyErr
 	}
-	return closeErr
+	if syncErr != nil {
+		return syncErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	copied, err := os.Open(destination)
+	if err != nil {
+		return err
+	}
+	defer copied.Close()
+	destinationHash := sha256.New()
+	if _, err := io.Copy(destinationHash, copied); err != nil {
+		return err
+	}
+	if !bytes.Equal(sourceHash.Sum(nil), destinationHash.Sum(nil)) {
+		return fmt.Errorf("copied data file failed SHA-256 verification: %s", destination)
+	}
+	return nil
 }
 
 func samePath(a, b string) bool {

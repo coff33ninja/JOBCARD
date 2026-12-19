@@ -13,7 +13,7 @@ import {
   Database,
   RefreshCw,
 } from 'lucide-react';
-import type { Settings, Storage, BackupStatus } from '../api/types.ts';
+import type { Settings, Storage, BackupStatus, DataImportResult } from '../api/types.ts';
 import { getApiClient } from '../api/factory.ts';
 import { downloadBlob } from '../utils/download.ts';
 import { getTodayISO } from '../domain/dates.ts';
@@ -30,6 +30,14 @@ export const SettingsView: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [exportingProfile, setExportingProfile] = useState(false);
+  const [importingProfile, setImportingProfile] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importDestination, setImportDestination] = useState("");
+  const [importedProfile, setImportedProfile] = useState<DataImportResult | null>(null);
+  const [activatingProfile, setActivatingProfile] = useState(false);
+  const [moveDestination, setMoveDestination] = useState("");
+  const [movingData, setMovingData] = useState(false);
 
   const api = getApiClient();
 
@@ -188,6 +196,74 @@ export const SettingsView: React.FC = () => {
     ? new Date(value).toLocaleString()
     : 'Never';
 
+  const handleExportFullProfile = async () => {
+    try {
+      setExportingProfile(true);
+      setStatusMsg(null);
+      const blob = await api.exportFullBackup();
+      downloadBlob(blob, "jobcard-full-backup-" + getTodayISO() + ".zip");
+      setStatusMsg({ type: "success", text: "Full-profile backup exported. The archive includes the database, attachments, client files and templates." });
+    } catch (err: unknown) {
+      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Full-profile export failed." });
+    } finally {
+      setExportingProfile(false);
+    }
+  };
+
+  const handleImportProfile = async () => {
+    if (!importFile) {
+      setStatusMsg({ type: "error", text: "Choose a JobCard backup ZIP or SQLite database first." });
+      return;
+    }
+    if (!importDestination.trim()) {
+      setStatusMsg({ type: "error", text: "Choose a new, unused destination folder for the imported profile." });
+      return;
+    }
+    const confirmed = window.confirm("Import this file into a NEW profile folder? The existing active profile and source file will remain untouched. Existing folders will never be overwritten.");
+    if (!confirmed) return;
+    try {
+      setImportingProfile(true);
+      setStatusMsg(null);
+      const result = await api.importData(importFile, importDestination.trim());
+      setImportedProfile(result);
+      const schemaText = result.sourceVersion !== undefined ? " | Schema " + result.sourceVersion + " -> " + result.targetVersion : "";
+      setStatusMsg({ type: "success", text: result.message + " Data: " + result.dataDir + " | Clients: " + result.clientsDir + " | Templates: " + result.templatesDir + schemaText + ". Use the activation button below to switch to the imported profile. The previous profile remains available on disk." });
+      setImportFile(null);
+      const input = document.getElementById("jobcard-import-file") as HTMLInputElement | null;
+      if (input) input.value = "";
+    } catch (err: unknown) {
+      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Import failed. The active profile was not changed." });
+    } finally {
+      setImportingProfile(false);
+    }
+  };
+  const handleActivateImportedProfile = async () => {
+    if (!importedProfile) return;
+    if (!window.confirm("Switch JobCard to the verified imported profile and restart now? The current profile will remain on disk and can be selected again later.")) return;
+    try {
+      setActivatingProfile(true);
+      setStatusMsg({ type: "success", text: "Switching to the imported profile. JobCard will restart shortly." });
+      await api.activateImportedProfile(importedProfile.destination);
+    } catch (err: unknown) {
+      setActivatingProfile(false);
+      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Could not activate the imported profile. The current profile remains active." });
+    }
+  };
+  const handleMoveDataLocation = async () => {
+    if (!moveDestination.trim()) {
+      setStatusMsg({ type: "error", text: "Enter a new absolute folder path for the JobCard data directory." });
+      return;
+    }
+    if (!window.confirm("Move the complete JobCard data folder to this location? JobCard will create and verify a full-profile safety backup, close the database, move the data, and restart. Client and template folders inside the data directory move with it.")) return;
+    try {
+      setMovingData(true);
+      setStatusMsg({ type: "success", text: "Preparing a verified backup and moving the data folder. JobCard will restart shortly." });
+      await api.moveDataLocation(moveDestination.trim());
+    } catch (err: unknown) {
+      setMovingData(false);
+      setStatusMsg({ type: "error", text: err instanceof Error ? err.message : "Data-folder move failed. The current data location remains active." });
+    }
+  };
   const handleDownloadRegister = async () => {
     try {
       setDownloading(true);
@@ -322,7 +398,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="text-sm font-bold text-slate-800">Client Document Branding</h2>
           </div>
           <p className="text-xs text-slate-500">
-            Add images used in job cards, quotations, and invoices. PNG and JPEG files up to 256 KiB each are supported, with dimensions up to 4096 × 4096 pixels and 16 megapixels.
+            Add images used in job cards, quotations, and invoices. PNG and JPEG files up to 256 KiB each are supported, with dimensions up to 4096 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â 4096 pixels and 16 megapixels.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             {([
@@ -585,13 +661,31 @@ export const SettingsView: React.FC = () => {
         </div>
       </form>
 
-      {/* Read-Only Data Location Card */}
+      {/* Data Import / Export */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs space-y-4">
+        <div className="flex items-center gap-2 pb-2 border-b border-slate-100"><Database className="w-4 h-4 text-indigo-600" /><h2 className="text-sm font-bold text-slate-800">Import & Export Business Data</h2></div>
+        <p className="text-xs text-slate-600">Export a portable full-profile archive containing your SQLite database, attachments, private documents, client files and templates. Import accepts this verified archive or an existing JobCard SQLite database. Older database schemas are upgraded through the registered migrations in an isolated new profile. Before selecting a standalone SQLite file, close the old JobCard version cleanly so SQLite can checkpoint its WAL. A database-only file does not include attachments, client files or templates, so use the ZIP for a complete move.</p>
+        <div className="flex flex-wrap items-center gap-3"><button type="button" onClick={handleExportFullProfile} disabled={exportingProfile} className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-semibold disabled:opacity-50"><Download className="w-4 h-4" />{exportingProfile ? "Preparing full backup..." : "Export full profile (.zip)"}</button><span className="text-[10px] text-slate-500">Archive is verified before download.</span></div>
+        <div className="border-t border-slate-100 pt-4 space-y-3">
+          <h3 className="text-xs font-bold text-slate-800">Import into a new profile</h3>
+          <div><label htmlFor="jobcard-import-file" className="block text-xs font-semibold text-slate-700 mb-1">Existing JobCard backup ZIP or SQLite database</label><input id="jobcard-import-file" type="file" accept=".zip,.sqlite,.db,application/zip,application/vnd.sqlite3" onChange={(event) => setImportFile(event.currentTarget.files?.[0] ?? null)} className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-slate-50 file:px-3 file:py-1.5 file:text-xs" /></div>
+          <div><label htmlFor="jobcard-import-destination" className="block text-xs font-semibold text-slate-700 mb-1">New destination profile folder (must not already exist)</label><input id="jobcard-import-destination" type="text" value={importDestination} onChange={(event) => setImportDestination(event.target.value)} placeholder="e.g. D:\JobCard Imported Profile" className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-xs font-mono" /></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-[10px] text-slate-500">Import never merges databases or overwrites the active profile. A separate profile is created and verified first.</p><button type="button" onClick={handleImportProfile} disabled={importingProfile || !importFile || !importDestination.trim()} className="px-3 py-2 rounded-md bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50">{importingProfile ? "Verifying and importing..." : "Import & verify profile"}</button></div>
+        </div>
+      </section>
+      {importedProfile && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 space-y-2">
+          <p className="text-xs font-semibold text-emerald-900">Imported profile verified and ready to use.</p>
+          <p className="text-[10px] text-emerald-800 font-mono break-all">{importedProfile.destination}</p>
+          <button type="button" onClick={handleActivateImportedProfile} disabled={activatingProfile} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50">{activatingProfile ? "Restarting JobCard..." : "Use this profile and restart"}</button>
+        </div>
+      )}      {/* Data Location Card */}
       {storage && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs space-y-4">
           <div className="flex items-center justify-between pb-2 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <FolderOpen className="w-4 h-4 text-amber-600" />
-              <h2 className="text-sm font-bold text-slate-800">Data Storage Location (Read-Only)</h2>
+              <h2 className="text-sm font-bold text-slate-800">Data Storage Location</h2>
             </div>
             <button
               type="button"
@@ -605,11 +699,17 @@ export const SettingsView: React.FC = () => {
           </div>
 
           <p className="text-xs text-slate-500 leading-relaxed">
-            The Go backend stores persistent data and SQLite databases under the host user's local application profile.
-            These paths are controlled by the host system and cannot be edited via the browser UI.
+            The SQLite database and application attachments live under the data directory. Move the complete folder here to another drive or location. JobCard creates and verifies a full-profile safety backup, closes SQLite, checks cross-volume copies file-by-file with SHA-256, updates the saved location and restarts. Client files and templates configured inside the data directory move with it; separate external directories keep their configured locations.
           </p>
 
-          <div className="space-y-2.5 text-xs font-mono">
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
+            <label htmlFor="jobcard-data-move-destination" className="block text-xs font-semibold text-slate-700">Move data directory to</label>
+            <input id="jobcard-data-move-destination" type="text" value={moveDestination} onChange={(event) => setMoveDestination(event.target.value)} placeholder="e.g. D:\JobCard Data" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-md text-xs font-mono" />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[10px] text-slate-500">Choose a new or empty folder. The existing location is retained if backup or move validation fails.</p>
+              <button type="button" onClick={handleMoveDataLocation} disabled={movingData || !moveDestination.trim()} className="px-3 py-2 rounded-md bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">{movingData ? "Backing up and moving..." : "Move data & restart"}</button>
+            </div>
+          </div>          <div className="space-y-2.5 text-xs font-mono">
             <div className="p-2.5 bg-slate-50 rounded border border-slate-200 flex items-center justify-between">
               <div className="truncate mr-2">
                 <span className="text-[10px] text-slate-500 block uppercase font-sans font-semibold">
