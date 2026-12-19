@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Eye, FileText, Plus, RefreshCw, Save, Upload, X } from 'lucide-react';
 import { getApiClient } from '../api/factory.ts';
 import { Client, Contract, ContractBillingCycle, ContractDocument, ContractDocumentKind, ContractInput, ContractStatus } from '../api/types.ts';
@@ -18,6 +18,7 @@ export const ContractsView: React.FC = () => {
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedId, setSelectedId] = useState('');
+  const createIdempotency = useRef<{ key: string; fingerprint: string } | null>(null);
   const [form, setForm] = useState<ContractInput>(emptyForm());
   const [amountText, setAmountText] = useState('0.00');
   const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>('all');
@@ -65,10 +66,12 @@ export const ContractsView: React.FC = () => {
   const selected = contracts.find((item) => item.id === selectedId);
 
   const startNew = () => {
+    createIdempotency.current = null;
     setSelectedId(''); setForm(emptyForm(clients[0]?.id || '')); setAmountText('0.00'); setSelectedFile(null); setPreview(null);
     setEditing(true); setError(''); setNotice('');
   };
   const selectContract = (item: Contract) => {
+    createIdempotency.current = null;
     setSelectedId(item.id); setSelectedFile(null); setPreview(null); setDownloadReady(null);
     setForm({ clientId: item.clientId, title: item.title, status: item.status, startDate: item.startDate, endDate: item.endDate, billingCycle: item.billingCycle, billingDay: item.billingDay, amountCents: item.amountCents, description: item.description, notes: item.notes });
     setAmountText((item.amountCents / 100).toFixed(2));
@@ -80,9 +83,20 @@ export const ContractsView: React.FC = () => {
     try { amountCents = parseRandsToCents(amountText); } catch { setError('Enter a valid non-negative contract amount.'); return; }
     if (!Number.isSafeInteger(amountCents) || amountCents < 0) { setError('Enter a valid non-negative contract amount.'); return; }
     const submission: ContractInput = { ...form, amountCents, billingDay: form.billingCycle === 'once_off' ? null : form.billingDay };
+    let createSubmission = submission;
+    if (!selectedId) {
+      const fingerprint = JSON.stringify(submission);
+      if (!createIdempotency.current || createIdempotency.current.fingerprint !== fingerprint) {
+        const key = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : 'contract-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+        createIdempotency.current = { key, fingerprint };
+      }
+      createSubmission = { ...submission, idempotencyKey: createIdempotency.current.key };
+    }
     setSaving(true); setError(''); setNotice('');
     try {
-      const saved = selectedId ? await api.updateContract(selectedId, submission) : await api.createContract(submission);
+      const saved = selectedId ? await api.updateContract(selectedId, submission) : await api.createContract(createSubmission);
       await load(); selectContract(saved); setNotice(selectedId ? 'Contract updated.' : 'Contract created.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not save contract.'); }
     finally { setSaving(false); }

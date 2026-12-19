@@ -1,8 +1,11 @@
 package core
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -29,16 +32,17 @@ type Contract struct {
 }
 
 type ContractInput struct {
-	ClientID     string  `json:"clientId"`
-	Title        string  `json:"title"`
-	Status       string  `json:"status"`
-	StartDate    string  `json:"startDate"`
-	EndDate      *string `json:"endDate"`
-	BillingCycle string  `json:"billingCycle"`
-	BillingDay   *int    `json:"billingDay"`
-	AmountCents  int64   `json:"amountCents"`
-	Description  string  `json:"description"`
-	Notes        string  `json:"notes"`
+	IdempotencyKey string  `json:"-"`
+	ClientID       string  `json:"clientId"`
+	Title          string  `json:"title"`
+	Status         string  `json:"status"`
+	StartDate      string  `json:"startDate"`
+	EndDate        *string `json:"endDate"`
+	BillingCycle   string  `json:"billingCycle"`
+	BillingDay     *int    `json:"billingDay"`
+	AmountCents    int64   `json:"amountCents"`
+	Description    string  `json:"description"`
+	Notes          string  `json:"notes"`
 }
 
 type ContractFilter struct {
@@ -100,7 +104,45 @@ func validateContractInput(in ContractInput, creating bool) error {
 	return nil
 }
 
+func contractRequestFingerprint(in ContractInput) (string, error) {
+	in.IdempotencyKey = ""
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return "", fmt.Errorf("encode contract idempotency fingerprint: %w", err)
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func (s *Service) findIdempotentContract(tx *sql.Tx, key, fingerprint string) (Contract, bool, error) {
+	var storedFingerprint, contractID string
+	err := tx.QueryRow("SELECT request_fingerprint,contract_id FROM contract_creation_idempotency WHERE idempotency_key=?", key).Scan(&storedFingerprint, &contractID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Contract{}, false, nil
+	}
+	if err != nil {
+		return Contract{}, false, err
+	}
+	if storedFingerprint != fingerprint {
+		return Contract{}, false, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different contract request")
+	}
+	contract, err := getContractQ(tx, contractID)
+	if err != nil {
+		var appError *AppError
+		if errors.As(err, &appError) && appError.Status == http.StatusNotFound {
+			return Contract{}, false, appErr(http.StatusConflict, "IDEMPOTENCY_TARGET_DELETED", "The contract created by this Idempotency-Key no longer exists; use a new key for a new contract")
+		}
+		return Contract{}, false, err
+	}
+	return contract, true, nil
+}
+
 func (s *Service) CreateContract(in ContractInput) (Contract, error) {
+	rawKey := in.IdempotencyKey
+	key := strings.TrimSpace(rawKey)
+	if rawKey != "" && (rawKey != key || !validIdempotencyKey(key)) {
+		return Contract{}, invalid("Idempotency-Key must be 8-128 ASCII letters, digits, or . _ : - characters", map[string]string{"idempotencyKey": "Invalid idempotency key"})
+	}
 	in.ClientID = strings.TrimSpace(in.ClientID)
 	in.Title = strings.TrimSpace(in.Title)
 	in.Description = strings.TrimSpace(in.Description)
@@ -111,11 +153,29 @@ func (s *Service) CreateContract(in ContractInput) (Contract, error) {
 	if err := validateContractInput(in, true); err != nil {
 		return Contract{}, err
 	}
+	var fingerprint string
+	var err error
+	if key != "" {
+		fingerprint, err = contractRequestFingerprint(in)
+		if err != nil {
+			return Contract{}, err
+		}
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return Contract{}, err
 	}
 	defer tx.Rollback()
+	if key != "" {
+		if existing, found, err := s.findIdempotentContract(tx, key, fingerprint); err != nil {
+			return Contract{}, err
+		} else if found {
+			if err := tx.Commit(); err != nil {
+				return Contract{}, err
+			}
+			return s.GetContract(existing.ID)
+		}
+	}
 	var exists int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM clients WHERE id=? AND archived_at IS NULL", in.ClientID).Scan(&exists); err != nil {
 		return Contract{}, err
@@ -125,7 +185,7 @@ func (s *Service) CreateContract(in ContractInput) (Contract, error) {
 	}
 	id := newID("contract")
 	now := nowISO()
-	_, err = tx.Exec(`INSERT INTO contracts(id,client_id,title,status,start_date,end_date,billing_cycle,billing_day,amount_cents,description,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err = tx.Exec("INSERT INTO contracts(id,client_id,title,status,start_date,end_date,billing_cycle,billing_day,amount_cents,description,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		id, in.ClientID, in.Title, in.Status, in.StartDate, in.EndDate, in.BillingCycle, in.BillingDay, in.AmountCents, in.Description, in.Notes, now, now)
 	if err != nil {
 		return Contract{}, err
@@ -133,6 +193,11 @@ func (s *Service) CreateContract(in ContractInput) (Contract, error) {
 	detail, _ := json.Marshal(map[string]any{"clientId": in.ClientID, "status": in.Status, "billingCycle": in.BillingCycle})
 	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "contract_created", id, string(detail)); err != nil {
 		return Contract{}, err
+	}
+	if key != "" {
+		if _, err := tx.Exec("INSERT INTO contract_creation_idempotency(idempotency_key,request_fingerprint,contract_id,created_at) VALUES(?,?,?,?)", key, fingerprint, id, now); err != nil {
+			return Contract{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Contract{}, err

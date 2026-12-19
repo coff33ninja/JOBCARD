@@ -5,7 +5,7 @@ import { MockApi } from './mockApi.ts';
 import { HttpApi } from './httpApi.ts';
 import { RawSeedData } from './seedLoader.ts';
 import rawSeedData from '../../seed/seed.json';
-import { ApiError } from './types.ts';
+import { ApiError, ContractInput } from './types.ts';
 
 function runApiContractSuite(name: string, createClient: () => ApiClient) {
   test(`[${name}] Contract create, filter, edit and lifecycle workflow`, async () => {
@@ -45,6 +45,20 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
       amountCents: 150000, description: '', notes: '',
     }));
     await assert.rejects(() => api.setContractStatus(created.id, 'active'));
+  });
+
+  test('[contract creation retries are idempotent]', async () => {
+    const api = createClient();
+    const client = await api.createClient({ name: 'Contract Idempotency Client' });
+    const input: ContractInput = { idempotencyKey: 'frontend-contract-retry-001', clientId: client.id,
+      title: 'Retry-safe agreement', status: 'draft', startDate: '2026-12-01', endDate: null,
+      billingCycle: 'monthly', billingDay: 1, amountCents: 45000, description: 'Support', notes: '' };
+    const first = await api.createContract(input), retry = await api.createContract(input);
+    assert.equal(retry.id, first.id);
+    await assert.rejects(() => api.createContract({ ...input, amountCents: 46000 }),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'IDEMPOTENCY_KEY_REUSED');
+    await assert.rejects(() => api.createContract({ ...input, idempotencyKey: 'short' }),
+      (err: unknown) => err instanceof ApiError && err.status === 400);
   });
 
   test(`[${name}] Contract document upload, listing and retrieval`, async () => {

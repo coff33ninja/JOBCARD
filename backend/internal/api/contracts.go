@@ -24,6 +24,7 @@ func (s *Server) createContract(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	contract, err := s.Svc.CreateContract(in)
 	if err != nil {
 		writeErr(w, err)

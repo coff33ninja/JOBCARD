@@ -144,10 +144,10 @@ The broad Worker route intercepted the homepage before the request reached the t
 
 ## Current KUSANAGI process and data isolation
 
-The JobCard process is started with the experimental profile. The effective command-line shape is:
+The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v40.exe. The effective command-line shape is:
 
 ```powershell
-jobcard.exe --addr 127.0.0.1:8080 `
+& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v40.exe" --addr 127.0.0.1:8080 `
   --data-dir "$env:LOCALAPPDATA\JobCard-Experiments\Data" `
   --clients-dir "$env:LOCALAPPDATA\JobCard-Experiments\Clients" `
   --templates-dir "$env:LOCALAPPDATA\JobCard-Experiments\Templates" `
@@ -159,6 +159,8 @@ The Startup-folder shortcut is:
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JobCard Server.lnk`
 
 This starts the server in the interactive Windows user session. It is not a Windows service. If the user logs out or the process exits, the origin can become unavailable even while the Cloudflare Tunnel reports healthy. Confirm the shortcut target and arguments before changing it.
+
+The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to the new v40 executable in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
 
 Experimental directories:
 
@@ -283,3 +285,18 @@ Do not treat an unauthenticated HTTP 302 to Cloudflare Access as an origin failu
 | Production backup | Verified separately; production DB not used by public test instance |
 
 Related decision: [ADR-0001: Cloudflare Access and loopback hosting](../adr/0001-cloudflare-access-loopback-hosting.md).
+
+
+## 2026-12-19 contract idempotency v40 deployment
+
+- Experimental profile: %LOCALAPPDATA%\JobCard-Experiments\Data, with clients and templates in the adjacent Clients and Templates folders.
+- Pre-migration backup: C:\Temp\jobcard-pre-contract-idempotency-20261219.zip; verification passed with 11 entries. SHA-256: 0553DBC3AB6096DAE6B75D7247D1919FAE56AB1EE5DAF2F122CCCB1E070FB5.
+- Rebuilt executable: %LOCALAPPDATA%\JobCard-Experiments\jobcard-v40.exe, 27,598,336 bytes. SHA-256: 9B71B18722C884FCFDB9475AD03B31D36289053CE893FFFA9D064877D8B94CDE.
+- The Startup shortcut target was updated to this executable; all original loopback listener, experimental data-folder and trusted-host arguments were preserved.
+- The v40 database migration is recorded as contract_creation_idempotency; SQLite PRAGMA integrity_check returned ok. The application --check-integrity scan reported 0 findings, and PRAGMA foreign_key_check returned no rows.
+- Local UI and API checks returned HTTP 200. The existing EGO Browser TaskSpace verified the Contracts screen locally and through the authenticated public hostname.
+- UI retry acceptance deliberately dropped the first browser response after the server committed the create. The second click reused the same key (d4213fa1-b784-4796-a711-0f0178741915). Database verification found exactly one contract (contract-844449258861), one contract_created audit event and one retry-ledger row for that key.
+- Authenticated POST through https://ideagazm.dpdns.org/api/v1/contracts returned 201 for the first request, 201 with the same contract ID for the identical retry, and 409 IDEMPOTENCY_KEY_REUSED when the amount changed.
+- The Cloudflare POST test used key cloudflare-contract-retry-20261219-01 and produced exactly one contract (contract-80abe56f0870), one contract_created audit event and one retry-ledger row. Both E2E test contracts were confirmed to have one row in each of those three records; foreign_key_check returned no violations.
+- The existing Cloudflare Tunnel and ingress were not edited. The tunnel continued forwarding ideagazm.dpdns.org to http://127.0.0.1:8080.
+- The separate production profile %APPDATA%\JobCard and its G:\My Drive\BUSINESS folders were not opened or modified.

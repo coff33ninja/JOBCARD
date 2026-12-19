@@ -96,6 +96,7 @@ export class MockApi implements ApiClient {
   private readonly clientCreationIdempotency = new Map<string, { fingerprint: string; clientId: string }>();
   private documents: Doc[] = [];
   private contracts: Contract[] = [];
+  private readonly contractCreationIdempotency = new Map<string, { fingerprint: string; contractId: string }>();
   private readonly contractDocumentFiles = new Map<string, Blob>();
   private readonly paymentProofFiles = new Map<string, Blob>();
   private stockItems: StockItem[] = [];
@@ -236,9 +237,21 @@ export class MockApi implements ApiClient {
   }
 
   async createContract(input: ContractInput): Promise<Contract> {
+    const key = input.idempotencyKey ?? '';
+    if (key && (key.trim() !== key || !/^[A-Za-z0-9._:-]{8,128}$/.test(key))) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid idempotency key');
+    const title = input.title.trim(), description = input.description.trim(), notes = input.notes.trim();
+    const fingerprint = JSON.stringify({ ...input, idempotencyKey: undefined, title, description, notes });
+    if (key) {
+      const previous = this.contractCreationIdempotency.get(key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different contract request');
+        const existing = this.contracts.find((entry) => entry.id === previous.contractId);
+        if (!existing) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The contract created by this Idempotency-Key no longer exists; use a new key for a new contract');
+        return JSON.parse(JSON.stringify(existing));
+      }
+    }
     const client = this.clients.find((entry) => entry.id === input.clientId && !this.archivedClientIds.has(entry.id));
     if (!client) throw new ApiError(404, 'NOT_FOUND', 'Active client not found');
-    const title = input.title.trim();
     if (!title || title.length > 160 || !/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) || !Number.isSafeInteger(input.amountCents) || input.amountCents < 0) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid contract details');
     }
@@ -248,8 +261,9 @@ export class MockApi implements ApiClient {
     if (input.billingDay !== null && (!Number.isInteger(input.billingDay) || input.billingDay < 1 || input.billingDay > 31)) throw new ApiError(400, 'VALIDATION_FAILED', 'Billing day must be between 1 and 31');
     if ((input.status || 'draft') !== 'draft' && input.status !== 'active') throw new ApiError(400, 'VALIDATION_FAILED', 'New contracts must start as draft or active');
     const now = new Date().toISOString();
-    const created: Contract = { ...input, title, status: input.status || 'draft', id: 'mock-contract-' + Date.now() + '-' + this.nextMockId++, clientName: client.name, description: input.description.trim(), notes: input.notes.trim(), createdAt: now, updatedAt: now, documents: [] };
+    const created: Contract = { clientId: input.clientId, title, status: input.status || 'draft', startDate: input.startDate, endDate: input.endDate, billingCycle: input.billingCycle, billingDay: input.billingDay, amountCents: input.amountCents, id: 'mock-contract-' + Date.now() + '-' + this.nextMockId++, clientName: client.name, description, notes, createdAt: now, updatedAt: now, documents: [] };
     this.contracts.push(created);
+    if (key) this.contractCreationIdempotency.set(key, { fingerprint, contractId: created.id });
     return JSON.parse(JSON.stringify(created));
   }
 

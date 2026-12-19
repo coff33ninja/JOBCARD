@@ -44,7 +44,7 @@ Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<
 - [PUT /contracts/{id}](contracts/update.md) — Update a non-terminal contract
 - [POST /contracts/{id}/status](contracts/status.md) — Change contract lifecycle status
 
-These routes currently provide contract metadata CRUD/status only. Contract file upload/download, payment proofs and a Contracts UI are not implemented yet.
+These routes support contract metadata CRUD/status, a dedicated Contracts screen, and private contract-document upload/download. Contract creation also supports the optional Idempotency-Key header; see contracts/create.md for replay and conflict behaviour. Contract billing is metadata only and does not automatically create invoices.
 
 ### Inventory, Suppliers & Couriers
 

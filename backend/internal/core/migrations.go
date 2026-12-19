@@ -209,6 +209,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "document_line_and_percentage_discounts",
 		Apply:   migrateDocumentDiscounts,
 	},
+	{
+		Version: 40,
+		Name:    "contract_creation_idempotency",
+		Apply:   migrateContractCreationIdempotency,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -3837,6 +3842,33 @@ WHEN NEW.document_discount_basis_points<0 OR NEW.document_discount_basis_points>
 BEGIN SELECT RAISE(ABORT,'invalid document discount values'); END;`)
 	if err != nil {
 		return fmt.Errorf("create document discount guards: %w", err)
+	}
+	return nil
+}
+
+func migrateContractCreationIdempotency(q queryer) error {
+	_, err := q.Exec(`
+CREATE TABLE IF NOT EXISTS contract_creation_idempotency(
+ idempotency_key TEXT PRIMARY KEY, request_fingerprint TEXT NOT NULL,
+ contract_id TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contract_creation_idempotency_contract_id ON contract_creation_idempotency(contract_id);
+CREATE TRIGGER IF NOT EXISTS contract_creation_idempotency_validate_insert
+BEFORE INSERT ON contract_creation_idempotency
+WHEN NEW.idempotency_key IS NULL OR LENGTH(TRIM(NEW.idempotency_key))=0
+ OR NEW.request_fingerprint IS NULL OR LENGTH(TRIM(NEW.request_fingerprint))=0
+ OR NEW.contract_id IS NULL OR LENGTH(TRIM(NEW.contract_id))=0
+ OR NEW.created_at IS NULL OR LENGTH(TRIM(NEW.created_at))=0
+BEGIN SELECT RAISE(ABORT, 'invalid contract creation idempotency record'); END;
+CREATE TRIGGER IF NOT EXISTS contract_creation_idempotency_prevent_update
+BEFORE UPDATE ON contract_creation_idempotency
+BEGIN SELECT RAISE(ABORT, 'contract creation idempotency records are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS contract_creation_idempotency_prevent_delete
+BEFORE DELETE ON contract_creation_idempotency
+BEGIN SELECT RAISE(ABORT, 'contract creation idempotency records are immutable'); END;
+`)
+	if err != nil {
+		return fmt.Errorf("create contract creation idempotency storage: %w", err)
 	}
 	return nil
 }

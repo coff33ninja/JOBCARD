@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"jobcard/internal/core"
@@ -104,4 +106,64 @@ func TestContractEndpointRejectsInvalidInput(t *testing.T) {
 		t.Fatalf("invalid contract status = %d", response.StatusCode)
 	}
 	response.Body.Close()
+}
+
+func TestContractCreationIdempotencyHeader(t *testing.T) {
+	ts := testServer(t, "")
+	base := ts.URL + "/api/v1"
+	cr := do(t, http.MethodPost, base+"/clients", "{\"name\":\"Contract Retry API Client\"}", jsonHdr)
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("client status=%d", cr.StatusCode)
+	}
+	var client domain.Client
+	if err := json.NewDecoder(cr.Body).Decode(&client); err != nil {
+		t.Fatal(err)
+	}
+	cr.Body.Close()
+	payload := fmt.Sprintf("{\"clientId\":%q,\"title\":\"Retry-safe contract\",\"startDate\":\"2026-12-01\",\"billingCycle\":\"monthly\",\"billingDay\":1,\"amountCents\":30000,\"description\":\"API retry\",\"notes\":\"\"}", client.ID)
+	request := func(body, key string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, base+"/contracts", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	first := request(payload, "contract-api-retry-001")
+	if first.StatusCode != http.StatusCreated {
+		t.Fatalf("first status=%d", first.StatusCode)
+	}
+	var created core.Contract
+	if err := json.NewDecoder(first.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	first.Body.Close()
+	retry := request(payload, "contract-api-retry-001")
+	if retry.StatusCode != http.StatusCreated {
+		t.Fatalf("retry status=%d", retry.StatusCode)
+	}
+	var replay core.Contract
+	if err := json.NewDecoder(retry.Body).Decode(&replay); err != nil {
+		t.Fatal(err)
+	}
+	retry.Body.Close()
+	if replay.ID != created.ID {
+		t.Fatalf("retry ID=%s want %s", replay.ID, created.ID)
+	}
+	changed := strings.Replace(payload, "30000", "31000", 1)
+	conflict := request(changed, "contract-api-retry-001")
+	if conflict.StatusCode != http.StatusConflict {
+		t.Fatalf("changed payload status=%d", conflict.StatusCode)
+	}
+	conflict.Body.Close()
+	bad := request(payload, "short")
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid key status=%d", bad.StatusCode)
+	}
+	bad.Body.Close()
 }

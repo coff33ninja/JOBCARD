@@ -105,6 +105,7 @@ export interface Contract {
   createdAt: string; updatedAt: string; documents: ContractDocument[];
 }
 export interface ContractInput {
+  idempotencyKey?: string;
   clientId: string; title: string; status?: ContractStatus; startDate: ISODate;
   endDate: ISODate | null; billingCycle: ContractBillingCycle; billingDay: number | null;
   amountCents: Cents; description: string; notes: string;

@@ -606,7 +606,12 @@ export class HttpApi implements ApiClient {
     return this.request('/contracts/' + encodeURIComponent(id), { method: 'GET' }, ContractSchema);
   }
   async createContract(input: ContractInput): Promise<Contract> {
-    return this.request('/contracts', { method: 'POST', body: JSON.stringify(input) }, ContractSchema);
+    const { idempotencyKey, ...body } = input;
+    return this.request('/contracts', {
+      method: 'POST',
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      body: JSON.stringify(body),
+    }, ContractSchema);
   }
   async updateContract(id: string, input: ContractInput): Promise<Contract> {
     return this.request('/contracts/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(input) }, ContractSchema);
