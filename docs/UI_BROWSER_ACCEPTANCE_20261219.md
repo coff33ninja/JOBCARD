@@ -209,3 +209,17 @@ The configured v49 executable was exercised through EGO Browser against the JobC
 - Fixture: client ID cli-b8b668a4e4b6, name E2E UI Control Audit Client 20261219. Evidence: C:\Temp\ego-client-blank-validation.txt, C:\Temp\ego-client-create-submit.txt, C:\Temp\ego-client-edit-submit.txt, C:\Temp\ego-client-archive-final.txt, C:\Temp\ego-client-restore-final.txt and C:\Temp\ego-client-create-document-2.txt.
 
 These client create/edit/archive/restore and linked-document entry controls passed this focused real-browser acceptance. Full keyboard/screen-reader acceptance remains open.
+
+
+## 2026-12-19 Client Directory mobile layout and modal keyboard acceptance
+
+EGO Browser tested the v49 Client Directory at a 390x844 CSS viewport.
+
+- innerWidth was 390px; document and body content width were 375px, with no horizontal overflow.
+- The New Client dialog received initial focus on the required client-name field.
+- Nine successive Tab presses moved through contact, phone, email, address, notes, Cancel, Create Client and Close, then wrapped back to client-name. Every focused element remained inside the dialog.
+- Escape closed the dialog and restored focus to the New Client trigger.
+- The browser viewport was restored to 1440x900 after the test.
+- Evidence: C:\Temp\ego-client-modal-390-keyboard.txt and C:\Temp\ego-client-mobile-width.txt.
+
+This is a focused Client Directory keyboard/mobile acceptance, not a screen-reader sign-off. Application-wide keyboard and assistive-technology acceptance remains open.
