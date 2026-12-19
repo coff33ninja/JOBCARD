@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   FileText,
   LayoutDashboard,
@@ -30,6 +30,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newDocMenuOpen, setNewDocMenuOpen] = useState(false);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const newDocMenuButtonRef = useRef<HTMLButtonElement>(null);
 
   const navItems: { tab: ActiveTab; label: string; icon: React.ReactNode }[] = [
     { tab: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -93,8 +95,17 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Quick Action Button: New Document */}
           <div className="hidden xl:flex items-center gap-2 relative">
-            <div className="relative">
+            <div
+              className="relative"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && newDocMenuOpen) {
+                  setNewDocMenuOpen(false);
+                  newDocMenuButtonRef.current?.focus();
+                }
+              }}
+            >
               <button
+                ref={newDocMenuButtonRef}
                 onClick={() => setNewDocMenuOpen(!newDocMenuOpen)}
                 aria-expanded={newDocMenuOpen}
                 aria-controls="new-document-menu"
@@ -154,6 +165,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Mobile hamburger menu */}
           <div className="flex xl:hidden">
             <button
+              ref={mobileMenuButtonRef}
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="text-slate-300 hover:text-white p-2 rounded-md"
               aria-label="Toggle navigation"
@@ -171,6 +183,12 @@ export const Navbar: React.FC<NavbarProps> = ({
         id="mobile-navigation-menu"
         aria-label="Mobile navigation"
         hidden={!mobileMenuOpen}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && mobileMenuOpen) {
+            setMobileMenuOpen(false);
+            mobileMenuButtonRef.current?.focus();
+          }
+        }}
         className="xl:hidden border-t border-slate-800 px-4 pt-2 pb-3 space-y-1"
       >
           {navItems.map((item) => (
