@@ -42,6 +42,34 @@ func TestPurchaseOrderLifecycleAndIdempotency(t *testing.T) {
 	if err != nil || updated.SupplierInvoiceNumber != "SUP-INV-991" || updated.Notes != "Awaiting dispatch" {
 		t.Fatalf("update=%+v err=%v", updated, err)
 	}
+	updatedRetry, err := s.UpdatePurchase(first.ID, PurchaseUpdateInput{SupplierInvoiceNumber: "SUP-INV-991", ExpectedDate: ptrString("2026-12-22"), Notes: "Awaiting dispatch"})
+	if err != nil || updatedRetry.UpdatedAt != updated.UpdatedAt {
+		t.Fatalf("identical purchase update changed timestamp: first=%+v retry=%+v err=%v", updated, updatedRetry, err)
+	}
+	var purchaseUpdates int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='purchase_updated'", first.ID).Scan(&purchaseUpdates); err != nil {
+		t.Fatal(err)
+	}
+	if purchaseUpdates != 1 {
+		t.Fatalf("purchase update audit rows=%d, want 1", purchaseUpdates)
+	}
+	lineUpdate := input.Lines[0]
+	lineUpdate.Description = "1TB NVMe SSD"
+	lineUpdated, err := s.UpdatePurchaseLine(first.ID, first.Lines[0].ID, lineUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineUpdatedRetry, err := s.UpdatePurchaseLine(first.ID, first.Lines[0].ID, lineUpdate)
+	if err != nil || lineUpdatedRetry.UpdatedAt != lineUpdated.UpdatedAt {
+		t.Fatalf("identical purchase-line update changed timestamp: first=%+v retry=%+v err=%v", lineUpdated, lineUpdatedRetry, err)
+	}
+	var lineUpdates int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='purchase_line_updated'", first.Lines[0].ID).Scan(&lineUpdates); err != nil {
+		t.Fatal(err)
+	}
+	if lineUpdates != 1 {
+		t.Fatalf("purchase-line update audit rows=%d, want 1", lineUpdates)
+	}
 	ordered, err := s.SetPurchaseStatus(first.ID, "ordered")
 	if err != nil || ordered.Status != "ordered" {
 		t.Fatalf("order status=%+v err=%v", ordered, err)

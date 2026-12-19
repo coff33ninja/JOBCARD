@@ -79,6 +79,11 @@ func TestClientArchiveAndRestoreThroughAPI(t *testing.T) {
 	if restoreResponse.StatusCode != http.StatusOK {
 		t.Fatalf("restore client: status %d", restoreResponse.StatusCode)
 	}
+	restoreRetry := do(t, http.MethodPost, base+"/clients/"+client.ID+"/restore", "", nil)
+	if restoreRetry.StatusCode != http.StatusOK {
+		t.Fatalf("repeated client restore=%d", restoreRetry.StatusCode)
+	}
+	restoreRetry.Body.Close()
 	activeResponse = do(t, http.MethodGet, base+"/clients", "", nil)
 	if err := json.NewDecoder(activeResponse.Body).Decode(&active); err != nil {
 		t.Fatal(err)

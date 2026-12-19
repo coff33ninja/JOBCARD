@@ -175,6 +175,17 @@ func (s *Service) UpdateServiceCategory(key string, input ServiceCategoryUpdateI
 	if count == 0 {
 		return ServiceCategory{}, notFound("Service category", key)
 	}
+	var currentLabel string
+	var currentSortOrder int
+	if err := tx.QueryRow("SELECT label,sort_order FROM service_categories WHERE key=?", key).Scan(&currentLabel, &currentSortOrder); err != nil {
+		return ServiceCategory{}, err
+	}
+	if currentLabel == input.Label && currentSortOrder == input.SortOrder {
+		if err := tx.Commit(); err != nil {
+			return ServiceCategory{}, err
+		}
+		return ServiceCategory{Key: key, Label: currentLabel, SortOrder: currentSortOrder}, nil
+	}
 	now := nowISO()
 	if _, err := tx.Exec("UPDATE service_categories SET label=?,sort_order=? WHERE key=?", input.Label, input.SortOrder, key); err != nil {
 		return ServiceCategory{}, err

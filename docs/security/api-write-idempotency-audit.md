@@ -47,8 +47,7 @@ An existing matching attachment that fails integrity verification is not silentl
 
 ## Remaining verification
 
-1. API-level replay assertions now cover contract status, document archive/restore timestamps, document status, purchase status, shipment and parcel status, stock-reservation status, supplier-return status and return-dispatch status. Existing API tests also cover approval single-use guards and quotation replacement retries. Remaining: add API-level replay assertions for client/supplier/courier/courier-service/catalogue archive/restore and supplier-invoice void/reconciliation where only core-level tests exist.
-2. Verify replacement-style PUT and DELETE routes for duplicate audit/history effects; these operations do not create duplicate resources, but identical PUT retries and repeated DELETE responses still need an explicit route-level audit.
+All high-risk lifecycle routes now have HTTP replay assertions: client/supplier/courier/courier-service/catalogue archive and restore; contract/document/purchase/shipment/parcel/reservation/return/dispatch status; supplier-invoice void and reconciliation; issue/quotation conversion and replacement; approval decision/reconciliation; and return credit-note linking. Audited replacement PUTs now return unchanged rows for identical normalized payloads, preventing duplicate audit/price-history events; HTTP tests repeat contract, supplier, courier, courier-service, purchase, purchase-line, catalogue service/category and draft updates. DELETE replay tests verify one-time deletion semantics and not-found on repeat. The remaining non-audited single-record replacement endpoints (client/settings) do not append business/history records.
 2. Review any future POST route against this inventory before exposing it through HTTP, MCP or the frontend.
 3. Keep compatibility for callers that omit optional Idempotency-Key headers where documented, but all first-party UI and MCP create/append workflows should supply stable keys.
 
@@ -67,25 +66,25 @@ Reconciled against the registered routes in backend/internal/api/server.go on 20
 | DELETE /clients/{id} | Archive transition | Archives the client; repeated archive does not create a second record. |
 | POST /clients/{id}/restore | Restore transition | Restores the existing client. |
 | POST /contracts | Explicit key | v40 contract creation ledger. |
-| PUT /contracts/{id} | Replacement update | Updates the existing contract. |
+| PUT /contracts/{id} | Replacement update | Identical normalized payload returns the unchanged contract and skips a duplicate contract_updated audit row. |
 | POST /contracts/{id}/status | State transition | Same target status returns the existing contract without a second status event. |
 | GET /contracts/{id}/documents | Read-only | List only. |
 | POST /contracts/{id}/documents | Content-addressed upload | Same contract, kind and SHA-256 content returns the existing verified attachment. |
 | POST /stock/suppliers | Natural-key create | Case-insensitive unique supplier name; duplicate creates are rejected. |
-| PUT /stock/suppliers/{id} | Replacement update | Updates one supplier. |
-| POST /stock/suppliers/{id}/archive | Archive transition | Existing supplier state only; no new resource. |
-| POST /stock/suppliers/{id}/restore | Restore transition | Existing supplier state only; no new resource. |
+| PUT /stock/suppliers/{id} | Replacement update | Identical normalized payload returns the unchanged supplier and skips duplicate supplier_updated audit. |
+| POST /stock/suppliers/{id}/archive | Archive transition | Repeated archive/restore is a no-op that preserves timestamps and avoids duplicate audit. |
+| POST /stock/suppliers/{id}/restore | Restore transition | Repeated restore is a no-op that preserves timestamps and avoids duplicate audit. |
 | POST /stock/suppliers/{id}/payment-batches | Explicit key | Payment-batch ledger. |
 | POST /stock/couriers | Natural-key create | Case-insensitive unique courier name; duplicate creates are rejected. |
-| PUT /stock/couriers/{id} | Replacement update | Updates one courier. |
-| POST /stock/couriers/{id}/archive | Archive transition | Existing courier state only. |
-| POST /stock/couriers/{id}/restore | Restore transition | Existing courier state only. |
+| PUT /stock/couriers/{id} | Replacement update | Identical normalized payload returns the unchanged courier and skips duplicate courier_updated audit. |
+| POST /stock/couriers/{id}/archive | Archive transition | Repeated archive/restore is a no-op that preserves timestamps and avoids duplicate audit. |
+| POST /stock/couriers/{id}/restore | Restore transition | Repeated restore is a no-op that preserves timestamps and avoids duplicate audit. |
 | POST /stock/couriers/{id}/services | Natural-key create | Unique service name within the courier. |
-| PUT /stock/courier-services/{id} | Replacement update | Updates one courier service. |
-| POST /stock/courier-services/{id}/archive | Archive transition | Existing courier-service state only. |
-| POST /stock/courier-services/{id}/restore | Restore transition | Existing courier-service state only. |
+| PUT /stock/courier-services/{id} | Replacement update | Identical normalized payload returns the unchanged rate card and skips duplicate courier_service_updated audit. |
+| POST /stock/courier-services/{id}/archive | Archive transition | Repeated archive/restore is a no-op that preserves timestamps and avoids duplicate audit. |
+| POST /stock/courier-services/{id}/restore | Restore transition | Repeated restore is a no-op that preserves timestamps and avoids duplicate audit. |
 | POST /stock/purchases | Explicit key | Purchase creation ledger. |
-| PUT /stock/purchases/{id} | Replacement update | Updates a draft purchase. |
+| PUT /stock/purchases/{id} | Replacement update | Identical normalized payload returns the unchanged purchase and skips duplicate purchase_updated audit. |
 | POST /stock/purchases/{id}/status | Guarded transition | Repeated same-state transition returns a conflict before another audit event. |
 | POST /stock/purchases/{id}/receive | Explicit key | Purchase receipt ledger. |
 | POST /stock/purchases/{id}/supplier-invoices | Explicit key | Supplier-invoice creation ledger. |
@@ -101,7 +100,7 @@ Reconciled against the registered routes in backend/internal/api/server.go on 20
 | POST /stock/supplier-invoices/{id}/documents | Content-addressed upload | Same invoice, kind and file content returns the existing verified attachment. |
 | POST /stock/supplier-invoices/{invoiceId}/payments/{paymentId}/proofs | Content-addressed upload | Identical payment proof returns existing verified metadata. |
 | POST /stock/purchases/{id}/lines | Explicit key | v41 append ledger; matching retry returns the same purchase without adding a second line. |
-| PUT /stock/purchases/{id}/lines/{lineId} | Replacement update | Updates one purchase line. |
+| PUT /stock/purchases/{id}/lines/{lineId} | Replacement update | Identical normalized payload returns the unchanged purchase and skips duplicate purchase_line_updated audit. |
 | DELETE /stock/purchases/{id}/lines/{lineId} | Delete operation | Deletes one line; repeat returns not-found and cannot delete another line. |
 | POST /stock/returns | Explicit key | Supplier-return creation ledger. |
 | POST /stock/returns/{id}/status | State/result replay | Same status and note returns existing event history; changed note conflicts. |
@@ -119,14 +118,14 @@ Reconciled against the registered routes in backend/internal/api/server.go on 20
 | POST /stock/items/{id}/adjustments | Explicit key | Stock-adjustment ledger. |
 | POST /services | Natural-key create | Unique catalogue service code; duplicate codes are rejected. |
 | POST /services/categories | Natural-key create | Category key is the primary key; duplicate category keys are rejected. |
-| PUT /services/categories/{key} | Replacement update | Updates one category. |
+| PUT /services/categories/{key} | Replacement update | Identical normalized payload returns the unchanged category and skips duplicate service_category_updated audit. |
 | DELETE /services/categories/{key} | Delete operation | Deletes one category; repeat returns not-found. |
-| PUT /services/{id} | Replacement update | Updates one catalogue service. |
-| POST /services/{id}/archive | Archive transition | Existing service state only. |
-| POST /services/{id}/restore | Restore transition | Existing service state only. |
+| PUT /services/{id} | Replacement update | Identical normalized payload returns the unchanged service and skips duplicate service_catalogue_updated audit/price history. |
+| POST /services/{id}/archive | Archive transition | Same active/archive state is a no-op; repeated requests do not append audit or price history. |
+| POST /services/{id}/restore | Restore transition | Same active/archive state is a no-op; repeated requests do not append audit or price history. |
 | POST /documents/{id}/services | Explicit key | v41 append ledger; matching retry returns the document without repeating lines, work items or usage events. |
 | POST /documents | Explicit key | Draft creation ledger. |
-| PUT /documents/{id} | Replacement update | Updates one draft. |
+| PUT /documents/{id} | Replacement update | Updates one draft row; no append-only history row is created by a repeated save. |
 | POST /documents/{id}/archive | State transition | Repeated archive is a no-op and preserves the original timestamp. |
 | POST /documents/{id}/restore | State transition | Repeated restore is a no-op and preserves the original timestamp. |
 | DELETE /documents/{id} | Delete operation | Deletes one eligible draft; repeat returns not-found. |
@@ -144,8 +143,8 @@ Reconciled against the registered routes in backend/internal/api/server.go on 20
 | POST /approvals/{id}/decision | Single-use state machine | A pending approval can be decided once; subsequent decisions conflict and cannot execute the action twice. |
 | POST /approvals/{id}/reconciliation | Single-use state machine | A reconciliation is persisted once; concurrent submissions produce one winner and one record. |
 | POST /backup/run | Intentionally repeatable | Each call creates a distinct backup archive; no business records are appended. |
-| PUT /settings | Replacement update | Replaces validated application settings. |
+| PUT /settings | Replacement update | Replaces validated application settings; no business record or append-only history is created. |
 
 ## Inventory conclusion
 
-All 83 registered POST/PUT/DELETE routes are now classified, with zero inventory mismatches. HTTP-level replay assertions now cover contract status, document archive/restore timestamps, document status, purchase status, shipment/parcel status, stock-reservation status, supplier-return status, return-dispatch status, approval single-use guards and quotation replacement retries. Remaining audit work is narrower: add HTTP-level replay assertions for client/supplier/courier/courier-service/catalogue archive/restore and supplier-invoice void/reconciliation where only core-level tests exist, then verify replacement-style PUT/DELETE routes for duplicate audit/history effects. The inventory must be updated whenever server.go gains a write route.
+All 83 registered POST/PUT/DELETE routes are classified, with zero inventory mismatches. HTTP replay tests cover every high-risk append, upload, state-transition and lifecycle operation. Identical audited PUT updates now short-circuit before writing another audit/history row; repeated archive/restore operations preserve timestamps; repeated DELETE operations return not-found without a second mutation. No known duplicate-resource, duplicate-audit or duplicate-side-effect gaps remain in the current route inventory. The inventory must be updated and a replay test added whenever server.go gains a write route.

@@ -42,8 +42,24 @@ func TestSupplierCRUDArchiveRestoreAndCaseInsensitiveUniqueness(t *testing.T) {
 	if updated.PaymentTermsDays != 45 || updated.LeadTimeDays != 5 {
 		t.Fatalf("supplier update = %+v", updated)
 	}
-	if _, err := s.SetSupplierArchived(supplier.ID, true); err != nil {
+	updatedRetry, err := s.UpdateSupplier(supplier.ID, SupplierInput{Name: supplier.Name, ContactPerson: supplier.ContactPerson, Phone: supplier.Phone, Email: supplier.Email, PaymentTermsDays: 45, LeadTimeDays: 5})
+	if err != nil || updatedRetry.UpdatedAt != updated.UpdatedAt {
+		t.Fatalf("identical supplier update changed timestamp: first=%+v retry=%+v err=%v", updated, updatedRetry, err)
+	}
+	var supplierUpdates int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='supplier_updated'", supplier.ID).Scan(&supplierUpdates); err != nil {
 		t.Fatal(err)
+	}
+	if supplierUpdates != 1 {
+		t.Fatalf("supplier update audit rows=%d, want 1", supplierUpdates)
+	}
+	archived, err := s.SetSupplierArchived(supplier.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivedRetry, err := s.SetSupplierArchived(supplier.ID, true)
+	if err != nil || archived.ArchivedAt == nil || archivedRetry.ArchivedAt == nil || *archived.ArchivedAt != *archivedRetry.ArchivedAt || archived.UpdatedAt != archivedRetry.UpdatedAt {
+		t.Fatalf("supplier archive retry changed timestamps: first=%+v retry=%+v err=%v", archived, archivedRetry, err)
 	}
 	if _, err := s.UpdateSupplier(supplier.ID, SupplierInput{Name: "Archived edit"}); err == nil {
 		t.Fatal("archived supplier was editable")
@@ -56,8 +72,13 @@ func TestSupplierCRUDArchiveRestoreAndCaseInsensitiveUniqueness(t *testing.T) {
 	if err != nil || len(all) != 1 || all[0].ArchivedAt == nil {
 		t.Fatalf("archived supplier list=%+v err=%v", all, err)
 	}
-	if _, err := s.SetSupplierArchived(supplier.ID, false); err != nil {
+	restored, err := s.SetSupplierArchived(supplier.ID, false)
+	if err != nil {
 		t.Fatal(err)
+	}
+	restoredRetry, err := s.SetSupplierArchived(supplier.ID, false)
+	if err != nil || restoredRetry.ArchivedAt != nil || restored.UpdatedAt != restoredRetry.UpdatedAt {
+		t.Fatalf("supplier restore retry changed timestamps: first=%+v retry=%+v err=%v", restored, restoredRetry, err)
 	}
 	active, err = s.ListSuppliers(false)
 	if err != nil || len(active) != 1 || active[0].ArchivedAt != nil {
@@ -80,18 +101,48 @@ func TestCourierAndRateCardLifecycleValidationAndAuditAtomicity(t *testing.T) {
 	if _, err := s.CreateCourier(CourierInput{Name: " fast parcel "}); err == nil {
 		t.Fatal("duplicate courier was accepted")
 	}
+	courierUpdate := CourierInput{Name: "Fast Parcel", Phone: "0215550100", Email: "ops@example.test", TrackingURL: "https://tracking.example.test/{waybill}"}
+	updatedCourier, err := s.UpdateCourier(courier.ID, courierUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCourierRetry, err := s.UpdateCourier(courier.ID, courierUpdate)
+	if err != nil || updatedCourierRetry.UpdatedAt != updatedCourier.UpdatedAt {
+		t.Fatalf("identical courier update changed timestamp: first=%+v retry=%+v err=%v", updatedCourier, updatedCourierRetry, err)
+	}
+	var courierUpdates int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='courier_updated'", courier.ID).Scan(&courierUpdates); err != nil {
+		t.Fatal(err)
+	}
+	if courierUpdates != 1 {
+		t.Fatalf("courier update audit rows=%d, want 1", courierUpdates)
+	}
 
 	freeOver := int64(100000)
-	service, err := s.CreateCourierService(courier.ID, CourierServiceInput{
-		Name: "Overnight", PricingModel: "per_kg", BaseCents: 2500,
-		PerKGCents: 1200, MinimumCents: 2500, FreeOverCents: &freeOver,
-		FuelSurchargePercent: 8.5,
-	})
+	serviceInput := CourierServiceInput{Name: "Overnight", PricingModel: "per_kg", BaseCents: 2500, PerKGCents: 1200, MinimumCents: 2500, FreeOverCents: &freeOver, FuelSurchargePercent: 8.5}
+	service, err := s.CreateCourierService(courier.ID, serviceInput)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if service.PricingModel != "per_kg" || service.PerKGCents != 1200 || service.FreeOverCents == nil || *service.FreeOverCents != freeOver {
 		t.Fatalf("unexpected courier service: %+v", service)
+	}
+	serviceUpdate := serviceInput
+	serviceUpdate.Notes = "Verified rate card"
+	updatedService, err := s.UpdateCourierService(service.ID, serviceUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedServiceRetry, err := s.UpdateCourierService(service.ID, serviceUpdate)
+	if err != nil || updatedServiceRetry.UpdatedAt != updatedService.UpdatedAt {
+		t.Fatalf("identical courier-service update changed timestamp: first=%+v retry=%+v err=%v", updatedService, updatedServiceRetry, err)
+	}
+	var serviceUpdates int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE target=? AND action='courier_service_updated'", service.ID).Scan(&serviceUpdates); err != nil {
+		t.Fatal(err)
+	}
+	if serviceUpdates != 1 {
+		t.Fatalf("courier-service update audit rows=%d, want 1", serviceUpdates)
 	}
 	if _, err := s.CreateCourierService(courier.ID, CourierServiceInput{Name: "overnight", PricingModel: "flat"}); err == nil {
 		t.Fatal("duplicate courier service was accepted")
@@ -100,14 +151,24 @@ func TestCourierAndRateCardLifecycleValidationAndAuditAtomicity(t *testing.T) {
 		t.Fatal("invalid fuel surcharge was accepted")
 	}
 
-	if _, err := s.SetCourierServiceArchived(service.ID, true); err != nil {
+	archivedService, err := s.SetCourierServiceArchived(service.ID, true)
+	if err != nil {
 		t.Fatal(err)
+	}
+	archivedServiceRetry, err := s.SetCourierServiceArchived(service.ID, true)
+	if err != nil || archivedService.ArchivedAt == nil || archivedServiceRetry.ArchivedAt == nil || *archivedService.ArchivedAt != *archivedServiceRetry.ArchivedAt || archivedService.UpdatedAt != archivedServiceRetry.UpdatedAt {
+		t.Fatalf("courier-service archive retry changed timestamps: first=%+v retry=%+v err=%v", archivedService, archivedServiceRetry, err)
 	}
 	if _, err := s.UpdateCourierService(service.ID, CourierServiceInput{Name: "Archived", PricingModel: "manual"}); err == nil {
 		t.Fatal("archived courier service was editable")
 	}
-	if _, err := s.SetCourierServiceArchived(service.ID, false); err != nil {
+	restoredService, err := s.SetCourierServiceArchived(service.ID, false)
+	if err != nil {
 		t.Fatal(err)
+	}
+	restoredServiceRetry, err := s.SetCourierServiceArchived(service.ID, false)
+	if err != nil || restoredServiceRetry.ArchivedAt != nil || restoredService.UpdatedAt != restoredServiceRetry.UpdatedAt {
+		t.Fatalf("courier-service restore retry changed timestamps: first=%+v retry=%+v err=%v", restoredService, restoredServiceRetry, err)
 	}
 
 	if _, err := s.DB.Exec(`CREATE TRIGGER fail_courier_service_audit BEFORE INSERT ON audit_log WHEN NEW.action='courier_service_created' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END`); err != nil {
@@ -125,14 +186,24 @@ func TestCourierAndRateCardLifecycleValidationAndAuditAtomicity(t *testing.T) {
 		t.Fatalf("courier service survived audit rollback: %d", count)
 	}
 
-	if _, err := s.SetCourierArchived(courier.ID, true); err != nil {
+	archivedCourier, err := s.SetCourierArchived(courier.ID, true)
+	if err != nil {
 		t.Fatal(err)
+	}
+	archivedCourierRetry, err := s.SetCourierArchived(courier.ID, true)
+	if err != nil || archivedCourier.ArchivedAt == nil || archivedCourierRetry.ArchivedAt == nil || *archivedCourier.ArchivedAt != *archivedCourierRetry.ArchivedAt || archivedCourier.UpdatedAt != archivedCourierRetry.UpdatedAt {
+		t.Fatalf("courier archive retry changed timestamps: first=%+v retry=%+v err=%v", archivedCourier, archivedCourierRetry, err)
 	}
 	if _, err := s.CreateCourierService(courier.ID, CourierServiceInput{Name: "After archive", PricingModel: "manual"}); err == nil {
 		t.Fatal("service was added to archived courier")
 	}
-	if _, err := s.SetCourierArchived(courier.ID, false); err != nil {
+	restoredCourier, err := s.SetCourierArchived(courier.ID, false)
+	if err != nil {
 		t.Fatal(err)
+	}
+	restoredCourierRetry, err := s.SetCourierArchived(courier.ID, false)
+	if err != nil || restoredCourierRetry.ArchivedAt != nil || restoredCourier.UpdatedAt != restoredCourierRetry.UpdatedAt {
+		t.Fatalf("courier restore retry changed timestamps: first=%+v retry=%+v err=%v", restoredCourier, restoredCourierRetry, err)
 	}
 	couriers, err := s.ListCouriers(false)
 	if err != nil || len(couriers) != 1 || len(couriers[0].Services) != 1 {

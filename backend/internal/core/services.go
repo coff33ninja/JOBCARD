@@ -495,7 +495,13 @@ func (s *Service) UpdateCatalogueService(id string, in ServiceUpdateInput) (Cata
 	if categoryExists == 0 {
 		return CatalogueService{}, invalid("Unknown service category", map[string]string{"category": "Choose a valid category"})
 	}
-	priceChanged := old.PriceBasis != in.PriceBasis || (old.PriceCents == nil) != (in.PriceCents == nil) || (old.PriceCents != nil && in.PriceCents != nil && *old.PriceCents != *in.PriceCents)
+	priceChanged := old.PriceBasis != in.PriceBasis || !sameOptionalValue(old.PriceCents, in.PriceCents)
+	if old.Name == in.Name && old.Category == in.Category && old.DeliveryMode == in.DeliveryMode && old.PriceBasis == in.PriceBasis && sameOptionalValue(old.PriceCents, in.PriceCents) && old.PriceUnit == in.PriceUnit && old.DurationText == in.DurationText && old.Description == in.Description && old.Outcome == in.Outcome && old.Exclusions == in.Exclusions && old.Notes == in.Notes && old.QuoteRequired == in.QuoteRequired && old.BookingAction == in.BookingAction && old.SortOrder == in.SortOrder {
+		if err := tx.Commit(); err != nil {
+			return CatalogueService{}, err
+		}
+		return old, nil
+	}
 	now := nowISO()
 	_, err = tx.Exec(`UPDATE services SET name=?,category=?,delivery_mode=?,price_basis=?,price_cents=?,price_unit=?,duration_text=?,description=?,outcome=?,exclusions=?,notes=?,quote_required=?,booking_action=?,sort_order=?,updated_at=? WHERE id=?`,
 		in.Name, in.Category, in.DeliveryMode, in.PriceBasis, in.PriceCents, in.PriceUnit, in.DurationText, in.Description, in.Outcome, in.Exclusions, in.Notes, boolInt(in.QuoteRequired), in.BookingAction, in.SortOrder, now, id)

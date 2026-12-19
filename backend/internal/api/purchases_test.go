@@ -111,16 +111,31 @@ func TestPurchaseOrderHTTPWorkflow(t *testing.T) {
 		t.Fatalf("update purchase line status=%d", updatedLine.StatusCode)
 	}
 	updatedLine.Body.Close()
+	updatedLineRetry := do(t, http.MethodPut, base+"/purchases/"+purchase.ID+"/lines/"+newLine.ID, `{"description":"USB-C charger 65W","quantity":2,"unitCostCents":6000,"markupPercent":9}`, jsonHdr)
+	if updatedLineRetry.StatusCode != http.StatusOK {
+		t.Fatalf("identical purchase-line PUT retry=%d", updatedLineRetry.StatusCode)
+	}
+	updatedLineRetry.Body.Close()
 	deletedLine := do(t, http.MethodDelete, base+"/purchases/"+purchase.ID+"/lines/"+newLine.ID, "", nil)
 	if deletedLine.StatusCode != http.StatusOK {
 		t.Fatalf("delete purchase line status=%d", deletedLine.StatusCode)
 	}
 	deletedLine.Body.Close()
+	deletedLineRetry := do(t, http.MethodDelete, base+"/purchases/"+purchase.ID+"/lines/"+newLine.ID, "", nil)
+	if deletedLineRetry.StatusCode != http.StatusNotFound {
+		t.Fatalf("repeated purchase-line DELETE=%d, want 404", deletedLineRetry.StatusCode)
+	}
+	deletedLineRetry.Body.Close()
 	updated := do(t, http.MethodPut, base+"/purchases/"+purchase.ID, `{"supplierInvoiceNumber":"SUP-1002","expectedDate":"2026-12-22","notes":"updated"}`, jsonHdr)
 	if updated.StatusCode != http.StatusOK {
 		t.Fatalf("purchase update status=%d", updated.StatusCode)
 	}
 	updated.Body.Close()
+	updatedRetry := do(t, http.MethodPut, base+"/purchases/"+purchase.ID, `{"supplierInvoiceNumber":"SUP-1002","expectedDate":"2026-12-22","notes":"updated"}`, jsonHdr)
+	if updatedRetry.StatusCode != http.StatusOK {
+		t.Fatalf("identical purchase PUT retry=%d", updatedRetry.StatusCode)
+	}
+	updatedRetry.Body.Close()
 	ordered := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/status", `{"status":"ordered"}`, jsonHdr)
 	if ordered.StatusCode != http.StatusOK {
 		t.Fatalf("order status=%d", ordered.StatusCode)

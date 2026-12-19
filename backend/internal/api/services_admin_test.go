@@ -34,6 +34,11 @@ func TestCatalogueAdministrationCreateServiceAndCategoriesHTTP(t *testing.T) {
 	if updatedResponse.StatusCode != http.StatusOK || updated.Label != "Updated category" || updated.Key != "new-category" {
 		t.Fatalf("update category status=%d category=%+v", updatedResponse.StatusCode, updated)
 	}
+	updatedRetry := do(t, "PUT", api+"/services/categories/new-category", `{"label":"Updated category","sortOrder":21}`, jsonHdr)
+	if updatedRetry.StatusCode != http.StatusOK {
+		t.Fatalf("identical category PUT retry=%d", updatedRetry.StatusCode)
+	}
+	updatedRetry.Body.Close()
 	inUse := do(t, "DELETE", api+"/services/categories/new-category", "", nil)
 	if inUse.StatusCode != http.StatusConflict {
 		t.Fatalf("in-use category delete status=%d, want 409", inUse.StatusCode)
@@ -44,4 +49,9 @@ func TestCatalogueAdministrationCreateServiceAndCategoriesHTTP(t *testing.T) {
 	if unusedDelete.StatusCode != http.StatusOK {
 		t.Fatalf("unused category delete status=%d, want 200", unusedDelete.StatusCode)
 	}
+	unusedDeleteRetry := do(t, "DELETE", api+"/services/categories/unused", "", nil)
+	if unusedDeleteRetry.StatusCode != http.StatusNotFound {
+		t.Fatalf("repeated category DELETE=%d, want 404", unusedDeleteRetry.StatusCode)
+	}
+	unusedDeleteRetry.Body.Close()
 }

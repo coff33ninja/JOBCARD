@@ -64,6 +64,11 @@ func TestContractLifecycleEndpoints(t *testing.T) {
 	if updated.AmountCents != 25000 || updated.Title != "Monthly support plus" {
 		t.Fatalf("updated contract = %+v", updated)
 	}
+	updateRetry := do(t, http.MethodPut, base+"/contracts/"+contract.ID, `{"clientId":"`+client.ID+`","title":"Monthly support plus","status":"active","startDate":"2026-09-01","billingCycle":"monthly","billingDay":1,"amountCents":25000,"description":"Updated scope"}`, jsonHdr)
+	if updateRetry.StatusCode != http.StatusOK {
+		t.Fatalf("identical contract PUT retry=%d", updateRetry.StatusCode)
+	}
+	updateRetry.Body.Close()
 
 	pause := do(t, http.MethodPost, base+"/contracts/"+contract.ID+"/status", `{"status":"paused"}`, jsonHdr)
 	if pause.StatusCode != http.StatusOK {

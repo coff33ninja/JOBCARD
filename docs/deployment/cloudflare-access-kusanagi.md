@@ -144,10 +144,10 @@ The broad Worker route intercepted the homepage before the request reached the t
 
 ## Current KUSANAGI process and data isolation
 
-The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v41-final.exe. The effective command-line shape is:
+The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v42.exe. The effective command-line shape is:
 
 ```powershell
-& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v41-final.exe" --addr 127.0.0.1:8080 `
+& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v42.exe" --addr 127.0.0.1:8080 `
   --data-dir "$env:LOCALAPPDATA\JobCard-Experiments\Data" `
   --clients-dir "$env:LOCALAPPDATA\JobCard-Experiments\Clients" `
   --templates-dir "$env:LOCALAPPDATA\JobCard-Experiments\Templates" `
@@ -160,7 +160,7 @@ The Startup-folder shortcut is:
 
 This starts the server in the interactive Windows user session. It is not a Windows service. If the user logs out or the process exits, the origin can become unavailable even while the Cloudflare Tunnel reports healthy. Confirm the shortcut target and arguments before changing it.
 
-The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to jobcard-v41-final.exe in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
+The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to jobcard-v42.exe in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
 
 Experimental directories:
 
@@ -316,4 +316,17 @@ Related decision: [ADR-0001: Cloudflare Access and loopback hosting](../adr/0001
 - Contract document uploads were also changed to return the existing verified document for identical contract/kind/content retries. The existing private-path, byte-integrity and range-download protections remain in place. Authenticated Cloudflare acceptance returned 201 for the first upload and 200 with the same document ID doc-c59ac80f7ae8486f0b4072b2 for the identical retry; SQLite contains exactly one matching contract/kind/content record.
 - Final validation after the contract-document deduplication and v41 append-ledger changes passed: go test -count=1 ./..., go vet ./..., bun run typecheck, bun test (104 passed, 0 failed), docs/api/docs.test.ts and git diff --check. The current rebuilt v41-final executable was built after this validation. The v41-final executable's --check-integrity scan reported zero findings; SQLite integrity_check returned ok and foreign_key_check returned no violations. The executable was rebuilt and restarted again after lifecycle retry fixes; the live listener is PID 16632 and the final binary hash above matches the running path.
 
-- The first-pass write-route classification and remaining lifecycle retry work are documented in docs/security/api-write-idempotency-audit.md. Core and HTTP tests cover contract status, document archive/restore timestamps, document status, purchase status, shipment/parcel status, stock-reservation status, supplier-return status, return-dispatch status, approval single-use guards and quotation replacement retries. The full write-route inventory reconciles all 83 POST/PUT/DELETE routes in server.go with zero missing or extra routes. Remaining work is API-level replay coverage for client/supplier/courier/courier-service/catalogue archive/restore and supplier-invoice void/reconciliation where only core tests exist, plus replacement-style PUT/DELETE audit/history checks.
+- The complete write-route classification and replay contract are documented in docs/security/api-write-idempotency-audit.md. All 83 POST/PUT/DELETE routes in server.go reconcile with zero missing or extra entries. HTTP tests cover high-risk create/append/upload/state/lifecycle operations, including client/supplier/courier/catalogue archive/restore, contract/document/purchase/shipment/parcel/reservation/return/dispatch status, supplier invoice void/reconciliation, issue/quotation conversion/replacement, approval guards and credit-note linking. Identical audited PUT updates short-circuit before duplicate audit/history rows; repeated archive/restore preserves timestamps; repeated DELETE returns not-found without a second mutation. No known duplicate-resource, duplicate-audit or duplicate-side-effect gaps remain in the current route inventory.
+
+
+## 2026-12-19 v42 replacement-update retry deployment
+
+- Rebuilt executable: %LOCALAPPDATA%\JobCard-Experiments\jobcard-v42.exe, 27,634,688 bytes.
+- SHA-256: AB980E2D76B5B9BEF3FC0069C56AC4D4BA00A53851AFDEC4869D9ECFFBBC9356.
+- The Startup shortcut now targets v42; its existing arguments, working directory, experimental data/clients/templates paths, trusted host and loopback listener were preserved.
+- The v42 process is running as PID 14252 on 127.0.0.1:8080; local health returned HTTP 200.
+- The application integrity scan reported zero findings; SQLite integrity_check returned ok, and foreign_key_check returned no rows.
+- Full go test -count=1 ./..., go vet ./..., bun run typecheck, all 104 frontend tests, API documentation tests and git diff --check passed after the replacement-update changes.
+- Identical normalized PUT payloads now short-circuit for contracts, suppliers, couriers, courier services, purchases, purchase lines, catalogue services and catalogue categories. Same-state supplier/courier/courier-service archive and restore operations preserve their original timestamps.
+- Authenticated Cloudflare EGO Browser acceptance fetched contract-844449258861, changed its notes once, then repeated the exact same PUT. Both requests returned HTTP 200 and the same updatedAt (2026-12-19T11:26:14Z). Database verification found exactly one contract_updated audit row for that contract, proving the retry did not append a duplicate event.
+- Cloudflare Tunnel and ingress configuration were not changed. The separate production profile was not opened or modified.

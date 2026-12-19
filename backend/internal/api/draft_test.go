@@ -58,6 +58,11 @@ func TestDocumentDiscountsHTTPCreateUpdateAndValidation(t *testing.T) {
 	if updated.DocumentDiscountBasisPoints != 2000 || updated.DocumentDiscountCents != 2600 || updated.DiscountCents != 4600 || updated.TotalCents != 10400+domain.Round(10400*settings.TaxRate) {
 		t.Fatalf("updated discount response: %+v", updated)
 	}
+	updatedRetry := do(t, http.MethodPut, base+"/documents/"+created.ID, `{"documentDiscountBasisPoints":2000}`, jsonHdr)
+	if updatedRetry.StatusCode != http.StatusOK {
+		t.Fatalf("identical draft PUT retry=%d", updatedRetry.StatusCode)
+	}
+	updatedRetry.Body.Close()
 	invalidResponse := do(t, http.MethodPut, base+"/documents/"+created.ID, `{"documentDiscountBasisPoints":10001}`, jsonHdr)
 	if invalidResponse.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid discount status %d, want 400", invalidResponse.StatusCode)

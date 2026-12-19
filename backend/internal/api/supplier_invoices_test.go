@@ -186,4 +186,9 @@ func TestSupplierInvoiceCanBeVoidedOnlyBeforePayment(t *testing.T) {
 		t.Fatalf("void unpaid invoice status=%d", voided.StatusCode)
 	}
 	voided.Body.Close()
+	voidedRetry := do(t, http.MethodPost, base+"/supplier-invoices/"+invoice.ID+"/void", `{"reason":"Duplicate entry"}`, jsonHdr)
+	if voidedRetry.StatusCode != http.StatusOK {
+		t.Fatalf("same-reason supplier invoice void retry=%d", voidedRetry.StatusCode)
+	}
+	voidedRetry.Body.Close()
 }

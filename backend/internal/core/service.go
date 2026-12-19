@@ -77,6 +77,11 @@ func (o Opt[T]) Or(def T) T {
 
 // ---------- service ----------
 
+func sameOptionalValue[T comparable](a, b *T) bool {
+	if a == nil || b == nil { return a == nil && b == nil }
+	return *a == *b
+}
+
 type Service struct {
 	DB         *sql.DB
 	Today      func() string

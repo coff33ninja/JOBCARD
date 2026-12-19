@@ -361,6 +361,10 @@ func TestCatalogueAdministrationPreservesSnapshotsAndAuditsPriceChanges(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	updatedRetry, err := s.UpdateCatalogueService(service.ID, input)
+	if err != nil || updatedRetry.UpdatedAt != updated.UpdatedAt {
+		t.Fatalf("identical catalogue update changed timestamp: first=%+v retry=%+v err=%v", updated, updatedRetry, err)
+	}
 	if updated.PriceCents == nil || *updated.PriceCents != newPrice {
 		t.Fatalf("price not updated: %+v", updated)
 	}

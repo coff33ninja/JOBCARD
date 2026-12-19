@@ -310,6 +310,9 @@ func TestServiceCategoryAdministrationRenamesAndProtectsInUseDelete(t *testing.T
 	if err != nil || updated.Label != "Field service" || updated.Key != "field" {
 		t.Fatalf("updated category=%+v err=%v", updated, err)
 	}
+	if _, err := s.UpdateServiceCategory(created.Key, ServiceCategoryUpdateInput{Label: "Field service", SortOrder: 4}); err != nil {
+		t.Fatalf("identical category update retry: %v", err)
+	}
 	if err := s.DeleteServiceCategory("remote"); err == nil || err.(*AppError).Code != "CATEGORY_IN_USE" {
 		t.Fatalf("in-use delete error = %v", err)
 	}

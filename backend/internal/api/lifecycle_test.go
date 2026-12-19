@@ -96,6 +96,11 @@ func TestDocumentLifecycleThroughAPI(t *testing.T) {
 	if deleteResponse.StatusCode != http.StatusOK {
 		t.Fatalf("delete confirmed draft: status %d", deleteResponse.StatusCode)
 	}
+	deleteRetry := do(t, http.MethodDelete, base+"/documents/"+archivedDraft, `{"confirm":true}`, jsonHdr)
+	if deleteRetry.StatusCode != http.StatusNotFound {
+		t.Fatalf("repeated draft DELETE=%d, want 404", deleteRetry.StatusCode)
+	}
+	deleteRetry.Body.Close()
 
 	statusQuote := create("Status retry")
 	issue(statusQuote)

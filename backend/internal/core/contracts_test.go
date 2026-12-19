@@ -53,6 +53,14 @@ func TestContractLifecycleAndAudit(t *testing.T) {
 	if updated.AmountCents != 25000 {
 		t.Fatalf("contract amount was not updated: %d", updated.AmountCents)
 	}
+	updatedRetry, err := s.UpdateContract(contract.ID, ContractInput{
+		ClientID: client.ID, Title: contract.Title, Status: contract.Status, StartDate: contract.StartDate,
+		EndDate: contract.EndDate, BillingCycle: contract.BillingCycle, BillingDay: contract.BillingDay,
+		AmountCents: contract.AmountCents, Description: contract.Description, Notes: contract.Notes,
+	})
+	if err != nil || updatedRetry.UpdatedAt != updated.UpdatedAt {
+		t.Fatalf("identical contract update changed timestamp: first=%+v retry=%+v err=%v", updated, updatedRetry, err)
+	}
 
 	for _, status := range []string{"paused", "active", "ended"} {
 		updated, err = s.SetContractStatus(contract.ID, status)

@@ -274,6 +274,16 @@ func (s *Service) UpdateSupplier(id string, input SupplierInput) (Supplier, erro
 	if archived.Valid {
 		return Supplier{}, appErr(http.StatusConflict, "SUPPLIER_ARCHIVED", "Restore the supplier before editing it")
 	}
+	current, err := scanSupplier(tx.QueryRow("SELECT id,name,contact_person,phone,email,website,account_number,vat_number,address,payment_terms_days,lead_time_days,notes,archived_at,created_at,updated_at FROM suppliers WHERE id=?", id))
+	if err != nil {
+		return Supplier{}, err
+	}
+	if current.Name == in.Name && current.ContactPerson == in.ContactPerson && current.Phone == in.Phone && current.Email == in.Email && current.Website == in.Website && current.AccountNumber == in.AccountNumber && current.VATNumber == in.VATNumber && current.Address == in.Address && current.PaymentTermsDays == in.PaymentTermsDays && current.LeadTimeDays == in.LeadTimeDays && current.Notes == in.Notes {
+		if err := tx.Commit(); err != nil {
+			return Supplier{}, err
+		}
+		return current, nil
+	}
 	if err := ensureUniqueName(tx, "suppliers", in.Name, id); err != nil {
 		return Supplier{}, err
 	}
@@ -305,6 +315,12 @@ func (s *Service) SetSupplierArchived(id string, archived bool) (Supplier, error
 	} else if err != nil {
 		return Supplier{}, err
 	}
+	if current.Valid == archived {
+		if err := tx.Commit(); err != nil {
+			return Supplier{}, err
+		}
+		return s.GetSupplier(id)
+	}
 	now := nowISO()
 	var value any
 	action := "supplier_restored"
@@ -315,12 +331,6 @@ func (s *Service) SetSupplierArchived(id string, archived bool) (Supplier, error
 	_, err = tx.Exec("UPDATE suppliers SET archived_at=?,updated_at=? WHERE id=?", value, now, id)
 	if err != nil {
 		return Supplier{}, err
-	}
-	if current.Valid == archived {
-		if err := tx.Commit(); err != nil {
-			return Supplier{}, err
-		}
-		return s.GetSupplier(id)
 	}
 	if _, err = tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", action, id, `{}`); err != nil {
 		return Supplier{}, err
@@ -422,6 +432,16 @@ func (s *Service) UpdateCourier(id string, input CourierInput) (Courier, error) 
 	if archived.Valid {
 		return Courier{}, appErr(http.StatusConflict, "COURIER_ARCHIVED", "Restore the courier before editing it")
 	}
+	current, err := scanCourier(tx.QueryRow("SELECT id,name,phone,email,account_number,tracking_url,notes,archived_at,created_at,updated_at FROM couriers WHERE id=?", id))
+	if err != nil {
+		return Courier{}, err
+	}
+	if current.Name == in.Name && current.Phone == in.Phone && current.Email == in.Email && current.AccountNumber == in.AccountNumber && current.TrackingURL == in.TrackingURL && current.Notes == in.Notes {
+		if err := tx.Commit(); err != nil {
+			return Courier{}, err
+		}
+		return current, nil
+	}
 	if err := ensureUniqueName(tx, "couriers", in.Name, id); err != nil {
 		return Courier{}, err
 	}
@@ -452,6 +472,12 @@ func (s *Service) SetCourierArchived(id string, archived bool) (Courier, error) 
 	} else if err != nil {
 		return Courier{}, err
 	}
+	if current.Valid == archived {
+		if err := tx.Commit(); err != nil {
+			return Courier{}, err
+		}
+		return s.GetCourier(id)
+	}
 	now := nowISO()
 	var value any
 	action := "courier_restored"
@@ -461,12 +487,6 @@ func (s *Service) SetCourierArchived(id string, archived bool) (Courier, error) 
 	}
 	if _, err = tx.Exec("UPDATE couriers SET archived_at=?,updated_at=? WHERE id=?", value, now, id); err != nil {
 		return Courier{}, err
-	}
-	if current.Valid == archived {
-		if err := tx.Commit(); err != nil {
-			return Courier{}, err
-		}
-		return s.GetCourier(id)
 	}
 	if _, err = tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", action, id, `{}`); err != nil {
 		return Courier{}, err
@@ -594,19 +614,19 @@ func (s *Service) UpdateCourierService(id string, input CourierServiceInput) (Co
 		return CourierService{}, err
 	}
 	defer tx.Rollback()
-	var courierID string
-	var courierArchived, serviceArchived sql.NullString
-	err = tx.QueryRow(`SELECT s.courier_id,c.archived_at,s.archived_at FROM courier_services s JOIN couriers c ON c.id=s.courier_id WHERE s.id=?`, id).Scan(&courierID, &courierArchived, &serviceArchived)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CourierService{}, notFound("Courier service", id)
-	}
+	current, err := scanCourierService(tx.QueryRow("SELECT id,courier_id,name,pricing_model,base_cents,per_kg_cents,per_km_cents,minimum_cents,free_over_cents,fuel_surcharge_percent,zone,notes,archived_at,created_at,updated_at FROM courier_services WHERE id=?", id))
 	if err != nil {
+		return CourierService{}, err
+	}
+	courierID := current.CourierID
+	var courierArchived sql.NullString
+	if err := tx.QueryRow("SELECT archived_at FROM couriers WHERE id=?", courierID).Scan(&courierArchived); err != nil {
 		return CourierService{}, err
 	}
 	if courierArchived.Valid {
 		return CourierService{}, appErr(http.StatusConflict, "COURIER_ARCHIVED", "Restore the courier before editing its services")
 	}
-	if serviceArchived.Valid {
+	if current.ArchivedAt != nil {
 		return CourierService{}, appErr(http.StatusConflict, "COURIER_SERVICE_ARCHIVED", "Restore the courier service before editing it")
 	}
 	var duplicate int
@@ -615,6 +635,12 @@ func (s *Service) UpdateCourierService(id string, input CourierServiceInput) (Co
 	}
 	if duplicate > 0 {
 		return CourierService{}, appErr(http.StatusConflict, "NAME_ALREADY_EXISTS", "This courier already has a service with that name")
+	}
+	if current.Name == in.Name && current.PricingModel == in.PricingModel && current.BaseCents == in.BaseCents && current.PerKGCents == in.PerKGCents && current.PerKMCents == in.PerKMCents && current.MinimumCents == in.MinimumCents && sameOptionalValue(current.FreeOverCents, in.FreeOverCents) && current.FuelSurchargePercent == in.FuelSurchargePercent && current.Zone == in.Zone && current.Notes == in.Notes {
+		if err := tx.Commit(); err != nil {
+			return CourierService{}, err
+		}
+		return current, nil
 	}
 	now := nowISO()
 	_, err = tx.Exec(`UPDATE courier_services SET name=?,pricing_model=?,base_cents=?,per_kg_cents=?,per_km_cents=?,minimum_cents=?,free_over_cents=?,fuel_surcharge_percent=?,zone=?,notes=?,updated_at=? WHERE id=?`,
@@ -644,6 +670,12 @@ func (s *Service) SetCourierServiceArchived(id string, archived bool) (CourierSe
 	} else if err != nil {
 		return CourierService{}, err
 	}
+	if current.Valid == archived {
+		if err := tx.Commit(); err != nil {
+			return CourierService{}, err
+		}
+		return s.GetCourierService(id)
+	}
 	now := nowISO()
 	var value any
 	action := "courier_service_restored"
@@ -653,12 +685,6 @@ func (s *Service) SetCourierServiceArchived(id string, archived bool) (CourierSe
 	}
 	if _, err := tx.Exec("UPDATE courier_services SET archived_at=?,updated_at=? WHERE id=?", value, now, id); err != nil {
 		return CourierService{}, err
-	}
-	if current.Valid == archived {
-		if err := tx.Commit(); err != nil {
-			return CourierService{}, err
-		}
-		return s.GetCourierService(id)
 	}
 	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", action, id, `{}`); err != nil {
 		return CourierService{}, err

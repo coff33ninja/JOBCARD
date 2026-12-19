@@ -227,6 +227,10 @@ func (s *Service) UpdateContract(id string, in ContractInput) (Contract, error) 
 	if current.ClientID != in.ClientID {
 		return Contract{}, appErr(http.StatusConflict, "CONTRACT_CLIENT_IMMUTABLE", "A contract cannot be moved to another client")
 	}
+	if current.Title == in.Title && sameOptionalValue(current.EndDate, in.EndDate) && current.BillingCycle == in.BillingCycle && sameOptionalValue(current.BillingDay, in.BillingDay) && current.AmountCents == in.AmountCents && current.Description == strings.TrimSpace(in.Description) && current.Notes == strings.TrimSpace(in.Notes) {
+		if err := tx.Commit(); err != nil { return Contract{}, err }
+		return current, nil
+	}
 	now := nowISO()
 	_, err = tx.Exec(`UPDATE contracts SET title=?,start_date=?,end_date=?,billing_cycle=?,billing_day=?,amount_cents=?,description=?,notes=?,updated_at=? WHERE id=?`,
 		in.Title, in.StartDate, in.EndDate, in.BillingCycle, in.BillingDay, in.AmountCents, strings.TrimSpace(in.Description), strings.TrimSpace(in.Notes), now, id)

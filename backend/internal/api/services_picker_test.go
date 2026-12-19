@@ -175,6 +175,11 @@ func TestCatalogueAdministrationHTTPUpdateArchiveAndRestore(t *testing.T) {
 	if updated.PriceCents == nil || *updated.PriceCents != newPrice {
 		t.Fatalf("updated price not returned: %+v", updated)
 	}
+	updatedRetry := do(t, "PUT", api+"/services/"+service.ID, string(body), jsonHdr)
+	if updatedRetry.StatusCode != http.StatusOK {
+		t.Fatalf("identical catalogue PUT retry=%d", updatedRetry.StatusCode)
+	}
+	updatedRetry.Body.Close()
 	var priceHistory []core.ServicePriceHistory
 	decodeBody(t, do(t, "GET", api+"/services/"+service.ID+"/price-history", "", nil), &priceHistory)
 	if len(priceHistory) != 2 || priceHistory[0].PriceCents == nil || *priceHistory[0].PriceCents != newPrice {
@@ -186,6 +191,11 @@ func TestCatalogueAdministrationHTTPUpdateArchiveAndRestore(t *testing.T) {
 	if archivedResponse.StatusCode != http.StatusOK || archived.Active {
 		t.Fatalf("archive response: status=%d service=%+v", archivedResponse.StatusCode, archived)
 	}
+	archiveRetry := do(t, "POST", api+"/services/"+service.ID+"/archive", "", nil)
+	if archiveRetry.StatusCode != http.StatusOK {
+		t.Fatalf("repeated catalogue archive=%d", archiveRetry.StatusCode)
+	}
+	archiveRetry.Body.Close()
 	var active []core.CatalogueService
 	decodeBody(t, do(t, "GET", api+"/services", "", nil), &active)
 	for _, row := range active {
@@ -199,4 +209,9 @@ func TestCatalogueAdministrationHTTPUpdateArchiveAndRestore(t *testing.T) {
 	if restoredResponse.StatusCode != http.StatusOK || !restored.Active {
 		t.Fatalf("restore response: status=%d service=%+v", restoredResponse.StatusCode, restored)
 	}
+	restoreRetry := do(t, "POST", api+"/services/"+service.ID+"/restore", "", nil)
+	if restoreRetry.StatusCode != http.StatusOK {
+		t.Fatalf("repeated catalogue restore=%d", restoreRetry.StatusCode)
+	}
+	restoreRetry.Body.Close()
 }

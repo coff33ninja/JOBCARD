@@ -309,6 +309,9 @@ func (s *Service) UpdatePurchase(id string, input PurchaseUpdateInput) (Purchase
 	if in.ExpectedDate != nil && (!domain.ValidDate(*in.ExpectedDate) || *in.ExpectedDate < current.OrderDate) {
 		return Purchase{}, invalid("Invalid expected date", map[string]string{"expectedDate": "Must be on or after order date"})
 	}
+	if current.SupplierInvoiceNumber == in.SupplierInvoiceNumber && sameOptionalValue(current.ExpectedDate, in.ExpectedDate) && current.Notes == in.Notes {
+		return current, nil
+	}
 	now := nowISO()
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -484,8 +487,10 @@ func (s *Service) UpdatePurchaseLine(purchaseID, lineID string, input PurchaseLi
 		return Purchase{}, err
 	}
 	defer tx.Rollback()
-	var actualPurchaseID, status string
-	err = tx.QueryRow(`SELECT pl.purchase_id,p.status FROM purchase_lines pl JOIN purchases p ON p.id=pl.purchase_id WHERE pl.id=?`, lineID).Scan(&actualPurchaseID, &status)
+	var actualPurchaseID, status, currentDescription, currentNotes string
+	var currentQuantity, currentMarkup, currentWeight int
+	var currentUnitCost int64
+	err = tx.QueryRow("SELECT pl.purchase_id,p.status,pl.description,pl.quantity_ordered,pl.unit_cost_cents,pl.markup_percent,pl.weight_grams,pl.notes FROM purchase_lines pl JOIN purchases p ON p.id=pl.purchase_id WHERE pl.id=?", lineID).Scan(&actualPurchaseID, &status, &currentDescription, &currentQuantity, &currentUnitCost, &currentMarkup, &currentWeight, &currentNotes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Purchase{}, notFound("Purchase line", lineID)
 	}
@@ -497,6 +502,16 @@ func (s *Service) UpdatePurchaseLine(purchaseID, lineID string, input PurchaseLi
 	}
 	if status != "draft" {
 		return Purchase{}, appErr(http.StatusConflict, "PURCHASE_NOT_EDITABLE", "Only draft purchase orders can be edited")
+	}
+	if currentDescription == line.Description && currentQuantity == line.Quantity && currentUnitCost == line.UnitCostCents && currentMarkup == line.MarkupPercent && currentWeight == line.WeightGrams && currentNotes == line.Notes {
+		value, err := getPurchase(tx, purchaseID)
+		if err != nil {
+			return Purchase{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Purchase{}, err
+		}
+		return value, nil
 	}
 	if _, err := tx.Exec(`UPDATE purchase_lines SET description=?,quantity_ordered=?,unit_cost_cents=?,markup_percent=?,weight_grams=?,notes=? WHERE id=?`, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.WeightGrams, line.Notes, lineID); err != nil {
 		return Purchase{}, err
