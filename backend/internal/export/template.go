@@ -162,14 +162,21 @@ func DefaultTemplate(docType string) ([]byte, error) {
 		x.right("{{tax_label}}", "{{tax}}", false)
 		x.right(totalLabel, "{{total}}", true)
 	}
+	paymentField := func(label, key string, keepWithNext bool) {
+		x.p(para{
+			runs:  []run{{text: label + ": ", bold: true}, {text: "{{" + key + "}}"}},
+			after: 40,
+			keep:  keepWithNext,
+		})
+	}
 	paymentDetails := func() {
 		x.heading("PAYMENT DETAILS")
-		f("Bank", "bank.name")
-		f("Account holder", "bank.holder")
-		f("Account number", "bank.account")
-		f("Branch code", "bank.branch")
-		f("Payment reference", "payment_reference")
-		f("Payment terms", "payment_terms")
+		paymentField("Bank", "bank.name", true)
+		paymentField("Account holder", "bank.holder", true)
+		paymentField("Account number", "bank.account", true)
+		paymentField("Branch code", "bank.branch", true)
+		paymentField("Payment reference", "payment_reference", true)
+		paymentField("Payment terms", "payment_terms", false)
 	}
 
 	switch docType {

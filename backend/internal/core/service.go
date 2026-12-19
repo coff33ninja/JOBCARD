@@ -78,7 +78,9 @@ func (o Opt[T]) Or(def T) T {
 // ---------- service ----------
 
 func sameOptionalValue[T comparable](a, b *T) bool {
-	if a == nil || b == nil { return a == nil && b == nil }
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
 	return *a == *b
 }
 
@@ -2201,9 +2203,17 @@ func (s *Service) ConvertQuotation(id string) (domain.Doc, error) {
 	inv := domain.Doc{
 		ID: newID("doc"), Type: "invoice", ClientID: q.ClientID, JobCardID: q.JobCardID, QuotationID: &qid,
 		Reference: q.Reference, Scope: q.Scope,
-		WorkItems: append([]domain.WorkItem{}, q.WorkItems...), Lines: append([]domain.Line{}, q.Lines...),
-		TaxCents: q.TaxCents, SubtotalCents: q.SubtotalCents, TotalCents: q.TotalCents,
-		Payments: []domain.Payment{}, Status: "draft", Terms: q.Terms, Notes: q.Notes,
+		WorkItems:          append([]domain.WorkItem{}, q.WorkItems...),
+		IntakeItems:        append([]domain.IntakeItem{}, q.IntakeItems...),
+		DiagnosticSections: append([]domain.DiagnosticSection{}, q.DiagnosticSections...),
+		Authorization:      q.Authorization,
+		Lines:              append([]domain.Line{}, q.Lines...),
+		TaxCents:           q.TaxCents, SubtotalCents: q.SubtotalCents, TotalCents: q.TotalCents,
+		DocumentDiscountBasisPoints: q.DocumentDiscountBasisPoints,
+		DocumentDiscountCents:       q.DocumentDiscountCents,
+		DiscountCents:               q.DiscountCents,
+		Payments:                    []domain.Payment{}, Status: "draft",
+		Terms: q.Terms, Exclusions: q.Exclusions, Turnaround: q.Turnaround, Notes: q.Notes,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := insertDoc(tx, &inv); err != nil {

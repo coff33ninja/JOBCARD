@@ -35,7 +35,7 @@ Older documents default to zero discounts. The built-in DOCX template now includ
 
 ## Required deposits
 
-The quotation `depositCents` field is a required-deposit target, not a payment receipt. It must be between zero and the final discounted document total. Changing lines or discounts cannot leave the required deposit above the recalculated total. Actual money received is recorded as an invoice payment after an invoice has been issued.
+The quotation `depositCents` field is a required-deposit target, not a payment receipt. It must be between zero and the final discounted document total. Changing lines or discounts cannot leave the required deposit above the recalculated total. Actual money received is recorded as an invoice payment after an invoice has been issued. Quotation-to-invoice conversion preserves the line and document discount calculations and the subtotal/tax/total snapshot, but deliberately leaves `depositCents` on the quotation only. A deposit received after invoice issue is recorded as a normal invoice payment.
 
 ## Validation
 

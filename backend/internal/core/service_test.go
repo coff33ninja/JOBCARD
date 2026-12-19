@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -702,10 +703,59 @@ func TestConvertQuotation(t *testing.T) {
 	q := draft(t, s, "quotation", c.ID, 12000)
 	_, err := s.ConvertQuotation(q.ID)
 	wantStatus(t, err, 409, "INVALID_STATE") // draft
-	s.IssueDocument(q.ID, "")
+
+	lines := []domain.Line{{Description: "E2E conversion service", Qty: 1, UnitPriceCents: 27500, DiscountBasisPoints: 500}}
+	documentDiscount := int64(200)
+	deposit := int64(5000)
+	workItems := []domain.WorkItem{{Title: "Remote diagnostic", Detail: "Completed test work"}}
+	intake := []domain.IntakeItem{{Label: "Device", Value: "Laptop"}}
+	diagnostics := []domain.DiagnosticSection{{Title: "Health audit", Status: "PASSED", Details: "All checks passed"}}
+	authorization := domain.Authorization{TechnicianSignature: "QA Technician", TechnicianDate: "2026-12-19", ClientSignature: "QA Client", ClientDate: "2026-12-19"}
+	terms, exclusions, turnaround, notes := "Payment due within 7 days", "No accidental damage", "Same day", "Conversion snapshot acceptance"
+	source, err := s.UpdateDraft(q.ID, DraftInput{
+		Lines:                       Opt[[]domain.Line]{Set: true, Val: &lines},
+		DocumentDiscountBasisPoints: Opt[int64]{Set: true, Val: &documentDiscount},
+		DepositCents:                Opt[int64]{Set: true, Val: &deposit},
+		WorkItems:                   Opt[[]domain.WorkItem]{Set: true, Val: &workItems},
+		IntakeItems:                 Opt[[]domain.IntakeItem]{Set: true, Val: &intake},
+		DiagnosticSections:          Opt[[]domain.DiagnosticSection]{Set: true, Val: &diagnostics},
+		Authorization:               Opt[domain.Authorization]{Set: true, Val: &authorization},
+		Terms:                       Opt[string]{Set: true, Val: &terms},
+		Exclusions:                  Opt[string]{Set: true, Val: &exclusions},
+		Turnaround:                  Opt[string]{Set: true, Val: &turnaround},
+		Notes:                       Opt[string]{Set: true, Val: &notes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.SubtotalCents != 27500 || source.DiscountCents != 1898 || source.DocumentDiscountCents != 523 || source.TotalCents != 25602 {
+		t.Fatalf("source quotation totals do not match expected discount calculation: %+v", source)
+	}
+	if _, err := s.IssueDocument(q.ID, ""); err != nil {
+		t.Fatal(err)
+	}
 	inv, err := s.ConvertQuotation(q.ID)
-	if err != nil || inv.Type != "invoice" || inv.Number != nil || inv.QuotationID == nil || *inv.QuotationID != q.ID || inv.TotalCents != 12000 {
-		t.Fatalf("convert %+v %v", inv, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Type != "invoice" || inv.Number != nil || inv.QuotationID == nil || *inv.QuotationID != q.ID || inv.Status != "draft" {
+		t.Fatalf("converted invoice identity/state = %+v", inv)
+	}
+	if inv.SubtotalCents != source.SubtotalCents || inv.TaxCents != source.TaxCents || inv.TotalCents != source.TotalCents ||
+		inv.DocumentDiscountBasisPoints != source.DocumentDiscountBasisPoints || inv.DocumentDiscountCents != source.DocumentDiscountCents || inv.DiscountCents != source.DiscountCents {
+		t.Fatalf("converted invoice lost financial snapshot: source=%+v invoice=%+v", source, inv)
+	}
+	if source.DepositCents == nil || *source.DepositCents != 5000 || inv.DepositCents != nil {
+		t.Fatalf("quotation-only deposit must not be copied into invoice: source=%v invoice=%v", source.DepositCents, inv.DepositCents)
+	}
+	if !reflect.DeepEqual(inv.Lines, source.Lines) || !reflect.DeepEqual(inv.WorkItems, source.WorkItems) ||
+		!reflect.DeepEqual(inv.IntakeItems, source.IntakeItems) || !reflect.DeepEqual(inv.DiagnosticSections, source.DiagnosticSections) ||
+		inv.Authorization != source.Authorization || inv.Terms != source.Terms || inv.Exclusions != source.Exclusions ||
+		inv.Turnaround != source.Turnaround || inv.Notes != source.Notes {
+		t.Fatalf("converted invoice lost quotation content snapshot: source=%+v invoice=%+v", source, inv)
+	}
+	if len(inv.Payments) != 0 || inv.IssueDate != nil || inv.DueDate != nil {
+		t.Fatalf("converted invoice inherited issued/payment state: %+v", inv)
 	}
 	after, _ := s.GetDocument(q.ID)
 	if after.Status != "converted" {

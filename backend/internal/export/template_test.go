@@ -261,6 +261,36 @@ func TestEnsureNeverOverwrites(t *testing.T) {
 	}
 }
 
+func TestPaymentDetailsSectionStaysTogether(t *testing.T) {
+	for _, docType := range []string{"quotation", "invoice"} {
+		tpl, err := DefaultTemplate(docType)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rendered, warnings, err := Render(tpl, sample(docType))
+		if err != nil || len(warnings) != 0 {
+			t.Fatalf("%s: render payment details template: %v %v", docType, err, warnings)
+		}
+		x := part(t, rendered, "word/document.xml")
+		start := strings.Index(x, "PAYMENT DETAILS")
+		if start < 0 {
+			t.Fatalf("%s: payment details heading missing", docType)
+		}
+		nextHeading := "TERMS &amp; CLIENT ACCEPTANCE"
+		if docType == "invoice" {
+			nextHeading = "TECHNICAL DIAGNOSTIC REPORT"
+		}
+		end := strings.Index(x[start:], nextHeading)
+		if end < 0 {
+			t.Fatalf("%s: next heading after payment details missing", docType)
+		}
+		section := x[start : start+end]
+		if got := strings.Count(section, "<w:keepNext"); got < 6 {
+			t.Fatalf("%s: payment details keep-with-next chain has %d paragraphs, want at least 6", docType, got)
+		}
+	}
+}
+
 func TestEmptyInvoiceSectionsUseReadableFallbacks(t *testing.T) {
 	tpl, err := DefaultTemplate("invoice")
 	if err != nil {

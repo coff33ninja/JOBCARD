@@ -41,7 +41,7 @@ The public purchase API was read-only during this acceptance. No records were cr
 
 ## Remaining work
 
-This is focused procurement-control accessibility evidence, not a full accessibility sign-off. Full screen-reader announcement review, non-text contrast, remaining popovers/editor controls, broader keyboard traversal, DOCX visual review and normal interactive-browser file-save confirmation remain open in TODO.md.
+This is focused procurement-control accessibility evidence, not a full accessibility sign-off. Full screen-reader announcement review, non-text contrast, remaining popovers/editor controls and broader keyboard traversal remain open. Job-card, quotation and invoice DOCX/PDF visual acceptance is now complete; normal interactive OS Save As confirmation remains open in TODO.md.
 
 
 ## Desktop viewport and extended keyboard traversal
@@ -64,4 +64,59 @@ The current v44 public UI was used to search the Register for the closed synthet
 - Word exported the same document to PDF: 196,493 bytes; SHA-256 B0C35671D5B8E6FA1D2ACD86FB6C6A0E399D54F219B52138014475740DE4A6A8. The PDF header is %PDF-1.7, the file ends with %%EOF, and its page tree contains exactly one /Page object. The rendered PDF import screenshot is C:\Temp\JOBCARD-E2E-20261219\JC-2026-001-pdf-review.png.
 - Visual review found the section hierarchy, separators, bullets, sign-off and empty-section fallbacks visible on one page, with no clipped or overlapping content.
 
-Word's PDF-to-document import reports two pages because its reflowed editable representation adds a trailing page; the exported PDF itself has one page object. This is not treated as a two-page PDF. The native operating-system Save As confirmation dialog remains untested: EGO's browser download event and explicit saveAs path were verified instead. Quotation and invoice export visual samples remain open.
+Word's PDF-to-document import reports two pages because its reflowed editable representation adds a trailing page; the exported PDF itself has one page object. This is not treated as a two-page PDF. The native operating-system Save As confirmation dialog remains untested: EGO's browser download event and explicit saveAs path were verified instead. Quotation and invoice export visual samples were subsequently completed in the v47 acceptance section below.
+
+
+## 2026-12-19 v47 quotation conversion and export acceptance
+
+### Runtime and deployment
+
+- Experimental executable: `%LOCALAPPDATA%\JobCard-Experiments\jobcard-v47.exe`
+- Size: 19,673,088 bytes.
+- SHA-256: `21E7AC592A367AB2F5C3F15E8D953EAC04DC8DC54AF1C541BCCA677BEECBA1F4`.
+- Active process: PID 37740, interactive Session 1, owner `KUSANAGI\coff3`, listening on `127.0.0.1:8080`.
+- Startup shortcut: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JobCard Server.lnk` targets v47 and retains the existing arguments for the experimental Data, Clients and Templates paths, loopback binding and trusted host.
+- Rollback executable: `C:\Temp\jobcard-v46-pre-v47.exe`, SHA-256 `8A64998C7847D9303678E3320BFB47108706F4F3D9EFBCBB6071A1134FB0F5CC`.
+- Template backup: `C:\Temp\jobcard-pre-v45-templates-20261219.zip`, SHA-256 `E220E56943AA4422CA0E426B22A87BADFC8EEE26EF993699F943F9134DA88EF3`.
+- The existing Cloudflare Tunnel and ingress were not changed. The production profile was not opened or modified.
+- The test profile currently uses clearly synthetic JobCard QA Test Desk / Example Bank settings. Manual backup destination remains `C:\Temp\JobCard-UI-Backup-Acceptance-20261219`; automatic scheduling remains disabled.
+- The v47 application integrity scan reported zero findings. SQLite `integrity_check` returned `ok`; `foreign_key_check` returned no rows.
+- Word COM-backed PDF generation was verified with the application running in the interactive user session. Keep the export-capable application in Session 1; a non-interactive Session 0 launch does not provide the required interactive Word automation context.
+
+### Quotation-to-invoice conversion regression
+
+A synthetic quotation was created through the public UI/API path, issued, accepted, converted and the resulting invoice issued through the public EGO Browser UI:
+
+- Source quotation: `QUO-2026-004`
+- Resulting invoice: `INV-2026-003`
+- Gross subtotal: R275.00
+- Line discount: R13.75 (500 basis points)
+- Document discount: R5.23 (200 basis points)
+- Total discounts: R18.98
+- VAT: R0.00
+- Final invoice total: R256.02
+- The quotation retains its R50.00 required deposit. The invoice intentionally does not copy `depositCents`, because that field is quotation-only; money received after issue is recorded as an invoice payment.
+- Conversion preserves the line/document discount calculations, subtotal/tax/total, work items, intake, diagnostics, authorization, terms, exclusions, turnaround and notes.
+- Database verification confirmed the quote is `converted` with `deposit_cents=5000`; the invoice is `sent`, has `deposit_cents=NULL`, `subtotal_cents=27500`, `document_discount_basis_points=200`, `document_discount_cents=523`, `discount_cents=1898`, `tax_cents=0` and `total_cents=25602`.
+- The quotation creation idempotency key has exactly one ledger row.
+- `INV-2026-001` and `INV-2026-002` are retained as superseded synthetic artifacts from the pre-fix conversion iterations. Do not use them as financial acceptance samples. `INV-2026-003` is the validated sample.
+
+### Export artifacts and visual checks
+
+All exports below were downloaded through the public JobCard UI using the existing EGO Browser TaskSpace. DOCX packages passed ZIP CRC and XML parsing. PDFs have a valid PDF header and EOF marker; page-tree counts match the expected layout.
+
+| Document | DOCX size / SHA-256 | PDF size / SHA-256 | PDF pages |
+|---|---|---|---:|
+| `JC-2026-001` | 2,827 bytes / `616238F818528A399F2A37309F1018B7F77D0B4C2E0FDFD1F67A9C691567180A` | 206,933 bytes / `327DD4635BCD50D6AEAF34859BC87EBBA0C1B459A910F71B7EA223BBE0454C97` | 1 |
+| `QUO-2026-002` | 3,370 bytes / `3A3955F9DC73CBD43EEDFBA1BF151C6A30F8487D4C1430EC4B7C713830435033` | 221,246 bytes / `995D9FE058C882A8AD698ABF2A00428D743A3716EDEB19B77F13058E4F0AF3BF` | 2 |
+| `INV-2026-003` | 3,510 bytes / `D84D5180A62B3251DBF52927C28943411FDCB26139F6A176A1BF54CFD3DE6431` | 265,958 bytes / `D8824AF2AA42A2C18F45102FE57D07E39E5DF7056E477E5BED767E0C22860C09` | 2 |
+
+Word 16.0 visual screenshots are retained under `C:\Temp\JOBCARD-E2E-20261219`:
+
+- `JC-2026-001-v47-word-page-1.png`
+- `QUO-2026-002-v45-word-page-1.png` and `QUO-2026-002-v45-word-page-2.png`
+- `INV-2026-003-final-word-page-1.png` and `INV-2026-003-final-word-page-2.png`
+
+The job card fits on one page. The quotation and invoice use two pages; the Payment Details block stays together on one page. No clipped or overlapping content was observed. The invoice export shows the reconciled line/document discounts, current synthetic bank details, invoice payment reference and actual outstanding balance.
+
+The normal interactive OS Save As confirmation remains unverified. EGO's download event plus explicit `saveAs` successfully saved all three formats, but this bypasses the browser's native save prompt. The `window.print()` action did not produce a testable native dialog in the existing TaskSpace; no new browser profile or TaskSpace was created.

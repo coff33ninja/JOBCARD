@@ -373,3 +373,18 @@ The public Settings screen was exercised through the existing EGO Browser sessio
 - The installed v44 executable independently verified all 12 entries in this UI-generated archive. The archive remains in the separate test backup folder.
 
 This supplements the full CLI restore acceptance above. No production profile, production backup folder or Cloudflare Tunnel configuration was changed.
+
+
+## 2026-12-19 v47 experimental runtime
+
+- Executable: `%LOCALAPPDATA%\JobCard-Experiments\jobcard-v47.exe`
+- Size: 19,673,088 bytes
+- SHA-256: `21E7AC592A367AB2F5C3F15E8D953EAC04DC8DC54AF1C541BCCA677BEECBA1F4`
+- Active process: PID 37740, Session 1, owner `KUSANAGI\coff3`, listener `127.0.0.1:8080`.
+- Startup shortcut targets v47 and preserves the existing experimental profile arguments.
+- The existing Cloudflare Tunnel/ingress configuration was not changed. `ideagazm.dpdns.org` continues to reach the loopback listener. The production profile was not opened or modified.
+- The v46 rollback copy is `C:\Temp\jobcard-v46-pre-v47.exe` (SHA-256 `8A64998C7847D9303678E3320BFB47108706F4F3D9EFBCBB6071A1134FB0F5CC`).
+- The pre-v45 template backup is `C:\Temp\jobcard-pre-v45-templates-20261219.zip` (SHA-256 `E220E56943AA4422CA0E426B22A87BADFC8EEE26EF993699F943F9134DA88EF3`).
+- Word COM PDF generation was verified with the app running in the interactive user session. Keep the export-capable application in Session 1; a non-interactive Session 0 launch does not provide the required interactive Word automation context.
+- The v47 integrity scan reported zero findings; SQLite integrity_check returned `ok` and foreign_key_check returned no rows.
+- The experimental profile currently has synthetic QA business and bank settings for export testing. Manual backup destination is `C:\Temp\JobCard-UI-Backup-Acceptance-20261219`; automatic backup scheduling remains disabled.
