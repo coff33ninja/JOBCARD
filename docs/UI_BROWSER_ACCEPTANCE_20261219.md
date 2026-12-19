@@ -173,6 +173,21 @@ The v49 test-data backup was created and verified, then restored to an isolated 
 
 The temporary Vite source-test server and v50 candidate server were stopped after acceptance. The running v49 executable remains on port 8080; the v50 candidate has not been deployed. Cloudflare Tunnel configuration was not changed. Human visual sign-off, full screen-reader acceptance, broader keyboard traversal beyond the navigation disclosures, and remaining per-control action/validation/loading/failure checks remain open.
 
+### v49 register filters and cancellation prompt UI acceptance (2026-12-19)
+
+The live v49 Register loaded 11 synthetic documents. Read-only filter acceptance:
+- Searching for ZZZ-NO-MATCH-20261219 returned 0 of 11 documents and the explicit empty state “No matching documents found”; clearing search restored all 11.
+- Filtering client E2E Refund UI 20261219 returned 1 of 11 documents, INV-2026-004. Adding status Partially Paid retained that same invoice; clearing both filters restored 11 of 11.
+
+The invoice cancellation prompt was opened on unpaid synthetic invoice INV-2026-001 without submitting a cancellation:
+- The dialog clearly states cancellation is permanent and the reason will be retained in audit history.
+- The reason textarea is required and capped at 1,000 characters.
+- Empty submission was blocked by required-field validation. Whitespace-only submission left the dialog open because the submit handler trims and rejects blank reasons.
+- A valid 87-character reason passed form validation; the modal Cancel action then closed the dialog without submitting. INV-2026-001 remained Sent.
+- No cancellation or audit event was created by this UI check.
+
+No fully paid invoice exists in the current 11-document synthetic dataset, so the paid-invoice cancellation UI case was not fabricated for this pass. The existing backend paid-invoice restriction remains covered by the prior API/Go acceptance. Other destructive-action prompts across contracts, purchases and stock-return workflows remain part of the broader audit.
+
 ### v49 inventory required-field rejection (2026-12-19)
 
 On the Inventory screen, attempted to submit a completely blank new-purchase stock intake. The browser identified Supplier or shop, Item description and Unit cost as invalid required fields (Quantity retained its default value of 1). Submission was blocked by native constraint validation: the invalid controls remained focused/identifiable, no fetch/API request was issued, and no stock record was created. This confirms the invalid-submit path does not reach the server. The browser uses native required-field feedback here rather than a custom role=alert message; this distinction remains part of the broader validation/assistive-technology review.
