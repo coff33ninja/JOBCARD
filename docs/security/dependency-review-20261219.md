@@ -64,7 +64,7 @@ Validation using the isolated Bun 1.5.0 binary:
 
 ## Remaining limitations
 
-- A pinned GitHub Actions workflow now runs the Bun/Go audits, tests and two-build hash comparison. actionlint v1.7.12 validates the workflow locally. The first remote GitHub Actions run is still pending.
+- A pinned GitHub Actions workflow now runs the Bun/Go audits, tests and two-build hash comparison. actionlint v1.7.12 validates the workflow locally. The first GitHub-hosted Actions run passed on 2026-12-19 for commit 60418bc63dd4e9b8aeb9361497bfbb3fb2638027 (run ID 50503523582). Its single Windows job and every step succeeded, including pinned actionlint, frozen dependency install/audit, TypeScript, 106 frontend tests, API documentation tests, desktop build, Go tests/vet/govulncheck, and byte-for-byte reproducible executable builds.
 - The shared API factory still includes both MockApi and HttpApi code; changing that architecture requires a separate measured decision because tests and development mode rely on MockApi.
 - No production profile, Cloudflare Tunnel, DNS or Access policy was changed. The configured experimental v49 server was not replaced as part of this dependency review.
 
@@ -88,4 +88,4 @@ The patched toolchain built the desktop frontend and Windows executable without 
 - The configured v49 experimental server and Cloudflare Tunnel remained untouched.
 
 
-The new .github/workflows/ci.yml also runs pinned actionlint v1.7.12 before the test/build pipeline. Local actionlint validation completed with exit code 0. The first GitHub-hosted run remains the final acceptance gate for the CI item.
+The new .github/workflows/ci.yml also runs pinned actionlint v1.7.12 before the test/build pipeline. Local actionlint validation completed with exit code 0. GitHub-hosted run 50503523582 passed on commit 60418bc63dd4e9b8aeb9361497bfbb3fb2638027; all 18 pipeline steps and the job completed successfully.
