@@ -1,6 +1,24 @@
 # KUSANAGI remote browser deployment
 
-Latest verification: 2026-12-18. This document describes the deployed JobCard instance, not a generic production recipe. The dated 2026-12-18 recovery section at the end is the current source of truth.
+Latest verification: 2026-12-19. This document describes the deployed JobCard instance, not a generic production recipe. The 2026-12-19 current-process section below supersedes historical v44/v48 references; the dated 2026-12-18 recovery section remains the source for the Cloudflare routing repair.
+
+## Current process and test-data profile (2026-12-19)
+
+The current KUSANAGI process and Startup shortcut were checked directly on 2026-12-19:
+
+- Active executable: %LOCALAPPDATA%\JobCard-Experiments\jobcard-v49.exe.
+- Active process: PID 35116, interactive Windows Session 1.
+- Listener: 127.0.0.1:8080; local /api/v1/capabilities returned HTTP 200.
+- Startup shortcut: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JobCard Server.lnk, targeting the same v49 executable and preserving the experimental Data, Clients and Templates directories.
+- Effective arguments include --open=false --tray=false --trusted-hosts ideagazm.dpdns.org.
+- Data profile: %LOCALAPPDATA%\JobCard-Experiments. This is a synthetic QA dataset containing disposable test records, not an empty profile and not production business data.
+- Production profile remains separate at %APPDATA%\JobCard; production business folders under G:\My Drive\BUSINESS were not opened or modified during this work.
+- Anonymous HTTPS to the public hostname returned the expected HTTP 302 Cloudflare Access login redirect.
+- EGO Browser v49 acceptance on 2026-12-19 verified Client Directory create/edit/archive/restore, client and contract search/filter behavior, and the 390px New Client modal keyboard loop. This is focused browser acceptance, not full screen-reader or second-physical-client sign-off.
+- v50, v51, v52 and v53 were temporary build/test candidates under C:\Temp; none replaced the running v49 executable or Startup shortcut.
+- No Cloudflare Tunnel ingress, tunnel ID, DNS record, Access application or Access policy was changed during these tests.
+
+The 2026-12-18 tunnel repair remains in force: Cloudflare Access authenticates the hostname, cloudflared forwards to loopback, and JobCard accepts only the exact trusted public hostname. Preserve this setup unless a separately evidenced routing defect requires a change.
 
 ## Public address and sign-in
 

@@ -2,7 +2,8 @@
 
 Base path: `/api/v1`  
 Protocol: JSON over HTTP  
-Authentication: None (local single-user)  
+Authentication: None for the loopback single-user app; non-loopback listeners require API-only mode, a bearer token and TLS. Cloudflare Access is the external browser gate for the documented KUSANAGI tunnel deployment.
+
 Error shape: `{ "error": { "code": string, "message": string, "fields"?: Record<string, string> } }`
 
 ## Type Glossary

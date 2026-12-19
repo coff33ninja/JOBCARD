@@ -1,6 +1,6 @@
 # JobCard
 
-JobCard is a single-user job card, quotation, and invoice manager for a sole-proprietor IT repair business in South Africa. It is designed to run locally on one machine and can use either:
+JobCard is a single-user operations app for a South African sole-proprietor IT repair business. It manages clients, job cards, quotations, invoices and payments, stock, suppliers, couriers, purchasing, contracts, exports, and backups. It is designed to run locally on one machine and can use either:
 
 - an in-memory mock API for UI development and demos, or
 - a native Go backend with SQLite persistence for real use. The Windows desktop EXE embeds the frontend and connects it to this backend.
@@ -57,7 +57,7 @@ This starts Vite on port 3000 and uses `MockApi`, which loads `seed/seed.json` i
 
 ## Architecture and design rules
 
-- Zero local storage for business data: all data flows through the `ApiClient` interface in [`src/api/client.ts`](src/api/client.ts).
+- Server-authoritative business records: normal client, document, inventory, procurement and contract records flow through the `ApiClient` interface in [`src/api/client.ts`](src/api/client.ts). The editor keeps a local recovery snapshot for unsaved drafts; the user can restore or discard it, and it is cleared after a successful save, revision or issue.
 - Strict integer-cent money model: values are stored and calculated as cents to avoid floating-point rounding errors.
 - Server-authoritative numbering: document numbers such as `INV-YYYY-NNN`, `QUO-YYYY-NNN`, and `JC-YYYY-NNN` are assigned by the backend when a document is issued and never changed after that.
 - Pure domain logic: totals, tax, status derivation, overdue calculations, stamps, and export capability decisions live under [`src/domain/`](src/domain/).
@@ -114,7 +114,7 @@ These files are intended to stay aligned with the backend contract.
 
 ## Go backend (`backend/`)
 
-The Go project is a single binary that exposes the JobCard HTTP API under `/api/v1` and stores data in SQLite. On Windows, build the tray version from the repository root with either script:
+The Go project is a single binary that exposes the JobCard HTTP API under `/api/v1` and stores data in SQLite. The module pins Go toolchain `go1.27.5` in backend/go.mod; use that patched toolchain for builds and security scans. On Windows, build the tray version from the repository root with either script:
 
 ```powershell
 .\scripts\build.ps1
@@ -260,13 +260,13 @@ npm run dev
 
 This gives you the UI, the real backend, SQLite storage, export templates, and the same API contract the frontend is built against.
 
-## Current remote browser deployment (KUSANAGI, verified 2026-12-18)
+## Current remote browser deployment (KUSANAGI, verified 2026-12-19)
 
-**The JobCard browser UI is reachable through Cloudflare Access at [https://ideagazm.dpdns.org/](https://ideagazm.dpdns.org/).** The authenticated public page, frontend assets, dashboard API, and the Worker's metadata endpoints were verified successfully on 2026-12-18.
+**The JobCard browser UI is reachable through Cloudflare Access at [https://ideagazm.dpdns.org/](https://ideagazm.dpdns.org/).** The public UI, frontend assets and dashboard API were verified on 2026-12-18. On 2026-12-19, EGO Browser also verified the deployed v49 Client Directory create/edit/archive/restore flow, client and contract filters, and a 390px client-modal keyboard walkthrough.
 
 The request path is: browser → Cloudflare Access (email one-time PIN) → Cloudflare Tunnel → `http://127.0.0.1:8080` on KUSANAGI → JobCard. JobCard remains bound to loopback and accepts the exact public hostname using `--trusted-hosts ideagazm.dpdns.org`. The Tunnel ingress was not changed during the 2026-12-18 repair.
 
-The public instance currently uses an **empty experimental data profile**, not production business records. The production database remains under `%APPDATA%\JobCard`; its verified backup is `G:\My Drive\BUSINESS\Backups\JobCard-live-20261218.zip`. Do not switch the public instance to production data without a separately planned and backed-up cutover.
+The public instance uses the **synthetic JobCard-Experiments profile**, not production business records. It contains disposable QA clients, contracts and invoices created for acceptance tests; it is not an empty database. The active listener and Startup shortcut currently target `%LOCALAPPDATA%\JobCard-Experiments\jobcard-v49.exe` on `127.0.0.1:8080`. Later v50-v53 builds were temporary candidates and were not promoted. The production database remains under `%APPDATA%\JobCard`; its verified backup is `G:\My Drive\BUSINESS\Backups\JobCard-live-20261218.zip`. Do not switch the public instance to production data without a separately planned and backed-up cutover.
 
 - Deployment and troubleshooting runbook: [docs/deployment/cloudflare-access-kusanagi.md](docs/deployment/cloudflare-access-kusanagi.md)
 - Architecture decision: [ADR-0001: Cloudflare Access and loopback hosting](docs/adr/0001-cloudflare-access-loopback-hosting.md)
