@@ -359,3 +359,17 @@ The installed experimental executable was used for the complete backup/verify/re
 - All 5 non-database DataDir attachment files, both client files and all 4 template files matched their source SHA-256 hashes. No missing or extra files were found.
 
 The backup archive is retained at the path above as test evidence. The temporary restored copy was used only for comparison and integrity checks; it is not an active application profile.
+
+
+## 2026-12-19 Settings UI backup action acceptance
+
+The public Settings screen was exercised through the existing EGO Browser session against the v44 experimental profile.
+
+- The test profile's backup destination was set to C:\Temp\JobCard-UI-Backup-Acceptance-20261219, outside Data, Clients and Templates. Automatic scheduling remained disabled.
+- The Settings form's native required-field validation correctly prevented saving while the synthetic profile's required business/banking fields were blank. With clearly synthetic QA values entered, Save Settings returned the success status and GET /api/v1/settings returned the saved values. The original blank business/banking values were then restored through the same Settings API; the isolated backup destination was retained.
+- Create backup now completed through the Settings UI and announced "Backup created and verified successfully." GET /api/v1/backup/status returned HTTP 200, a new lastSuccessAt, retainedCount 1 and the generated archive name.
+- Archive: C:\Temp\JobCard-UI-Backup-Acceptance-20261219\jobcard-20261219-115544.270827900.zip (1,395,409 bytes).
+- SHA-256: 4203866D0C0741ADE1C36C8FBAF4A40507D4744A99D3CFC933ECCBB9549A63B2.
+- The installed v44 executable independently verified all 12 entries in this UI-generated archive. The archive remains in the separate test backup folder.
+
+This supplements the full CLI restore acceptance above. No production profile, production backup folder or Cloudflare Tunnel configuration was changed.
