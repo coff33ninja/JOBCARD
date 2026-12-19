@@ -80,7 +80,7 @@ func main() {
 	if *restorePath != "" {
 		result, err := backup.Restore(context.Background(), *restorePath, *restoreTo)
 		if err != nil {
-			fatalStartup(fmt.Sprintf("Restore failed: %v", err))
+			fatalStartupError("backup_restore_failed", "Backup restore failed. Check the selected archive and destination, then review jobcard.log.", err)
 		}
 		fmt.Printf("Backup restored and verified in %s\n", result.Destination)
 		fmt.Println("Restored folders:")
@@ -92,7 +92,7 @@ func main() {
 	if *verifyBackupPath != "" {
 		manifest, err := backup.Verify(context.Background(), *verifyBackupPath)
 		if err != nil {
-			fatalStartup(fmt.Sprintf("Backup verification failed: %v", err))
+			fatalStartupError("backup_verification_failed", "Backup verification failed. Check the selected archive and review jobcard.log.", err)
 		}
 		fmt.Printf("Backup verified: %d entries, created %s, database %s\n", len(manifest.Entries), manifest.CreatedAt.Format(time.RFC3339), manifest.Root.DatabasePath)
 		return
@@ -100,28 +100,31 @@ func main() {
 
 	configRoot, err := os.UserConfigDir()
 	if err != nil {
-		fatalStartup(fmt.Sprintf("Cannot find the user config directory: %v", err))
+		fatalStartupError("config_directory_unavailable", "Cannot find the user configuration directory.", err)
 	}
 	configPath := appConfigFile(configRoot)
 	if err := ensurePrivateDirectory(filepath.Dir(configPath)); err != nil {
-		fatalStartup(fmt.Sprintf("Cannot create the application settings directory: %v", err))
+		fatalStartupError("config_directory_create_failed", "Cannot create the application settings directory.", err)
 	}
 	logFile, err := os.OpenFile(filepath.Join(filepath.Dir(configPath), "jobcard.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		fatalStartup(fmt.Sprintf("Cannot open the application log: %v", err))
+		fatalStartupError("log_file_open_failed", "Cannot open the application log file.", err)
+	}
+	if err := logFile.Chmod(0o600); err != nil {
+		fatalStartupError("log_file_permissions_failed", "Cannot secure the application log file.", err)
 	}
 	log.SetOutput(logFile)
 	defer logFile.Close()
 
 	config, err := loadAppConfig(configPath, defaultAppConfig(configRoot))
 	if err != nil {
-		fatalStartup(fmt.Sprintf("Cannot load application settings: %v", err))
+		fatalStartupError("config_load_failed", "Cannot load JobCard settings.", err)
 	}
 	config = applyFolderOverrides(config, *dataDir, *clientsDir, *templatesDir)
 	*dataDir, *clientsDir, *templatesDir = config.DataDir, config.ClientsDir, config.TemplatesDir
 	if *checkIntegrity {
 		if _, err := os.Stat(filepath.Join(*dataDir, "jobcard.sqlite")); err != nil {
-			fatalStartup(fmt.Sprintf("Integrity scan requires an existing database: %v", err))
+			fatalStartupError("integrity_database_missing", "Integrity scan requires an existing database.", err)
 		}
 	}
 
@@ -135,11 +138,11 @@ func main() {
 	}
 
 	if err := core.EnsurePrivateDir(*clientsDir); err != nil {
-		fatalStartup(fmt.Sprintf("Cannot create the client files folder: %v", err))
+		fatalStartupError("client_folder_prepare_failed", "Cannot prepare the client files folder.", err)
 	}
 	svc, err := core.NewService(*dataDir, *clientsDir, today)
 	if err != nil {
-		fatalStartup(fmt.Sprintf("Cannot open the JobCard database: %v", err))
+		fatalStartupError("database_open_failed", "Cannot open the JobCard database.", err)
 	}
 	defer svc.Close()
 	if settings, settingsErr := svc.GetSettings(); settingsErr == nil && settings.BackupDirectory == "" {
@@ -151,7 +154,7 @@ func main() {
 	if *checkIntegrity {
 		report, err := svc.InspectIntegrity()
 		if err != nil {
-			fatalStartup(fmt.Sprintf("Integrity scan failed: %v", err))
+			fatalStartupError("integrity_scan_failed", "The database integrity scan could not complete.", err)
 		}
 		fmt.Println("Integrity scan complete:", len(report.Findings), "finding(s)")
 		for _, finding := range report.Findings {
@@ -166,15 +169,15 @@ func main() {
 
 	tpls := export.Templates{Dir: *templatesDir}
 	if created, err := tpls.Ensure(); err != nil {
-		fatalStartup(fmt.Sprintf("Cannot prepare the Word templates: %v", err))
+		fatalStartupError("templates_prepare_failed", "Cannot prepare the Word templates folder.", err)
 	} else if len(created) > 0 {
-		log.Printf("created default templates: %v", created)
+		log.Printf("event=default_templates_created count=%d", len(created))
 	}
 
 	if *backupPath != "" {
 		manifest, err := backup.Create(context.Background(), backup.Options{DB: svc.DB, DatabasePath: svc.DBPath, DataDir: svc.DataDir, ClientsDir: svc.ClientsDir, TemplatesDir: *templatesDir, OutputPath: *backupPath})
 		if err != nil {
-			fatalStartup(fmt.Sprintf("Backup failed: %v", err))
+			fatalStartupError("backup_create_failed", "Backup could not be completed. Review jobcard.log and available disk space.", err)
 		}
 		fmt.Printf("Backup created: %s (%d entries)\n", *backupPath, len(manifest.Entries))
 		return
@@ -183,31 +186,34 @@ func main() {
 	if *seedPath != "" {
 		seeded, err := svc.Seed(*seedPath)
 		if err != nil {
-			log.Fatalf("seed: %v", err)
+			logFailure("sample_data_seed_failed", err)
+			os.Exit(1)
 		}
 		if seeded {
-			log.Printf("seeded sample data from %s", *seedPath)
+			log.Printf("event=sample_data_seeded")
 		} else {
-			log.Printf("seed skipped: database already has data")
+			log.Printf("event=sample_data_seed_skipped reason=database_not_empty")
 		}
 	}
 
 	if *importServices != "" {
 		res, err := svc.ImportServiceCatalogue(*importServices)
 		if err != nil {
-			log.Fatalf("import services: %v", err)
+			logFailure("service_catalogue_import_failed", err)
+			os.Exit(1)
 		}
-		log.Printf("service catalogue imported from %s: %+v", *importServices, res)
+		log.Printf("event=service_catalogue_imported inserted=%d updated=%d unchanged=%d deactivated=%d price_changes=%d", res.Inserted, res.Updated, res.Unchanged, res.Deactivated, res.PriceChanges)
 		fmt.Printf("service catalogue: inserted=%d updated=%d unchanged=%d deactivated=%d priceChanges=%d\n",
 			res.Inserted, res.Updated, res.Unchanged, res.Deactivated, res.PriceChanges)
 		return
 	}
 
 	if *mcpMode {
-		log.Printf("JobCard MCP server on stdio | data: %s | clients: %s | templates: %s", *dataDir, *clientsDir, *templatesDir)
+		log.Printf("event=mcp_server_started transport=stdio")
 		srv := &mcp.Server{Svc: svc, Templates: tpls, Version: version}
 		if err := srv.Serve(os.Stdin, os.Stdout); err != nil {
-			log.Fatalf("mcp: %v", err)
+			logFailure("mcp_server_failed", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -237,11 +243,11 @@ func main() {
 	if *static == "" && !*apiOnly {
 		if extracted, err := extractBundledUI(); err == nil {
 			*static = extracted
-			log.Printf("using embedded frontend bundle from %s", *static)
+			log.Printf("event=embedded_frontend_extracted")
 		} else {
 			*static = findStaticDir()
 			if *static == "" && !*apiOnly {
-				log.Printf("no bundled frontend found: %v", err)
+				logFailure("embedded_frontend_extract_failed", err)
 			}
 		}
 	}
@@ -270,22 +276,22 @@ func main() {
 	}()
 
 	srv := &http.Server{Addr: *addr, Handler: (&api.Server{Svc: svc, Backup: backupManager, Templates: tpls, Static: *static, Loopback: loopback, TrustedHosts: trustedHosts, Token: *token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("JobCard API on %s | data: %s | clients: %s | templates: %s", apiURL(*addr, tlsEnabled), *dataDir, *clientsDir, *templatesDir)
+	log.Printf("event=http_server_starting listen_addr=%q tls=%t loopback=%t", *addr, tlsEnabled, loopback)
 	if *static != "" {
-		log.Printf("JobCard UI served from %s at %s", *static, uiURL)
+		log.Printf("event=frontend_served url=%q", uiURL)
 	} else {
-		log.Printf("JobCard has no browser UI to serve")
+		log.Printf("event=frontend_not_configured")
 	}
 
 	listener, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
-		fatalStartup(fmt.Sprintf("Cannot start the local JobCard server on %s: %v", srv.Addr, err))
+		fatalStartupError("http_listener_start_failed", "Cannot start the local JobCard server. Check whether the configured port is already in use.", err)
 	}
 	go serveHTTP(srv, listener, *tlsCert, *tlsKey)
 	if *openBrowser && *static != "" {
 		if err := openBrowserURL(uiURL); err != nil {
-			log.Printf("open browser: %v", err)
-			showTrayError("JobCard", fmt.Sprintf("Could not open the web UI. You can still open it from the tray menu.\n\n%s", err))
+			logFailure("browser_open_failed", err)
+			showTrayError("JobCard", "Could not open the web UI. You can still open it from the tray menu.")
 		}
 	}
 	if *showTray && runtime.GOOS == "windows" && !*apiOnly {
@@ -293,7 +299,7 @@ func main() {
 		if exiting {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if err := srv.Shutdown(ctx); err != nil {
-				log.Printf("HTTP server shutdown: %v", err)
+				logFailure("http_server_shutdown_failed", err)
 			}
 			cancel()
 			return
@@ -301,23 +307,24 @@ func main() {
 		if action.kind != "" {
 			restartConfig, err := applyTrayAction(action, config, configPath, srv, svc)
 			if err != nil {
-				log.Printf("apply tray action: %v", err)
-				showTrayError("JobCard settings", err.Error())
+				logFailure("tray_settings_apply_failed", err)
+				showTrayError("JobCard settings", "The selected folder setting could not be applied. Review jobcard.log.")
 				if restartErr := restartApplication(restartConfig); restartErr != nil {
-					log.Printf("restart JobCard: %v", restartErr)
-					showTrayError("JobCard", fmt.Sprintf("JobCard could not restart. Start it again manually.\n\n%s", restartErr))
+					logFailure("application_restart_failed", restartErr)
+					showTrayError("JobCard", "JobCard could not restart. Start it again manually and review jobcard.log.")
 				}
 				return
 			}
 			if err := restartApplication(restartConfig); err != nil {
-				log.Printf("restart JobCard: %v", err)
-				showTrayError("JobCard", fmt.Sprintf("Settings were saved, but JobCard could not restart. Start it again manually.\n\n%s", err))
+				logFailure("application_restart_failed", err)
+				showTrayError("JobCard", "Settings were saved, but JobCard could not restart. Start it again manually and review jobcard.log.")
 			}
 		}
 		return
 	}
 	if err := waitForShutdown(srv); err != nil {
-		log.Fatal(err)
+		logFailure("application_shutdown_failed", err)
+		fatalStartup("JobCard could not shut down cleanly. Review jobcard.log.")
 	}
 }
 
@@ -339,8 +346,20 @@ func validateNetworkConfig(addr, token, certFile, keyFile string, apiOnly bool) 
 	return nil
 }
 
+func logFailure(event string, err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("event=%s error_type=%T", event, err)
+}
+
+func fatalStartupError(event, message string, err error) {
+	logFailure(event, err)
+	fatalStartup(message)
+}
+
 func fatalStartup(message string) {
-	log.Print(message)
+	log.Printf("event=application_startup_failed message=%q", message)
 	showTrayError("JobCard could not start", message)
 	os.Exit(1)
 }
@@ -353,7 +372,7 @@ func serveHTTP(srv *http.Server, listener net.Listener, certFile, keyFile string
 		err = srv.Serve(listener)
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Printf("http server: %v", err)
+		logFailure("http_server_failed", err)
 	}
 }
 
@@ -489,8 +508,8 @@ func runTray(ui string, config appConfig) (trayAction, bool) {
 			select {
 			case <-openItem.ClickedCh:
 				if err := openBrowserURL(ui); err != nil {
-					log.Printf("open JobCard: %v", err)
-					showTrayError("JobCard", err.Error())
+					logFailure("browser_open_failed", err)
+					showTrayError("JobCard", "Could not open the JobCard web UI.")
 				}
 			case <-openData.ClickedCh:
 				openTrayFolder(config.DataDir)
@@ -529,8 +548,8 @@ func runTray(ui string, config appConfig) (trayAction, bool) {
 func chooseTrayFolder(kind, current, description string) trayAction {
 	selected, err := selectFolder(current, description)
 	if err != nil {
-		log.Printf("choose %s folder: %v", kind, err)
-		showTrayError("JobCard settings", err.Error())
+		logFailure("folder_picker_failed", err)
+		showTrayError("JobCard settings", "The folder picker could not be opened. Review jobcard.log.")
 		return trayAction{}
 	}
 	if selected == "" || samePath(selected, current) {
@@ -541,13 +560,13 @@ func chooseTrayFolder(kind, current, description string) trayAction {
 
 func openTrayFolder(path string) {
 	if err := ensurePrivateDirectory(path); err != nil {
-		log.Printf("create folder %s: %v", path, err)
-		showTrayError("JobCard", err.Error())
+		logFailure("folder_open_prepare_failed", err)
+		showTrayError("JobCard", "The selected folder could not be prepared. Review jobcard.log.")
 		return
 	}
 	if err := openLocation(path); err != nil {
-		log.Printf("open folder %s: %v", path, err)
-		showTrayError("JobCard", err.Error())
+		logFailure("folder_open_failed", err)
+		showTrayError("JobCard", "The selected folder could not be opened. Review jobcard.log.")
 	}
 }
 

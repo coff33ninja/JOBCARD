@@ -85,7 +85,7 @@ func (s *Service) ExportDocument(id, format string, tpls export.Templates) (*Exp
 			"The document template cannot be used. Check or restore the template and try again.")
 	}
 	if len(warn) > 0 {
-		log.Printf("template %s has unknown placeholders: %v", tpls.File(d.Type), warn)
+		log.Printf("event=export_template_unknown_placeholders document_type=%s count=%d", d.Type, len(warn))
 	}
 	mime := "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	if format == "pdf" {
