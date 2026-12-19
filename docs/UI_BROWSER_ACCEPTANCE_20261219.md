@@ -138,3 +138,18 @@ An isolated v48 executable was built from the current source and launched on 127
 - Validation: focused Go core/API/MCP suites passed; go vet ./..., TypeScript typecheck, 104 frontend tests, API documentation registry test and git diff --check passed. Full Go suite passed before the final MCP reason-schema change; focused core/API/MCP suites passed after that change.
 
 The reason-capture and target-linked audit acceptance is complete for the HTTP UI and MCP approval path. The isolated v48 integrity scan reported zero findings, SQLite integrity_check returned ok and foreign_key_check returned no rows. The isolated v48 listener was stopped after acceptance; configured v47 on port 8080 remained available and returned HTTP 200.
+
+
+## 2026-12-19 v48 promotion to the configured experimental profile
+
+After isolated reasoned-cancellation acceptance and a zero-finding integrity scan, v48 was promoted to the existing experimental profile.
+
+- Deployed executable: %LOCALAPPDATA%\JobCard-Experiments\jobcard-v48.exe
+- Size: 27,642,880 bytes.
+- SHA-256: BFA02D239F11177C2F6167F84A7BAE5BE5422F6D8B1AAF3E10EA990B4EA0A0EF.
+- The previous v47 executable was retained for rollback. A copy of the original Startup shortcut is at C:\Temp\JobCard-Server-pre-v48.lnk.
+- The Startup shortcut now targets v48 and retains the exact existing arguments: loopback 127.0.0.1:8080, the JobCard-Experiments Data/Clients/Templates directories, open=false, tray=false and trusted-hosts ideagazm.dpdns.org.
+- v47 was stopped by verified executable path/PID; v48 now owns port 8080 and local HTTP returns 200.
+- The configured experimental database passed the v48 integrity scan with zero findings; SQLite integrity_check returned ok and foreign_key_check returned no rows.
+- Anonymous HTTPS to https://ideagazm.dpdns.org/ still receives the expected Cloudflare Access 302 login challenge. The existing Cloudflare Tunnel, DNS, Access application and policy were not modified. This anonymous check does not claim a new authenticated public-browser workflow.
+- The isolated 18100 test server was stopped. The production profile and production business folders were not opened or modified.
