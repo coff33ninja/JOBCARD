@@ -136,6 +136,43 @@ Synthetic invoice INV-2026-004 (E2E Refund UI 20261219) was used throughout: inv
 The PDF and DOCX visual checks and the actual UI PDF/XLSX download checks are complete. The running v49 process on port 8080 and Cloudflare Tunnel configuration were left unchanged.
 
 
+### v49 responsive primary-screen sweep (2026-12-19)
+
+Used the existing EGO Browser TaskSpace and its agent-owned Page p4 against the loopback v49 application with synthetic JobCard-Experiments data. All nine primary screens loaded at each viewport: Dashboard, Register, Clients, Inventory, Catalogue, Suppliers & Couriers, Contracts, Approvals and Settings.
+
+| Viewport | Screens loaded | Horizontal overflow | Unnamed visible controls |
+|---|---:|---:|---:|
+| 390 × 844 | 9/9 | 0 | 0 |
+| 768 × 1024 | 9/9 | 0 | 0 |
+| 1440 × 1100 | 9/9 | 0 | 0 |
+
+The audit measured document and body scroll widths against window.innerWidth. At 390px, document/body/main widths remained exactly 390px for all screens. At tablet and desktop widths, measured widths were equal to or below the viewport (the 15px difference on several screens is the vertical scrollbar, not horizontal overflow). Visible buttons, links, inputs, selects and textareas were checked for an accessible name using ARIA labels/references, associated labels, titles or visible link/button text; no unnamed visible controls were found at any of the three sizes.
+
+All 27 viewport screenshots were captured and reviewed in contact sheets:
+- C:\Temp\JOBCARD-E2E-20261219\responsive\390-contact-sheet.png
+- C:\Temp\JOBCARD-E2E-20261219\responsive\768-contact-sheet.png
+- C:\Temp\JOBCARD-E2E-20261219\responsive\1440-contact-sheet.png
+
+Individual screenshots for each screen and viewport are in the same directory. This is an agent visual/layout review of the nine primary screens. Human sign-off, document editor/detail screens, full keyboard traversal beyond the mobile navigation, screen-reader announcements and remaining per-control action/loading/failure checks remain separate acceptance work. Navigation was read-only; no business records were changed.
+
+
+### v49 navigation disclosure and editor-recovery safety acceptance (2026-12-19)
+
+The responsive/accessibility sweep found that the mobile navigation toggle and desktop New Document disclosure did not expose their expanded state. Navbar now exposes aria-expanded and aria-controls for both disclosures, keeps each controlled panel in the DOM with its hidden state, labels the primary/mobile navigation landmarks, and labels the desktop document-creation options group.
+
+Browser acceptance ran against the updated Vite source on temporary loopback port 3001:
+- At 390px, the mobile toggle started with aria-expanded=false and a hidden controlled navigation panel. Enter opened it and updated aria-expanded=true; the panel exposed all nine navigation actions and all three create-document actions. Tab order traversed Dashboard, Register, Clients, Inventory, Catalogue, Suppliers, Contracts, Approvals, Settings, Create Invoice, Create Quotation and Create Job Card, then continued to the dashboard year selector without a focus trap.
+- Selecting Inventory changed the route to jc_tab=inventory and returned the mobile toggle to aria-expanded=false with its panel hidden.
+- At 1440px, the desktop New Document disclosure started collapsed, opened with aria-expanded=true and exposed New Invoice, New Quotation and New Job Card. Clicking outside the options closed it and restored aria-expanded=false/hidden=true.
+- Added src/components/Navbar.test.ts to assert the rendered closed-state ARIA relationships. Targeted test passed; full frontend suite passed with 107 tests, TypeScript typecheck passed, and the desktop frontend build succeeded.
+
+The mobile Create Invoice action also exposed an existing local editor recovery copy from an earlier session. Restore edits and Discard recovery were deliberately not activated. Back to Register returned safely, and reopening the editor still showed the same recovery prompt; the pre-existing recovery copy was preserved for the user's decision. No draft was saved or issued.
+
+A follow-up browser interaction exposed a stacking defect in the desktop disclosure: its fixed outside-click backdrop intercepted the trigger itself, preventing the trigger from closing an already-open menu. The New Document trigger now has relative z-20, above the z-10 backdrop while the menu remains z-20. The updated browser retest on port 3001 confirmed the desktop trigger opens and closes the panel, with aria-expanded/hidden state synchronized. The mobile menu also passed the complete 12-action Tab sequence, Enter activation, Inventory navigation and automatic close. The dedicated Navbar regression test passed. TypeScript typecheck passed; the full frontend suite passed 107/107 tests; bun run build:desktop transformed 1,802 modules and completed successfully. The test bundle is in backend/cmd/jobcard/dist; the configured v49 executable on port 8080 has not been replaced.
+
+The temporary Vite server on port 3001 was stopped after browser acceptance. The running v49 executable on port 8080 and Cloudflare Tunnel configuration were not changed. The new frontend bundle is built in backend/cmd/jobcard/dist but has not yet been deployed in a replacement executable. Full screen-reader acceptance, broader keyboard traversal, Escape behavior and per-control validation/loading/failure checks remain open.
+
+
 ## 2026-12-19 reasoned customer-document cancellation acceptance
 
 An isolated v48 executable was built from the current source and launched on 127.0.0.1:18100 with fresh Data, Clients and Templates directories under C:\Temp\JOBCARD-CANCEL-20261219. No configured profile, production database, public listener, Cloudflare Tunnel or existing v47 process was changed.

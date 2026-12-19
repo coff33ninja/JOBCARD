@@ -70,7 +70,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
 
             {/* Desktop Navigation */}
-            <nav className="hidden xl:flex items-center space-x-1 ml-8">
+            <nav aria-label="Primary navigation" className="hidden xl:flex items-center space-x-1 ml-8">
               {navItems.map((item) => {
                 const isActive = activeTab === item.tab;
                 return (
@@ -96,52 +96,58 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="relative">
               <button
                 onClick={() => setNewDocMenuOpen(!newDocMenuOpen)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white rounded-md shadow-xs transition-colors"
+                aria-expanded={newDocMenuOpen}
+                aria-controls="new-document-menu"
+                className="relative z-20 flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white rounded-md shadow-xs transition-colors"
               >
                 <PlusCircle className="w-4 h-4" />
                 <span>New Document</span>
               </button>
 
               {newDocMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-10"
-                    onClick={() => setNewDocMenuOpen(false)}
-                  />
-                  <div className="absolute right-0 mt-2 w-48 bg-white text-slate-800 rounded-md shadow-lg border border-slate-200 py-1 z-20 text-xs">
-                    <button
-                      onClick={() => {
-                        onNewDoc('invoice');
-                        setNewDocMenuOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
-                    >
-                      <span className="font-semibold text-slate-800">New Invoice</span>
-                      <span className="text-[10px] font-mono text-slate-500">INV</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        onNewDoc('quotation');
-                        setNewDocMenuOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
-                    >
-                      <span className="font-semibold text-slate-800">New Quotation</span>
-                      <span className="text-[10px] font-mono text-slate-500">QUO</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        onNewDoc('jobcard');
-                        setNewDocMenuOpen(false);
-                      }}
-                      className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
-                    >
-                      <span className="font-semibold text-slate-800">New Job Card</span>
-                      <span className="text-[10px] font-mono text-slate-500">JC</span>
-                    </button>
-                  </div>
-                </>
+                <div
+                  className="fixed inset-0 z-10"
+                  onClick={() => setNewDocMenuOpen(false)}
+                />
               )}
+              <div
+                id="new-document-menu"
+                role="group"
+                aria-label="Document creation options"
+                hidden={!newDocMenuOpen}
+                className="absolute right-0 mt-2 w-48 bg-white text-slate-800 rounded-md shadow-lg border border-slate-200 py-1 z-20 text-xs"
+              >
+                <button
+                  onClick={() => {
+                    onNewDoc('invoice');
+                    setNewDocMenuOpen(false);
+                  }}
+                  className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
+                >
+                  <span className="font-semibold text-slate-800">New Invoice</span>
+                  <span className="text-[10px] font-mono text-slate-500">INV</span>
+                </button>
+                <button
+                  onClick={() => {
+                    onNewDoc('quotation');
+                    setNewDocMenuOpen(false);
+                  }}
+                  className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
+                >
+                  <span className="font-semibold text-slate-800">New Quotation</span>
+                  <span className="text-[10px] font-mono text-slate-500">QUO</span>
+                </button>
+                <button
+                  onClick={() => {
+                    onNewDoc('jobcard');
+                    setNewDocMenuOpen(false);
+                  }}
+                  className="w-full text-left px-4 py-2 hover:bg-slate-50 flex items-center justify-between"
+                >
+                  <span className="font-semibold text-slate-800">New Job Card</span>
+                  <span className="text-[10px] font-mono text-slate-500">JC</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -151,6 +157,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="text-slate-300 hover:text-white p-2 rounded-md"
               aria-label="Toggle navigation"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-navigation-menu"
             >
               {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
             </button>
@@ -159,8 +167,12 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Mobile Menu Panel */}
-      {mobileMenuOpen && (
-        <div className="xl:hidden border-t border-slate-800 px-4 pt-2 pb-3 space-y-1">
+      <nav
+        id="mobile-navigation-menu"
+        aria-label="Mobile navigation"
+        hidden={!mobileMenuOpen}
+        className="xl:hidden border-t border-slate-800 px-4 pt-2 pb-3 space-y-1"
+      >
           {navItems.map((item) => (
             <button
               key={item.tab}
@@ -204,8 +216,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               + Create Job Card
             </button>
           </div>
-        </div>
-      )}
+      </nav>
     </header>
   );
 };
