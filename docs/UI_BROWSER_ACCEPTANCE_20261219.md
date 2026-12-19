@@ -122,6 +122,20 @@ The job card fits on one page. The quotation and invoice use two pages; the Paym
 The normal interactive OS Save As confirmation remains unverified. EGO's download event plus explicit `saveAs` successfully saved all three formats, but this bypasses the browser's native save prompt. The `window.print()` action did not produce a testable native dialog in the existing TaskSpace; no new browser profile or TaskSpace was created.
 
 
+### v49 configured-session export acceptance (2026-12-19)
+
+Used the existing EGO Browser TaskSpace "JobCard new ChatGPT TODO session" and its agent-owned Page p4. The running jobcard-v49.exe was confirmed at 127.0.0.1:8080, running as the logged-in coff3 user at limited privilege with its existing JobCard-Experiments data root. The public ideagazm.dpdns.org page redirected to Cloudflare Access login after its session expired, so the acceptance actions used loopback. No login was attempted, no Access policy or Cloudflare Tunnel setting was changed, and no authentication control was bypassed.
+
+Synthetic invoice INV-2026-004 (E2E Refund UI 20261219) was used throughout: invoice total R1,000.00, payments received R750.00, outstanding R250.00.
+
+- PDF UI download: clicked Download PDF on the invoice detail page. The browser emitted a completed download for INV-2026-004.pdf, saved as C:\Temp\INV-2026-004-v49-ui-retest.pdf (224,017 bytes; SHA-256 B816A8E36F60EE554F8E4066FDFCB5832794ADF8C915E9F9D5048742FC60D276). The file parses as a two-page PDF. Text extraction confirmed invoice/client identity, financial breakdown, R750.00 received, R250.00 balance, payment details and sign-off. Both pages of this actual UI download were visually inspected in Acrobat: no clipped tables, overlap or missing financial values. Screenshots: C:\Temp\INV-2026-004-v49-ui-pdf-page1-final.png and C:\Temp\INV-2026-004-v49-ui-pdf-page2.png.
+- DOCX visual review: the previously downloaded INV-2026-004-v49.docx (3,376 bytes; SHA-256 545C30D7413BBC0E3BC94C5D5E452350648B4B4B5BE94511C6CC17BE48208ED4) was opened in Word 16.0. Both pages were inspected. The two-page layout keeps the invoice/client details on page 1 and the financial table, payment details and sign-off on page 2; content is readable and not clipped. Screenshots: C:\Temp\INV-2026-004-word-page-1.png and C:\Temp\INV-2026-004-word-page-2.png.
+- Register XLSX UI download: navigated to the actual Register screen and clicked Export (.xlsx). The browser emitted a completed download for jobcard-register-2026-12-19.xlsx, saved as C:\Temp\JobCard-register-export-20261219.xlsx (7,480 bytes; SHA-256 3A5B0A7E124515F58CF0D7A4E39AA9E10968DE821F5338820AA48B48E204DBD8). ZIP integrity passed. The Register worksheet contains 13 rows and 13 columns with all expected headers. The INV-2026-004 row maps to the correct client/reference, dates, R1,000 total, R750 paid, R250 balance and partially_paid status.
+- Remaining limitation: the browser's download event plus EGO saveAs verifies the actual application download action and saved bytes, but it bypasses the browser's native OS Save As prompt. That prompt remains unverified; no global browser download preference was changed to force it.
+
+The PDF and DOCX visual checks and the actual UI PDF/XLSX download checks are complete. The running v49 process on port 8080 and Cloudflare Tunnel configuration were left unchanged.
+
+
 ## 2026-12-19 reasoned customer-document cancellation acceptance
 
 An isolated v48 executable was built from the current source and launched on 127.0.0.1:18100 with fresh Data, Clients and Templates directories under C:\Temp\JOBCARD-CANCEL-20261219. No configured profile, production database, public listener, Cloudflare Tunnel or existing v47 process was changed.
