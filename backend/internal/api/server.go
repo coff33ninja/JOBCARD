@@ -547,6 +547,7 @@ func (s *Server) reversePayment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Status string `json:"status"`
+		Reason string `json:"reason"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
@@ -556,7 +557,7 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, &core.AppError{Status: 400, Code: "VALIDATION_FAILED", Message: "status is required", Fields: map[string]string{"status": "Required"}})
 		return
 	}
-	d, err := s.Svc.SetStatus(r.PathValue("id"), in.Status)
+	d, err := s.Svc.SetStatusWithReason(r.PathValue("id"), in.Status, in.Reason)
 	if err != nil {
 		writeErr(w, err)
 		return

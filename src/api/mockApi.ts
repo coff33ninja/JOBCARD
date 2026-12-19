@@ -2659,11 +2659,13 @@ export class MockApi implements ApiClient {
     return file;
   }
 
-  async updateStatus(id: string, status: string): Promise<Doc> {
+  async updateStatus(id: string, status: string, reason?: string): Promise<Doc> {
     const idx = this.documents.findIndex((d) => d.id === id);
     if (idx === -1) {
       throw new ApiError(404, 'NOT_FOUND', `Document ${id} not found`);
     }
+    if (status === 'cancelled' && !reason?.trim()) throw new ApiError(400, 'VALIDATION_FAILED', 'A cancellation reason is required');
+    if ((reason?.length ?? 0) > 1000) throw new ApiError(400, 'VALIDATION_FAILED', 'Cancellation reason must be 1,000 characters or fewer');
     const updated: Doc = {
       ...this.documents[idx],
       status,

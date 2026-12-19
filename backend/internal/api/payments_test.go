@@ -102,7 +102,7 @@ func TestInvoiceIssuePaymentsOverpaymentAndCancellationThroughAPI(t *testing.T) 
 		t.Fatalf("invoice did not settle to paid: total=%d payments=%+v status=%q", paid.TotalCents, paid.Payments, paid.Status)
 	}
 
-	cancelResponse := do(t, http.MethodPost, base+"/documents/"+draft.ID+"/status", `{"status":"cancelled"}`, jsonHdr)
+	cancelResponse := do(t, http.MethodPost, base+"/documents/"+draft.ID+"/status", `{"status":"cancelled","reason":"Customer requested cancellation"}`, jsonHdr)
 	if cancelResponse.StatusCode != http.StatusBadRequest {
 		t.Fatalf("cancelling an invoice with payments: status %d, want %d", cancelResponse.StatusCode, http.StatusBadRequest)
 	}

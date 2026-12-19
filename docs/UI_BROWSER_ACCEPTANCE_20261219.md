@@ -120,3 +120,21 @@ Word 16.0 visual screenshots are retained under `C:\Temp\JOBCARD-E2E-20261219`:
 The job card fits on one page. The quotation and invoice use two pages; the Payment Details block stays together on one page. No clipped or overlapping content was observed. The invoice export shows the reconciled line/document discounts, current synthetic bank details, invoice payment reference and actual outstanding balance.
 
 The normal interactive OS Save As confirmation remains unverified. EGO's download event plus explicit `saveAs` successfully saved all three formats, but this bypasses the browser's native save prompt. The `window.print()` action did not produce a testable native dialog in the existing TaskSpace; no new browser profile or TaskSpace was created.
+
+
+## 2026-12-19 reasoned customer-document cancellation acceptance
+
+An isolated v48 executable was built from the current source and launched on 127.0.0.1:18100 with fresh Data, Clients and Templates directories under C:\Temp\JOBCARD-CANCEL-20261219. No configured profile, production database, public listener, Cloudflare Tunnel or existing v47 process was changed.
+
+- Executable: C:\Temp\jobcard-v48.exe; 27,642,880 bytes; SHA-256 BFA02D239F11177C2F6167F84A7BAE5BE5422F6D8B1AAF3E10EA990B4EA0A0EF.
+- Synthetic client: E2E Cancellation Reason 20261219.
+- Synthetic invoice: INV-2026-001, document ID doc-8ebe96bd7034, issued with R125.00 outstanding.
+- EGO Browser used the existing JobCard new ChatGPT TODO session TaskSpace and its existing p2 Page. The invoice detail displayed the Cancel action. Clicking it opened the accessible Cancel Document dialog with a required Reason for cancellation textarea and clear permanent-cancellation/audit-history explanation.
+- Entered: Customer cancelled after reviewing the estimate. No work was started. The UI closed the dialog and refreshed the invoice detail to Cancelled; the cancel action was no longer available.
+- Direct SQLite verification found exactly one document_cancelled audit row targeting doc-8ebe96bd7034. Its JSON detail records fromStatus=sent, toStatus=cancelled and the exact reason above. The document row itself is cancelled.
+- API regression coverage rejects a missing reason without changing the document; injects an audit insertion failure and verifies the status rolls back to sent; then removes the trigger and verifies successful cancellation and exactly one target-linked audit event.
+- Existing payment API regression continues to prove that a paid invoice cannot be cancelled, even with a reason. The MCP tool now requires the reason before creating the pending app approval and carries it unchanged into approved execution.
+- Evidence: C:\Temp\ego-cancel-prompt.txt, C:\Temp\ego-cancel-submit.txt, C:\Temp\verify_cancel_audit.py, and the isolated database above.
+- Validation: focused Go core/API/MCP suites passed; go vet ./..., TypeScript typecheck, 104 frontend tests, API documentation registry test and git diff --check passed. Full Go suite passed before the final MCP reason-schema change; focused core/API/MCP suites passed after that change.
+
+The reason-capture and target-linked audit acceptance is complete for the HTTP UI and MCP approval path. The isolated v48 integrity scan reported zero findings, SQLite integrity_check returned ok and foreign_key_check returned no rows. The isolated v48 listener was stopped after acceptance; configured v47 on port 8080 remained available and returned HTTP 200.

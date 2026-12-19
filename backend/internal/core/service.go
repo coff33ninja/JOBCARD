@@ -2124,6 +2124,21 @@ func (s *Service) ReversePayment(documentID, paymentID string, in PaymentReversa
 }
 
 func (s *Service) SetStatus(id, status string) (domain.Doc, error) {
+	reason := ""
+	if status == "cancelled" {
+		reason = "Cancelled by internal service operation"
+	}
+	return s.SetStatusWithReason(id, status, reason)
+}
+
+func (s *Service) SetStatusWithReason(id, status, reason string) (domain.Doc, error) {
+	reason = strings.TrimSpace(reason)
+	if status == "cancelled" && reason == "" {
+		return domain.Doc{}, invalid("A cancellation reason is required", map[string]string{"reason": "Required"})
+	}
+	if len(reason) > 1000 {
+		return domain.Doc{}, invalid("Cancellation reason must be 1,000 characters or fewer", map[string]string{"reason": "Too long"})
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return domain.Doc{}, err
@@ -2146,10 +2161,20 @@ func (s *Service) SetStatus(id, status string) (domain.Doc, error) {
 			return d, appErr(http.StatusConflict, "STOCK_ALLOCATIONS_ATTACHED", "An invoice with allocated stock cannot be cancelled; resolve or invoice the allocation first")
 		}
 	}
+	previousStatus := d.Status
 	d.Status = status
 	d.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &d); err != nil {
 		return d, err
+	}
+	if status == "cancelled" {
+		detail, err := json.Marshal(map[string]any{"fromStatus": previousStatus, "toStatus": status, "reason": reason})
+		if err != nil {
+			return d, err
+		}
+		if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", d.UpdatedAt, "api", "document_cancelled", d.ID, string(detail)); err != nil {
+			return d, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return d, err

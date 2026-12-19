@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"jobcard/internal/core"
 	"jobcard/internal/domain"
@@ -436,17 +437,24 @@ func (s *Server) tools() []tool {
 				return requestActionApproval(svc, "reverse_payment", in.ID, fmt.Sprintf("Refund R%d.%02d from invoice payment: %s", in.AmountCents/100, in.AmountCents%100, approvalDocumentSummary(svc, "", in.ID)), a)
 			}},
 		{Name: "update_status", Description: "Change a document's status. Cancellation creates a pending app approval request; after the user approves, execute the returned ID with execute_approved_action.", Write: true,
-			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status")}, "id", "status"),
+			Schema: obj(map[string]any{"id": str("Document ID"), "status": str("New status"), "reason": str("Required when status is cancelled; retained in the document audit history")}, "id", "status"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
 					ID     string `json:"id"`
 					Status string `json:"status"`
+					Reason string `json:"reason"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
 				if in.Status == "cancelled" {
-					return requestActionApproval(svc, "cancel_document", in.ID, approvalDocumentSummary(svc, "Cancel", in.ID), a)
+					if strings.TrimSpace(in.Reason) == "" {
+						return nil, fmt.Errorf("reason is required when cancelling a document")
+					}
+					if len(in.Reason) > 1000 {
+						return nil, fmt.Errorf("cancellation reason must be 1,000 characters or fewer")
+					}
+					return requestActionApproval(svc, "cancel_document", in.ID, approvalDocumentSummary(svc, "Cancel", in.ID)+": "+strings.TrimSpace(in.Reason), a)
 				}
 				return svc.SetStatus(in.ID, in.Status)
 			}},
@@ -732,13 +740,14 @@ func (s *Server) executeApprovedAction(id string) (any, error) {
 		var in struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
+			Reason string `json:"reason"`
 		}
 		err = decode(a.Payload, &in)
 		if err == nil && in.Status != "cancelled" {
 			err = &core.AppError{Status: 400, Code: "APPROVAL_PAYLOAD_MISMATCH", Message: "Approved cancellation payload is invalid"}
 		}
 		if err == nil {
-			result, err = s.Svc.SetStatus(in.ID, "cancelled")
+			result, err = s.Svc.SetStatusWithReason(in.ID, "cancelled", in.Reason)
 		}
 	case "convert_quotation":
 		var in idArgs

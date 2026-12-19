@@ -507,7 +507,7 @@ func TestDraftThenConfirmedIssueAndPayment(t *testing.T) {
 		t.Fatalf("approved refund did not apply exactly once: %+v %v", refundedDoc, err)
 	}
 
-	text, isErr = call(t, s, 9, "update_status", map[string]any{"id": d.ID, "status": "cancelled"})
+	text, isErr = call(t, s, 9, "update_status", map[string]any{"id": d.ID, "status": "cancelled", "reason": "Customer requested cancellation"})
 	if isErr {
 		t.Fatalf("cancel request: %s", text)
 	}

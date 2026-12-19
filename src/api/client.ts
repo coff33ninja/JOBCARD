@@ -240,7 +240,7 @@ export interface ApiClient {
   listPaymentProofs(paymentId: string): Promise<PaymentProof[]>;
   uploadPaymentProof(paymentId: string, file: File): Promise<PaymentProof>;
   getPaymentProofFile(id: string): Promise<Blob>;
-  updateStatus(id: string, status: string): Promise<Doc>;
+  updateStatus(id: string, status: string, reason?: string): Promise<Doc>;
   setFollowUp(id: string, followUpDate: ISODate | null): Promise<Doc>;
   convertQuotation(id: string): Promise<Doc>;
   exportDocument(id: string, format: 'docx' | 'pdf'): Promise<Blob>;

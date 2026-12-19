@@ -28,6 +28,7 @@ import { calculateDaysOverdue, getTodayISO } from '../domain/dates.ts';
 import { deriveInvoiceStatus, deriveQuotationStatus } from '../domain/status.ts';
 import { relatedDocumentLabel } from '../domain/documentLabels.ts';
 import { getApiClient } from '../api/factory.ts';
+import { usePromptForm } from '../hooks/usePromptForm.tsx';
 
 export interface DocumentDetailViewProps {
   docId: string;
@@ -86,6 +87,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
   });
 
   const api = getApiClient();
+  const { prompt: promptForm, dialog: promptDialog } = usePromptForm();
   useEffect(() => () => { if (paymentProofPreview) URL.revokeObjectURL(paymentProofPreview.url); }, [paymentProofPreview]);
   useEffect(() => () => { if (paymentProofDownload) URL.revokeObjectURL(paymentProofDownload.url); }, [paymentProofDownload]);
 
@@ -349,24 +351,27 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
     }
   };
 
-  const handleCancel = () => {
-    setConfirmModal({
-      isOpen: true,
+  const handleCancel = async () => {
+    if (!doc) return;
+    const values = await promptForm({
       title: 'Cancel Document',
-      message: 'Are you sure you want to cancel this document? This status is permanent.',
-      confirmLabel: 'Yes, Cancel Document',
-      isDestructive: true,
-      action: async () => {
-        setActionLoading(true);
-        try {
-          await api.updateStatus(doc.id, 'cancelled');
-          await loadDocumentData();
-        } finally {
-          setActionLoading(false);
-          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
-        }
-      },
+      message: 'Cancellation is permanent. Record why this document is being cancelled. The reason will be retained in its audit history.',
+      submitLabel: 'Cancel document',
+      fields: [{ label: 'Reason for cancellation', required: true, type: 'textarea', maxLength: 1000 }],
     });
+    if (!values) return;
+    const reason = values[0].trim();
+    if (!reason) return;
+    setActionLoading(true);
+    setError(null);
+    try {
+      await api.updateStatus(doc.id, 'cancelled', reason);
+      await loadDocumentData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to cancel document');
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const handleQuotationStatus = (newStatus: 'accepted' | 'declined') => {
@@ -858,6 +863,7 @@ export const DocumentDetailView: React.FC<DocumentDetailViewProps> = ({
       />
 
       {/* Confirmation Modal */}
+      {promptDialog}
       <ConfirmModal
         isOpen={confirmModal.isOpen}
         title={confirmModal.title}

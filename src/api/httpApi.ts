@@ -1170,11 +1170,8 @@ export class HttpApi implements ApiClient {
     return response.blob();
   }
 
-  async updateStatus(id: string, status: string): Promise<Doc> {
-    return this.request(`/documents/${id}/status`, {
-      method: 'POST',
-      body: JSON.stringify({ status }),
-    }, DocSchema);
+  async updateStatus(id: string, status: string, reason?: string): Promise<Doc> {
+    return this.request('/documents/' + id + '/status', { method: 'POST', body: JSON.stringify({ status, ...(reason === undefined ? {} : { reason }) }) }, DocSchema);
   }
 
   async setFollowUp(id: string, followUpDate: ISODate | null): Promise<Doc> {
