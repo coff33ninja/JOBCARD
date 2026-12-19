@@ -118,8 +118,11 @@ The Go project is a single binary that exposes the JobCard HTTP API under `/api/
 
 ```powershell
 .\scripts\build.ps1
+# Build a candidate without overwriting backend\jobcard.exe:
+.\scripts\build.ps1 -OutputPath C:\Temp\JobCard.exe
 # Or from Command Prompt:
 scripts\build.bat
+scripts\build.bat C:\Temp\JobCard.exe
 ```
 
 ### Common startup examples
@@ -216,6 +219,10 @@ The API is intentionally local-first and secure by default:
 To listen beyond localhost, use API-only mode with a bearer token and TLS certificate/key. Every API request must include the bearer token. Do not embed a remote API token using VITE_API_TOKEN: frontend build variables are public to anyone who can load the UI. The Go application itself has no login/session flow. Remote browser access is only acceptable when an independently authenticated gateway protects the hostname while JobCard remains bound to loopback; the current KUSANAGI Cloudflare Access deployment is documented in docs/deployment/cloudflare-access-kusanagi.md. Without such a gateway, remote browser access remains disabled.
 
 ---
+
+## Support, backup and data export
+
+For safe diagnostics, complete backup/verification/restore instructions, and guidance on sharing exported customer documents, see [docs/support-and-data-export.md](docs/support-and-data-export.md). Treat backup archives, the SQLite database, client files, payment proofs and register spreadsheets as confidential business data.
 
 ## Assumptions and business rules encoded in the app
 

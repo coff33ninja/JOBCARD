@@ -1,3 +1,7 @@
+param(
+    [string]$OutputPath = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,18 +20,32 @@ try {
             throw "npm install failed with exit code $LASTEXITCODE."
         }
     }
+
     npm run build:desktop
     if ($LASTEXITCODE -ne 0) {
         throw "Frontend build failed with exit code $LASTEXITCODE."
     }
+
     $embedMarker = Join-Path $root "backend\cmd\jobcard\dist\.gitkeep"
     if (-not (Test-Path $embedMarker)) {
         New-Item -ItemType File -Path $embedMarker | Out-Null
     }
 
+    if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+        $OutputPath = Join-Path $root "backend\jobcard.exe"
+    }
+    else {
+        $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
+    }
+
+    $outputDirectory = Split-Path -Parent $OutputPath
+    if (-not (Test-Path $outputDirectory)) {
+        New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
+    }
+
     Push-Location (Join-Path $root "backend")
     try {
-        go build -ldflags "-H=windowsgui" -o jobcard.exe ./cmd/jobcard
+        go build -trimpath -ldflags "-H=windowsgui" -o $OutputPath ./cmd/jobcard
         if ($LASTEXITCODE -ne 0) {
             throw "Go build failed with exit code $LASTEXITCODE."
         }
@@ -40,4 +58,4 @@ finally {
     Pop-Location
 }
 
-Write-Host "Build complete: backend\jobcard.exe"
+Write-Host "Build complete: $OutputPath"
