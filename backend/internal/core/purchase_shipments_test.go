@@ -523,6 +523,14 @@ func TestPurchaseShipmentMultipleParcelsSplitReceiptAndGateStockUntilLanded(t *t
 	if _, err := s.SetPurchaseShipmentParcelStatus(primary.ID, extra.ID, "in_transit", ""); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.SetPurchaseShipmentParcelStatus(primary.ID, extra.ID, "in_transit", ""); err == nil {
+		t.Fatal("parcel accepted the same in_transit transition twice")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Code != "SHIPMENT_PARCEL_STATUS_CONFLICT" {
+			t.Fatalf("duplicate parcel status error=%v", err)
+		}
+	}
 	if _, err := s.AllocateStock(receipt.Items[0].ID, client.ID, 1); err == nil {
 		t.Fatal("stock was allocatable while both parcels were in transit")
 	}

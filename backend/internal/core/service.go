@@ -1583,6 +1583,12 @@ func (s *Service) setDraftArchived(id string, archived bool) (domain.Doc, error)
 	if d.Number != nil || d.Status != "draft" {
 		return d, appErr(http.StatusConflict, "INVALID_STATE", "Only an unissued draft can be archived or restored")
 	}
+	if (archived && d.ArchivedAt != nil) || (!archived && d.ArchivedAt == nil) {
+		if err := tx.Commit(); err != nil {
+			return d, err
+		}
+		return d, nil
+	}
 	if archived {
 		var allocations int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM stock_allocations WHERE invoice_id=?`, d.ID).Scan(&allocations); err != nil {

@@ -142,6 +142,25 @@ func TestSupplierInvoiceReconciliationSnapshotsUnreceivedAndCumulativeBilledQuan
 	if _, err := s.SetPurchaseStatus(purchase.ID, "ordered"); err != nil {
 		t.Fatal(err)
 	}
+	var purchaseStatusEvents int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='purchase_status_changed' AND target=?", purchase.ID).Scan(&purchaseStatusEvents); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPurchaseStatus(purchase.ID, "ordered"); err == nil {
+		t.Fatal("same purchase status was accepted twice")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Code != "PURCHASE_STATUS_CONFLICT" {
+			t.Fatalf("same purchase status retry error=%v", err)
+		}
+	}
+	var purchaseStatusEventsAfter int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='purchase_status_changed' AND target=?", purchase.ID).Scan(&purchaseStatusEventsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if purchaseStatusEventsAfter != purchaseStatusEvents {
+		t.Fatalf("duplicate purchase status audit events: before=%d after=%d", purchaseStatusEvents, purchaseStatusEventsAfter)
+	}
 	first, err := s.CreateSupplierInvoice(purchase.ID, SupplierInvoiceInput{InvoiceNumber: "UNREC-001", InvoiceDate: "2026-12-17", DueDate: "2027-01-16", SubtotalCents: 11000, TaxCents: 1650}, "supplier-unreceived-invoice-001")
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +175,9 @@ func TestSupplierInvoiceReconciliationSnapshotsUnreceivedAndCumulativeBilledQuan
 	if line.UnitPriceVarianceCents != 1000 || line.NotYetReceivedQuantity != 1 || line.ReceivedQuantity != 0 {
 		t.Fatalf("unreceived/price variance snapshot=%+v", line)
 	}
-	if _, err := s.ReceivePurchase(purchase.ID, ReceivePurchaseInput{Lines: []PurchaseReceiptLineInput{{LineID: purchase.Lines[0].ID, Quantity: 2}}}, "supplier-reconciliation-receipt-001"); err != nil { t.Fatal(err) }
+	if _, err := s.ReceivePurchase(purchase.ID, ReceivePurchaseInput{Lines: []PurchaseReceiptLineInput{{LineID: purchase.Lines[0].ID, Quantity: 2}}}, "supplier-reconciliation-receipt-001"); err != nil {
+		t.Fatal(err)
+	}
 	loadedAfterReceipt, err := s.GetSupplierInvoiceReconciliation(first.ID)
 	if err != nil || loadedAfterReceipt.Lines[0].ReceivedQuantity != 0 || loadedAfterReceipt.Lines[0].NotYetReceivedQuantity != 1 {
 		t.Fatalf("reconciliation snapshot changed after stock receipt: %+v err=%v", loadedAfterReceipt, err)

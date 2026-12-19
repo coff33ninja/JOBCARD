@@ -43,8 +43,16 @@ func TestSupplierReturnLedgerAndStatusEventsAreImmutable(t *testing.T) {
 	if _, err := svc.DB.Exec("UPDATE stock_return_events SET note='tampered' WHERE stock_return_id=?", ret.ID); err == nil {
 		t.Fatal("supplier return event history was updated")
 	}
-	if _, err := svc.SetSupplierReturnStatus(ret.ID, "approved", "Supplier approved RMA"); err != nil {
+	approved, err := svc.SetSupplierReturnStatus(ret.ID, "approved", "Supplier approved RMA")
+	if err != nil {
 		t.Fatal(err)
+	}
+	approvedRetry, err := svc.SetSupplierReturnStatus(ret.ID, "approved", "Supplier approved RMA")
+	if err != nil || len(approvedRetry.Events) != len(approved.Events) {
+		t.Fatalf("same supplier-return status retry duplicated events: first=%d retry=%d err=%v", len(approved.Events), len(approvedRetry.Events), err)
+	}
+	if _, err := svc.SetSupplierReturnStatus(ret.ID, "approved", "Different note"); err == nil {
+		t.Fatal("same supplier-return status accepted a changed event note")
 	}
 	courier, err := svc.CreateCourier(CourierInput{Name: "Return Courier", TrackingURL: "https://track.example/{waybill}"})
 	if err != nil {

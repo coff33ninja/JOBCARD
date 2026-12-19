@@ -395,6 +395,10 @@ func TestDraftArchiveRestoreAndDeleteBoundaries(t *testing.T) {
 	if err != nil || archived.ArchivedAt == nil {
 		t.Fatalf("archive draft = %+v, %v", archived, err)
 	}
+	archivedRetry, err := s.ArchiveDraft(doc.ID)
+	if err != nil || archivedRetry.ArchivedAt == nil || *archivedRetry.ArchivedAt != *archived.ArchivedAt || archivedRetry.UpdatedAt != archived.UpdatedAt {
+		t.Fatalf("archive retry changed the existing archive: first=%+v retry=%+v err=%v", archived, archivedRetry, err)
+	}
 	active, err := s.ListDocuments(DocFilters{})
 	if err != nil || len(active) != 0 {
 		t.Fatalf("active documents after archive = %v, %v", active, err)
@@ -407,6 +411,10 @@ func TestDraftArchiveRestoreAndDeleteBoundaries(t *testing.T) {
 	restored, err := s.RestoreDraft(doc.ID)
 	if err != nil || restored.ArchivedAt != nil {
 		t.Fatalf("restore draft = %+v, %v", restored, err)
+	}
+	restoredRetry, err := s.RestoreDraft(doc.ID)
+	if err != nil || restoredRetry.ArchivedAt != nil || restoredRetry.UpdatedAt != restored.UpdatedAt {
+		t.Fatalf("restore retry changed the existing restore: first=%+v retry=%+v err=%v", restored, restoredRetry, err)
 	}
 	if _, err := s.DeleteDraft(doc.ID); err != nil {
 		t.Fatalf("delete restored draft: %v", err)
@@ -684,6 +692,8 @@ func TestStatusTransitionsAndCancel(t *testing.T) {
 	if got, err := s.SetStatus(q.ID, "accepted"); err != nil || got.Status != "accepted" {
 		t.Fatalf("accept %v %v", got.Status, err)
 	}
+	_, err = s.SetStatus(q.ID, "accepted")
+	wantStatus(t, err, 400, "VALIDATION_FAILED")
 }
 
 func TestConvertQuotation(t *testing.T) {

@@ -62,6 +62,10 @@ func TestContractLifecycleAndAudit(t *testing.T) {
 		if updated.Status != status {
 			t.Fatalf("status = %q, want %q", updated.Status, status)
 		}
+		replayed, replayErr := s.SetContractStatus(contract.ID, status)
+		if replayErr != nil || replayed.Status != status {
+			t.Fatalf("same-status contract retry = %+v, %v", replayed, replayErr)
+		}
 	}
 	if _, err := s.SetContractStatus(contract.ID, "active"); err == nil {
 		t.Fatal("terminal contract was reactivated")

@@ -42,12 +42,12 @@ An existing matching attachment that fails integrity verification is not silentl
 - Catalogue service/category creation uses stable unique service codes/category keys.
 - Supplier invoice numbers and supplier credit-note numbers are unique within their supplier scope.
 - Quotation replacement and quotation conversion are constrained to one active replacement/conversion per source quotation.
-- Issue, archive, restore, void, approval decision and other lifecycle operations are state transitions rather than independent resource creation. They may still append history or audit rows. A state guard alone does not prove retry safety; repeated same-state requests need route-specific tests before these operations can be classified as fully retry-safe.
+- Lifecycle/state-transition retry behavior is now explicitly covered for the highest-risk routes: purchase status rejects a repeated transition without another audit event; shipment status rejects a repeated transition without another shipment event or freight allocation; parcel status rejects a repeated transition; document status rejects a repeated transition; contract status returns the existing contract for the same status; supplier-return, return-dispatch and stock-reservation status handlers return the existing event history for an identical status/note retry; supplier-invoice void and document issue retries return the existing result; draft archive/restore retries are no-ops that preserve the original timestamps. Approval decision and reconciliation remain single-use state machines; tests verify duplicate decisions and concurrent reconciliation do not create duplicate effects. These are intentional replay contracts: some return the original resource, while state guards return a conflict when the operation is not safe to repeat.
 - Settings updates are replacement-style writes. Backup execution is intentionally repeatable and produces a distinct verified backup archive.
 
 ## Remaining verification
 
-1. Finish a route-by-route replay audit of purchase, shipment, parcel, supplier-return, reservation, contract-status, document-status, archive/restore and approval state-transition handlers. Verify repeated same-state requests do not append duplicate history or trigger duplicate side effects.
+1. Reconcile the inventory against every POST/PATCH route in server.go, including any route not yet represented above, and add API-level replay assertions where only core-level coverage currently exists.
 2. Review any future POST route against this inventory before exposing it through HTTP, MCP or the frontend.
 3. Keep compatibility for callers that omit optional Idempotency-Key headers where documented, but all first-party UI and MCP create/append workflows should supply stable keys.
 

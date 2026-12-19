@@ -60,8 +60,16 @@ func TestSupplierReturnCourierDispatchLifecycleProofsAndAudit(t *testing.T) {
 	if _, err := svc.SetSupplierReturnStatus(ret.ID, "accepted", "Supplier accepted early"); err == nil {
 		t.Fatal("supplier accepted before courier delivery")
 	}
-	if _, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchCollected, "Courier collected parcel"); err != nil {
+	collected, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchCollected, "Courier collected parcel")
+	if err != nil {
 		t.Fatal(err)
+	}
+	collectedRetry, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchCollected, "Courier collected parcel")
+	if err != nil || len(collectedRetry.Events) != len(collected.Events) {
+		t.Fatalf("same dispatch status retry duplicated events: first=%d retry=%d err=%v", len(collected.Events), len(collectedRetry.Events), err)
+	}
+	if _, err := svc.SetSupplierReturnDispatchStatus(dispatch.ID, SupplierReturnDispatchCollected, "Different note"); err == nil {
+		t.Fatal("same dispatch status accepted a changed event note")
 	}
 	stock, err := svc.ListStockItems()
 	if err != nil {
