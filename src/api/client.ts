@@ -169,7 +169,7 @@ export interface ApiClient {
   createPurchase(input: PurchaseInput, idempotencyKey: string): Promise<Purchase>;
   updatePurchase(id: string, input: PurchaseUpdateInput): Promise<Purchase>;
   setPurchaseStatus(id: string, status: "ordered" | "cancelled"): Promise<Purchase>;
-  addPurchaseLine(id: string, input: PurchaseLineInput): Promise<Purchase>;
+  addPurchaseLine(id: string, input: PurchaseLineInput, idempotencyKey?: string): Promise<Purchase>;
   updatePurchaseLine(id: string, lineId: string, input: PurchaseLineInput): Promise<Purchase>;
   deletePurchaseLine(id: string, lineId: string): Promise<Purchase>;
   listPurchaseReceipts(id: string): Promise<PurchaseReceipt[]>;
@@ -215,7 +215,7 @@ export interface ApiClient {
   updateService(id: string, input: UpdateCatalogueServiceInput): Promise<CatalogueService>;
   listServicePriceHistory(id: string): Promise<ServicePriceHistory[]>;
   setServiceActive(id: string, active: boolean): Promise<CatalogueService>;
-  addServices(documentId: string, services: ServiceSelection[]): Promise<Doc>;
+  addServices(documentId: string, services: ServiceSelection[], idempotencyKey?: string): Promise<Doc>;
   listArchivedClients(): Promise<Client[]>;
   findPotentialDuplicateClients(input: CreateClientInput): Promise<ClientDuplicateMatch[]>;
   createClient(input: CreateClientInput): Promise<Client>;

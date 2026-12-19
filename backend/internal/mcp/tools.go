@@ -520,23 +520,25 @@ func (s *Server) tools() []tool {
 				}
 				return out, nil
 			}},
-		{Name: "add_services", Description: "Add catalogue services to an unissued draft in one step: priced lines (with a catalogue price snapshot), and for quotations and job cards also work items, scope, exclusions and turnaround. Invoices only get lines and notes. Custom services have no price and cannot go on an invoice. A \"from\" price is indicative: the disclaimer is added, and an invoice cannot be issued until the line price basis is set to fixed. Never issues or records payments.", Write: true,
+		{Name: "add_services", Description: "Add catalogue services to an unissued draft. Supply a unique 8-128 character idempotencyKey and reuse the same key and payload after an uncertain response; changed payload reuse is rejected. The operation appends priced lines and the appropriate work/scope details without issuing or recording payments.", Write: true,
 			Schema: obj(map[string]any{
-				"id": str("Draft document ID"),
+				"id":             str("Draft document ID"),
+				"idempotencyKey": str("Unique 8-128 character retry key; reuse the same key and payload after an uncertain response"),
 				"services": arr(obj(map[string]any{
 					"serviceId": str("Catalogue service ID from list_services"),
 					"qty":       num("Quantity, default 1 (use for per-unit services such as per device)"),
 				}, "serviceId"), "Services to add"),
-			}, "id", "services"),
+			}, "id", "services", "idempotencyKey"),
 			Run: func(a json.RawMessage) (any, error) {
 				var in struct {
-					ID       string                  `json:"id"`
-					Services []core.ServiceSelection `json:"services"`
+					ID             string                  `json:"id"`
+					Services       []core.ServiceSelection `json:"services"`
+					IdempotencyKey string                  `json:"idempotencyKey"`
 				}
 				if err := decode(a, &in); err != nil {
 					return nil, err
 				}
-				return svc.AddServicesToDocument(in.ID, in.Services)
+				return svc.AddServicesToDocument(in.ID, in.Services, in.IdempotencyKey)
 			}},
 		{Name: "get_dashboard", Description: "Totals invoiced/paid/outstanding/overdue, status counts, ageing, monthly figures and the next free numbers for a year.",
 			Schema: obj(map[string]any{"year": integer("Four digit year, defaults to the current year")}),

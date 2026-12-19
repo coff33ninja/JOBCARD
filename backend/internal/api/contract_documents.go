@@ -110,6 +110,24 @@ func (s *Server) uploadContractDocument(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, &core.AppError{Status: http.StatusUnsupportedMediaType, Code: "UNSUPPORTED_MEDIA_TYPE", Message: "File contents do not match an accepted file type and extension"})
 		return
 	}
+	hash := sha256.Sum256(data)
+	fingerprint := hex.EncodeToString(hash[:])
+	existingDocuments, err := s.Svc.ListContractDocuments(contractID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	for _, existing := range existingDocuments {
+		if existing.Kind != kind || existing.SHA256 != fingerprint || existing.SizeBytes != int64(len(data)) || existing.MimeType != detected {
+			continue
+		}
+		if _, _, err := s.readContractDocumentAttachment(existing); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, existing)
+		return
+	}
 
 	id, err := newAttachmentID()
 	if err != nil {
@@ -152,11 +170,10 @@ func (s *Server) uploadContractDocument(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, fmt.Errorf("publish private attachment: %w", err))
 		return
 	}
-	hash := sha256.Sum256(data)
 	doc := core.ContractDocument{
 		ID: id, ContractID: contractID, Kind: kind, OriginalFilename: name,
 		StoragePath: relative, MimeType: detected, SizeBytes: int64(len(data)),
-		SHA256: hex.EncodeToString(hash[:]), UploadedAt: time.Now().UTC().Format(time.RFC3339),
+		SHA256: fingerprint, UploadedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := s.Svc.CreateContractDocument(doc); err != nil {
 		_ = os.Remove(target)
@@ -166,52 +183,53 @@ func (s *Server) uploadContractDocument(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, doc)
 }
 
+func (s *Server) readContractDocumentAttachment(doc core.ContractDocument) ([]byte, os.FileInfo, error) {
+	root, err := filepath.Abs(filepath.Join(s.Svc.DataDir, "attachments"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve attachment root: %w", err)
+	}
+	candidate := filepath.Join(s.Svc.DataDir, filepath.FromSlash(doc.StoragePath))
+	absolute, err := filepath.Abs(candidate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve attachment path: %w", err)
+	}
+	rel, err := filepath.Rel(root, absolute)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, nil, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_NOT_FOUND", Message: "Attachment is unavailable"}
+	}
+	realRoot, rootErr := filepath.EvalSymlinks(root)
+	realFile, fileErr := filepath.EvalSymlinks(absolute)
+	if rootErr != nil || fileErr != nil {
+		return nil, nil, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_NOT_FOUND", Message: "Attachment is unavailable"}
+	}
+	realRel, err := filepath.Rel(realRoot, realFile)
+	if err != nil || realRel == ".." || filepath.IsAbs(realRel) || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
+		return nil, nil, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_NOT_FOUND", Message: "Attachment is unavailable"}
+	}
+	info, err := os.Stat(realFile)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != doc.SizeBytes {
+		return nil, nil, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_UNAVAILABLE", Message: "Attachment is missing or invalid"}
+	}
+	data, err := os.ReadFile(realFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read private attachment: %w", err)
+	}
+	hash := sha256.Sum256(data)
+	if int64(len(data)) != doc.SizeBytes || hex.EncodeToString(hash[:]) != doc.SHA256 || sniffContractDocument(data) != doc.MimeType {
+		return nil, nil, &core.AppError{Status: http.StatusConflict, Code: "ATTACHMENT_INTEGRITY_FAILED", Message: "Attachment failed its integrity check"}
+	}
+	return data, info, nil
+}
+
 func (s *Server) downloadContractDocument(w http.ResponseWriter, r *http.Request) {
 	doc, err := s.Svc.GetContractDocument(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	root, err := filepath.Abs(filepath.Join(s.Svc.DataDir, "attachments"))
+	data, info, err := s.readContractDocumentAttachment(doc)
 	if err != nil {
-		writeErr(w, fmt.Errorf("resolve attachment root: %w", err))
-		return
-	}
-	candidate := filepath.Join(s.Svc.DataDir, filepath.FromSlash(doc.StoragePath))
-	absolute, err := filepath.Abs(candidate)
-	if err != nil {
-		writeErr(w, fmt.Errorf("resolve attachment path: %w", err))
-		return
-	}
-	rel, err := filepath.Rel(root, absolute)
-	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		writeErr(w, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_NOT_FOUND", Message: "Attachment is unavailable"})
-		return
-	}
-	realRoot, rootErr := filepath.EvalSymlinks(root)
-	realFile, fileErr := filepath.EvalSymlinks(absolute)
-	if rootErr != nil || fileErr != nil {
-		writeErr(w, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_NOT_FOUND", Message: "Attachment is unavailable"})
-		return
-	}
-	realRel, err := filepath.Rel(realRoot, realFile)
-	if err != nil || realRel == ".." || filepath.IsAbs(realRel) || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
-		writeErr(w, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_NOT_FOUND", Message: "Attachment is unavailable"})
-		return
-	}
-	info, err := os.Stat(realFile)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != doc.SizeBytes {
-		writeErr(w, &core.AppError{Status: http.StatusNotFound, Code: "ATTACHMENT_UNAVAILABLE", Message: "Attachment is missing or invalid"})
-		return
-	}
-	data, err := os.ReadFile(realFile)
-	if err != nil {
-		writeErr(w, fmt.Errorf("read private attachment: %w", err))
-		return
-	}
-	hash := sha256.Sum256(data)
-	if int64(len(data)) != doc.SizeBytes || hex.EncodeToString(hash[:]) != doc.SHA256 || sniffContractDocument(data) != doc.MimeType {
-		writeErr(w, &core.AppError{Status: http.StatusConflict, Code: "ATTACHMENT_INTEGRITY_FAILED", Message: "Attachment failed its integrity check"})
+		writeErr(w, err)
 		return
 	}
 	disposition := mime.FormatMediaType("inline", map[string]string{"filename": doc.OriginalFilename})

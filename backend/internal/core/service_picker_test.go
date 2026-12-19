@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestPickerQuotationGetsLineWorkItemAndScope(t *testing.T) {
 	c := mustClient(t, s)
 	q := emptyDraft(t, s, "quotation", c.ID)
 
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 0, cat)}) // qty 0 defaults to 1
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 0, cat)}, "") // qty 0 defaults to 1
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestPickerKeepsExistingScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)})
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)}, "")
 	if err != nil || d.Scope != "My own scope" {
 		t.Fatalf("scope %q err %v", d.Scope, err)
 	}
@@ -91,7 +92,7 @@ func TestPickerFromPriceAddsDisclaimerOnce(t *testing.T) {
 	c := mustClient(t, s)
 	q := emptyDraft(t, s, "quotation", c.ID)
 
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-01", 1, cat)})
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-01", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestPickerFromPriceAddsDisclaimerOnce(t *testing.T) {
 	if !strings.Contains(d.Notes, disclaimer) || !strings.Contains(d.Terms, disclaimer) {
 		t.Fatalf("disclaimer missing: notes=%q terms=%q", d.Notes, d.Terms)
 	}
-	d, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-01", 1, cat)})
+	d, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-01", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestPickerCustomServiceIsWorkItemOnly(t *testing.T) {
 	c := mustClient(t, s)
 	q := emptyDraft(t, s, "quotation", c.ID)
 
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-04", 1, cat)})
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-04", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestPickerCustomServiceIsWorkItemOnly(t *testing.T) {
 	}
 
 	inv := emptyDraft(t, s, "invoice", c.ID)
-	_, err = s.AddServicesToDocument(inv.ID, []ServiceSelection{pick("ONS-04", 1, cat)})
+	_, err = s.AddServicesToDocument(inv.ID, []ServiceSelection{pick("ONS-04", 1, cat)}, "")
 	wantStatus(t, err, 409, "SERVICE_NOT_QUOTABLE")
 }
 
@@ -144,7 +145,7 @@ func TestPickerPerUnitQuantity(t *testing.T) {
 	c := mustClient(t, s)
 	q := emptyDraft(t, s, "quotation", c.ID)
 
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("BIZ-01", 4, cat)})
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("BIZ-01", 4, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,15 +168,15 @@ func TestPickerExclusionsDedupedAndTurnaroundFilledOnce(t *testing.T) {
 	if cat["WS-03"].Exclusions == "" || cat["WS-01"].DurationText == "" {
 		t.Skip("catalogue has no exclusions for WS-03 or duration for WS-01")
 	}
-	s.AddServicesToDocument(q.ID, []ServiceSelection{pick("WS-03", 1, cat)})
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("WS-03", 1, cat)})
+	s.AddServicesToDocument(q.ID, []ServiceSelection{pick("WS-03", 1, cat)}, "")
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("WS-03", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Count(d.Exclusions, cat["WS-03"].Exclusions) != 1 {
 		t.Fatalf("exclusion should appear exactly once: %q", d.Exclusions)
 	}
-	d, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("WS-01", 1, cat)})
+	d, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("WS-01", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func TestPickerExclusionsDedupedAndTurnaroundFilledOnce(t *testing.T) {
 	if first == "" {
 		t.Fatal("turnaround should be filled from a service duration")
 	}
-	d, _ = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)})
+	d, _ = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)}, "")
 	if d.Turnaround != first {
 		t.Fatalf("turnaround must not be overwritten once set: %q -> %q", first, d.Turnaround)
 	}
@@ -195,7 +196,7 @@ func TestPickerInvoiceOnlyGetsLinesAndNotes(t *testing.T) {
 	c := mustClient(t, s)
 	inv := emptyDraft(t, s, "invoice", c.ID)
 
-	d, err := s.AddServicesToDocument(inv.ID, []ServiceSelection{pick("WS-03", 1, cat), pick("ONS-01", 1, cat)})
+	d, err := s.AddServicesToDocument(inv.ID, []ServiceSelection{pick("WS-03", 1, cat), pick("ONS-01", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +217,7 @@ func TestPickerMultipleServicesIndicativeTotal(t *testing.T) {
 	c := mustClient(t, s)
 	q := emptyDraft(t, s, "quotation", c.ID)
 
-	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat), pick("REM-02", 2, cat), pick("ONS-04", 1, cat)})
+	d, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat), pick("REM-02", 2, cat), pick("ONS-04", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,17 +233,17 @@ func TestPickerRejections(t *testing.T) {
 	c := mustClient(t, s)
 
 	q := emptyDraft(t, s, "quotation", c.ID)
-	_, err := s.AddServicesToDocument(q.ID, nil)
+	_, err := s.AddServicesToDocument(q.ID, nil, "")
 	wantStatus(t, err, 400, "VALIDATION_FAILED")
-	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{{ServiceID: "svc-nope", Qty: 1}})
+	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{{ServiceID: "svc-nope", Qty: 1}}, "")
 	wantStatus(t, err, 400, "VALIDATION_FAILED")
-	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{{ServiceID: cat["REM-01"].ID, Qty: -1}})
+	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{{ServiceID: cat["REM-01"].ID, Qty: -1}}, "")
 	wantStatus(t, err, 400, "VALIDATION_FAILED")
-	_, err = s.AddServicesToDocument("doc-missing", []ServiceSelection{pick("REM-01", 1, cat)})
+	_, err = s.AddServicesToDocument("doc-missing", []ServiceSelection{pick("REM-01", 1, cat)}, "")
 	wantStatus(t, err, 404, "NOT_FOUND")
 
 	// all-or-nothing: a bad second selection leaves the document untouched
-	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat), {ServiceID: "svc-nope", Qty: 1}})
+	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat), {ServiceID: "svc-nope", Qty: 1}}, "")
 	wantStatus(t, err, 400, "VALIDATION_FAILED")
 	if got, _ := s.GetDocument(q.ID); len(got.Lines) != 0 || len(got.WorkItems) != 0 {
 		t.Fatalf("failed request changed the document: %+v", got)
@@ -252,7 +253,7 @@ func TestPickerRejections(t *testing.T) {
 	if _, err := s.DB.Exec(`UPDATE services SET active=0 WHERE id=?`, cat["REM-02"].ID); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-02", 1, cat)})
+	_, err = s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-02", 1, cat)}, "")
 	wantStatus(t, err, 409, "SERVICE_INACTIVE")
 
 	// archived draft
@@ -260,7 +261,7 @@ func TestPickerRejections(t *testing.T) {
 	if _, err := s.DB.Exec(`UPDATE documents SET archived_at=? WHERE id=?`, nowISO(), arch.ID); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.AddServicesToDocument(arch.ID, []ServiceSelection{pick("REM-01", 1, cat)})
+	_, err = s.AddServicesToDocument(arch.ID, []ServiceSelection{pick("REM-01", 1, cat)}, "")
 	wantStatus(t, err, 409, "DOCUMENT_ARCHIVED")
 
 	// issued document
@@ -268,7 +269,7 @@ func TestPickerRejections(t *testing.T) {
 	if _, err := s.IssueDocument(issued.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.AddServicesToDocument(issued.ID, []ServiceSelection{pick("REM-01", 1, cat)})
+	_, err = s.AddServicesToDocument(issued.ID, []ServiceSelection{pick("REM-01", 1, cat)}, "")
 	wantStatus(t, err, 409, "CANNOT_EDIT_ISSUED")
 }
 
@@ -278,7 +279,7 @@ func TestIssueBlocksUnconfirmedFromPriceOnInvoices(t *testing.T) {
 	c := mustClient(t, s)
 
 	inv := emptyDraft(t, s, "invoice", c.ID)
-	d, err := s.AddServicesToDocument(inv.ID, []ServiceSelection{pick("ONS-01", 1, cat)})
+	d, err := s.AddServicesToDocument(inv.ID, []ServiceSelection{pick("ONS-01", 1, cat)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +300,7 @@ func TestIssueBlocksUnconfirmedFromPriceOnInvoices(t *testing.T) {
 
 	// quotations may be issued with a 'from' price
 	q := emptyDraft(t, s, "quotation", c.ID)
-	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-01", 1, cat)}); err != nil {
+	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("ONS-01", 1, cat)}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.IssueDocument(q.ID, ""); err != nil {
@@ -312,10 +313,10 @@ func TestServiceUsageTrackingRanksSelectionsAndIsAppendOnly(t *testing.T) {
 	cat := importCatalogue(t, s)
 	client := mustClient(t, s)
 	q := emptyDraft(t, s, "quotation", client.ID)
-	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 2, cat), pick("REM-02", 1, cat)}); err != nil {
+	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 2, cat), pick("REM-02", 1, cat)}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)}); err != nil {
+	if _, err := s.AddServicesToDocument(q.ID, []ServiceSelection{pick("REM-01", 1, cat)}, ""); err != nil {
 		t.Fatal(err)
 	}
 	usage, err := s.ListServiceUsage(8)
@@ -342,7 +343,7 @@ func TestCatalogueAdministrationPreservesSnapshotsAndAuditsPriceChanges(t *testi
 	client := mustClient(t, s)
 	service := catalogue["REM-01"]
 	quote := emptyDraft(t, s, "quotation", client.ID)
-	original, err := s.AddServicesToDocument(quote.ID, []ServiceSelection{pick("REM-01", 1, catalogue)})
+	original, err := s.AddServicesToDocument(quote.ID, []ServiceSelection{pick("REM-01", 1, catalogue)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,5 +417,79 @@ func TestCatalogueAdministrationPreservesSnapshotsAndAuditsPriceChanges(t *testi
 	}
 	if !restored.Active {
 		t.Fatal("service was not restored")
+	}
+}
+
+func TestAddServicesToDocumentIdempotency(t *testing.T) {
+	s := newTestService(t)
+	catalogue := importCatalogue(t, s)
+	client := mustClient(t, s)
+	doc := emptyDraft(t, s, "quotation", client.ID)
+	selections := []ServiceSelection{pick("REM-01", 0, catalogue)}
+	first, err := s.AddServicesToDocument(doc.ID, selections, "document-services-retry-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Lines) != 1 || len(first.WorkItems) != 1 {
+		t.Fatalf("first result lines/work=%d/%d", len(first.Lines), len(first.WorkItems))
+	}
+	retry, err := s.AddServicesToDocument(doc.ID, selections, "document-services-retry-001")
+	if err != nil || len(retry.Lines) != 1 || len(retry.WorkItems) != 1 {
+		t.Fatalf("retry lines/work=%d/%d err=%v", len(retry.Lines), len(retry.WorkItems), err)
+	}
+	var usage, records int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM service_usage_events WHERE document_id=?", doc.ID).Scan(&usage); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM append_operation_idempotency WHERE operation='document_services_add' AND idempotency_key='document-services-retry-001'").Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if usage != 1 || records != 1 {
+		t.Fatalf("usage/ledger counts=%d/%d", usage, records)
+	}
+	changed := []ServiceSelection{pick("REM-01", 2, catalogue)}
+	if _, err := s.AddServicesToDocument(doc.ID, changed, "document-services-retry-001"); err == nil {
+		t.Fatal("changed service selection reused key")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Status != 409 || ae.Code != "IDEMPOTENCY_KEY_REUSED" {
+			t.Fatalf("changed selection error=%v", err)
+		}
+	}
+	if _, err := s.AddServicesToDocument(doc.ID, selections, " bad-key "); err == nil {
+		t.Fatal("invalid key accepted")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Status != 400 {
+			t.Fatalf("invalid key error=%v", err)
+		}
+	}
+}
+
+func TestAddServicesToDocumentLedgerFailureRollsBackDocumentAndUsage(t *testing.T) {
+	s := newTestService(t)
+	catalogue := importCatalogue(t, s)
+	client := mustClient(t, s)
+	doc := emptyDraft(t, s, "quotation", client.ID)
+	if _, err := s.DB.Exec("CREATE TRIGGER fail_document_services_retry BEFORE INSERT ON append_operation_idempotency WHEN NEW.operation='document_services_add' BEGIN SELECT RAISE(ABORT,'injected ledger failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.AddServicesToDocument(doc.ID, []ServiceSelection{pick("REM-01", 2, catalogue)}, "document-services-rollback-001")
+	if err == nil {
+		t.Fatal("injected idempotency ledger failure did not fail")
+	}
+	current, err := s.GetDocument(doc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usage, records int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM service_usage_events WHERE document_id=?", doc.ID).Scan(&usage); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM append_operation_idempotency WHERE operation='document_services_add'").Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Lines) != 0 || len(current.WorkItems) != 0 || usage != 0 || records != 0 {
+		t.Fatalf("rollback left lines=%d work=%d usage=%d records=%d", len(current.Lines), len(current.WorkItems), usage, records)
 	}
 }

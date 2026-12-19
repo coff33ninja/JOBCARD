@@ -15,7 +15,7 @@ func (s *Server) addServicesToDocument(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	d, err := s.Svc.AddServicesToDocument(r.PathValue("id"), in.Services)
+	d, err := s.Svc.AddServicesToDocument(r.PathValue("id"), in.Services, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -405,16 +405,43 @@ func validatePurchaseLine(line PurchaseLineInput) (PurchaseLineInput, error) {
 	return line, nil
 }
 
-func (s *Service) AddPurchaseLine(purchaseID string, input PurchaseLineInput) (Purchase, error) {
+func (s *Service) AddPurchaseLine(purchaseID string, input PurchaseLineInput, idempotencyKey string) (Purchase, error) {
 	line, err := validatePurchaseLine(input)
 	if err != nil {
 		return Purchase{}, err
+	}
+	key, err := optionalIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return Purchase{}, err
+	}
+	fingerprint := ""
+	if key != "" {
+		fingerprint, err = appendOperationFingerprint("purchase_line_add", purchaseID, line)
+		if err != nil {
+			return Purchase{}, err
+		}
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return Purchase{}, err
 	}
 	defer tx.Rollback()
+	if key != "" {
+		lineID, found, err := findAppendOperationIdempotency(tx, "purchase_line_add", key, fingerprint)
+		if err != nil {
+			return Purchase{}, err
+		}
+		if found {
+			var exists int
+			if err := tx.QueryRow("SELECT COUNT(*) FROM purchase_lines WHERE id=? AND purchase_id=?", lineID, purchaseID).Scan(&exists); err != nil {
+				return Purchase{}, err
+			}
+			if exists == 0 {
+				return Purchase{}, appErr(http.StatusConflict, "IDEMPOTENCY_TARGET_DELETED", "The purchase line created by this Idempotency-Key no longer exists; use a new key")
+			}
+			return getPurchase(tx, purchaseID)
+		}
+	}
 	var status string
 	if err := tx.QueryRow("SELECT status FROM purchases WHERE id=?", purchaseID).Scan(&status); errors.Is(err, sql.ErrNoRows) {
 		return Purchase{}, notFound("Purchase", purchaseID)
@@ -424,8 +451,14 @@ func (s *Service) AddPurchaseLine(purchaseID string, input PurchaseLineInput) (P
 	if status != "draft" {
 		return Purchase{}, appErr(http.StatusConflict, "PURCHASE_NOT_EDITABLE", "Only draft purchase orders can be edited")
 	}
-	if _, err := tx.Exec(`INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,weight_grams,notes) VALUES(?,?,?, ?,0,?,?,?,?)`, newID("purchase-line"), purchaseID, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.WeightGrams, line.Notes); err != nil {
+	lineID := newID("purchase-line")
+	if _, err := tx.Exec("INSERT INTO purchase_lines(id,purchase_id,description,quantity_ordered,quantity_received,unit_cost_cents,markup_percent,weight_grams,notes) VALUES(?,?,?, ?,0,?,?,?,?)", lineID, purchaseID, line.Description, line.Quantity, line.UnitCostCents, line.MarkupPercent, line.WeightGrams, line.Notes); err != nil {
 		return Purchase{}, err
+	}
+	if key != "" {
+		if err := recordAppendOperationIdempotency(tx, "purchase_line_add", key, fingerprint, lineID); err != nil {
+			return Purchase{}, err
+		}
 	}
 	now := nowISO()
 	if _, err := tx.Exec("INSERT INTO audit_log(ts,source,action,target,detail) VALUES(?,?,?,?,?)", now, "api", "purchase_line_added", purchaseID, `{}`); err != nil {

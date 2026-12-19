@@ -18,7 +18,7 @@ Maximum file size is 10 MiB. The request is authenticated by the existing API se
 
 ## Response
 
-201 with safe document metadata. No filesystem path is returned.
+201 with safe document metadata for a new attachment; 200 with the original metadata when the same contract, document kind and file content are uploaded again. No filesystem path is returned.
 
 ## Errors
 
@@ -27,10 +27,11 @@ Maximum file size is 10 MiB. The request is authenticated by the existing API se
 - 404 when the contract does not exist.
 - 413 when the upload exceeds the size limit.
 - 415 for unsupported extensions or content signatures that do not match.
+- 409 ATTACHMENT_INTEGRITY_FAILED when a matching existing attachment is present but its stored bytes fail verification.
 
 ## Rules and side effects
 
-The server validates the file extension and content signature, ignores the browser MIME claim, generates a random stored filename, writes beneath private DataDir attachments storage, and records SHA-256 metadata. A failed metadata insert removes the newly published file. The UI must not retry by creating a new contract.
+The server validates the file extension and content signature, ignores the browser MIME claim, generates a random stored filename, writes beneath private DataDir attachments storage, and records SHA-256 metadata. An identical retry for the same contract and kind returns the existing verified document instead of creating a duplicate. If the stored copy fails its integrity check, the request returns 409 rather than silently creating a second record. A failed metadata insert removes the newly published file. The UI must not retry by creating a new contract.
 
 ## Example
 

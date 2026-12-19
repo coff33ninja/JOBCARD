@@ -110,6 +110,7 @@ export class MockApi implements ApiClient {
   private readonly purchaseReceipts = new Map<string, PurchaseReceipt[]>();
   private readonly purchaseShipments = new Map<string, PurchaseShipment[]>();
   private readonly purchaseIdempotency = new Map<string, { fingerprint: string; purchaseId: string }>();
+  private readonly purchaseLineIdempotency = new Map<string, { fingerprint: string; purchaseId: string; lineId: string }>();
   private readonly receiptIdempotency = new Map<string, { fingerprint: string; result: PurchaseReceiptResult }>();
   private readonly shipmentIdempotency = new Map<string, { fingerprint: string; shipmentId: string }>();
   private readonly shipmentParcelIdempotency = new Map<string, { fingerprint: string; shipmentId: string; parcelId: string }>();
@@ -145,6 +146,7 @@ export class MockApi implements ApiClient {
   private quotationRevisions: DocumentRevision[] = [];
   private readonly quotationRevisionIdempotency = new Map<string, { fingerprint: string; documentId: string; result: Doc }>();
   private readonly documentCreationIdempotency = new Map<string, { fingerprint: string; documentId: string }>();
+  private readonly documentServiceAdditionIdempotency = new Map<string, { fingerprint: string; documentId: string }>();
   private readonly paymentIdempotency = new Map<string, { documentId: string; fingerprint: string }>();
   private readonly paymentReversalIdempotency = new Map<string,{documentId:string;paymentId:string;fingerprint:string}>();
   private readonly stockIntakeIdempotency = new Map<string, { intakeId: string; fingerprint: string }>();
@@ -982,9 +984,21 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(updated));
   }
 
-  async addPurchaseLine(id: string, input: PurchaseLineInput): Promise<Purchase> {
+  async addPurchaseLine(id: string, input: PurchaseLineInput, idempotencyKey = ''): Promise<Purchase> {
     const purchase = this.purchases.find((item) => item.id === id);
     if (!purchase) throw new ApiError(404, 'NOT_FOUND', 'Purchase not found');
+    const key = idempotencyKey.trim();
+    if (idempotencyKey && (key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key))) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line idempotency key');
+    const normalized = { ...input, description: input.description.trim(), weightGrams: input.weightGrams ?? 0, notes: (input.notes || '').trim() };
+    const fingerprint = JSON.stringify({ purchaseId: id, input: normalized });
+    if (key) {
+      const previous = this.purchaseLineIdempotency.get(key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different purchase line');
+        if (!purchase.lines.some((line) => line.id === previous.lineId)) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The purchase line created by this key no longer exists');
+        return JSON.parse(JSON.stringify(purchase));
+      }
+    }
     if (purchase.status !== 'draft') throw new ApiError(409, 'PURCHASE_NOT_EDITABLE', 'Only draft purchases can be edited');
     if (!input.description.trim() || !Number.isInteger(input.quantity) || input.quantity < 1 || input.unitCostCents <= 0 || !Number.isInteger(input.weightGrams ?? 0) || (input.weightGrams ?? 0) < 0 || (input.weightGrams ?? 0) > 1_000_000_000 || ![8, 9, 10].includes(input.markupPercent)) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid purchase line');
@@ -993,6 +1007,7 @@ export class MockApi implements ApiClient {
     purchase.lines.push(line);
     purchase.totalCents += line.quantityOrdered * line.unitCostCents;
     purchase.updatedAt = new Date().toISOString();
+    if (key) this.purchaseLineIdempotency.set(key, { fingerprint, purchaseId: id, lineId: line.id });
     return JSON.parse(JSON.stringify(purchase));
   }
 
@@ -1932,11 +1947,24 @@ export class MockApi implements ApiClient {
     return JSON.parse(JSON.stringify(service));
   }
 
-  async addServices(documentId: string, services: ServiceSelection[]): Promise<Doc> {
+  async addServices(documentId: string, services: ServiceSelection[], idempotencyKey = ''): Promise<Doc> {
+    const key = idempotencyKey.trim();
+    if (idempotencyKey && (key !== idempotencyKey || !/^[A-Za-z0-9._:-]{8,128}$/.test(key))) throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid service addition idempotency key');
+    const normalized = services.map((item) => ({ serviceId: item.serviceId.trim(), qty: item.qty || 1 }));
+    const fingerprint = JSON.stringify({ documentId, services: normalized });
     const index = this.documents.findIndex((document) => document.id === documentId);
-    if (index < 0) throw new ApiError(404, 'NOT_FOUND', `Document ${documentId} not found`);
-    const updated = applyServices(this.documents[index], this.services, services, this.settings.taxRate);
+    if (key) {
+      const previous = this.documentServiceAdditionIdempotency.get(key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint || previous.documentId !== documentId) throw new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different service addition');
+        if (index < 0) throw new ApiError(409, 'IDEMPOTENCY_TARGET_DELETED', 'The document updated by this key no longer exists');
+        return JSON.parse(JSON.stringify(this.documents[index]));
+      }
+    }
+    if (index < 0) throw new ApiError(404, 'NOT_FOUND', 'Document ' + documentId + ' not found');
+    const updated = applyServices(this.documents[index], this.services, normalized, this.settings.taxRate);
     this.documents[index] = updated;
+    if (key) this.documentServiceAdditionIdempotency.set(key, { fingerprint, documentId });
     return JSON.parse(JSON.stringify(updated));
   }
 

@@ -199,3 +199,150 @@ func TestPurchaseDatabaseGuardsProtectOrderedRecords(t *testing.T) {
 		t.Fatal("ordered purchase was reopened by direct SQL")
 	}
 }
+
+func TestPurchaseLineAdditionIdempotencyAndTombstone(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Purchase line retry supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	purchase, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", Lines: []PurchaseLineInput{{Description: "Initial", Quantity: 1, UnitCostCents: 1000, MarkupPercent: 8}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PurchaseLineInput{Description: "USB-C adapter", Quantity: 2, UnitCostCents: 2500, MarkupPercent: 9, WeightGrams: 80, Notes: "Retry-safe line"}
+	first, err := s.AddPurchaseLine(purchase.ID, input, "purchase-line-retry-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Lines) != 2 {
+		t.Fatalf("first line count=%d", len(first.Lines))
+	}
+	lineID := first.Lines[1].ID
+	retry, err := s.AddPurchaseLine(purchase.ID, input, "purchase-line-retry-001")
+	if err != nil || len(retry.Lines) != 2 || retry.Lines[1].ID != lineID {
+		t.Fatalf("retry=%+v err=%v", retry, err)
+	}
+	var audits, records int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='purchase_line_added' AND target=?", purchase.ID).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM append_operation_idempotency WHERE operation='purchase_line_add' AND idempotency_key='purchase-line-retry-001'").Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 || records != 1 {
+		t.Fatalf("audit/ledger counts=%d/%d", audits, records)
+	}
+	changed := input
+	changed.Quantity = 3
+	if _, err := s.AddPurchaseLine(purchase.ID, changed, "purchase-line-retry-001"); err == nil {
+		t.Fatal("changed payload reused key")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Status != 409 || ae.Code != "IDEMPOTENCY_KEY_REUSED" {
+			t.Fatalf("changed payload error=%v", err)
+		}
+	}
+	if _, err := s.DeletePurchaseLine(purchase.ID, lineID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddPurchaseLine(purchase.ID, input, "purchase-line-retry-001"); err == nil {
+		t.Fatal("deleted target retry accepted")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Status != 409 || ae.Code != "IDEMPOTENCY_TARGET_DELETED" {
+			t.Fatalf("deleted target error=%v", err)
+		}
+	}
+	if _, err := s.AddPurchaseLine(purchase.ID, input, " bad-key "); err == nil {
+		t.Fatal("invalid idempotency key accepted")
+	} else {
+		var ae *AppError
+		if !errors.As(err, &ae) || ae.Status != 400 {
+			t.Fatalf("invalid key error=%v", err)
+		}
+	}
+}
+
+func TestPurchaseLineIdempotencyLedgerFailureRollsBackLineAndAudit(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Purchase line rollback supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	purchase, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-17", Lines: []PurchaseLineInput{{Description: "Initial", Quantity: 1, UnitCostCents: 1000, MarkupPercent: 8}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("CREATE TRIGGER fail_purchase_line_retry BEFORE INSERT ON append_operation_idempotency WHEN NEW.operation='purchase_line_add' BEGIN SELECT RAISE(ABORT,'injected ledger failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AddPurchaseLine(purchase.ID, PurchaseLineInput{Description: "Rollback", Quantity: 1, UnitCostCents: 1000, MarkupPercent: 8}, "purchase-line-rollback-001")
+	if err == nil {
+		t.Fatal("injected ledger failure did not fail")
+	}
+	var lines, audits int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchase_lines WHERE purchase_id=?", purchase.ID).Scan(&lines); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='purchase_line_added' AND target=?", purchase.ID).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if lines != 1 || audits != 0 {
+		t.Fatalf("rollback left lines/audits=%d/%d", lines, audits)
+	}
+}
+
+func TestPurchaseLineAdditionConcurrentRetriesCreateOneLine(t *testing.T) {
+	s := newTestService(t)
+	supplier, err := s.CreateSupplier(SupplierInput{Name: "Concurrent line supplier"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	purchase, err := s.CreatePurchase(PurchaseInput{SupplierID: supplier.ID, OrderDate: "2026-12-19", Lines: []PurchaseLineInput{{Description: "Initial", Quantity: 1, UnitCostCents: 1000, MarkupPercent: 8}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PurchaseLineInput{Description: "Concurrent retry line", Quantity: 2, UnitCostCents: 2500, MarkupPercent: 9, Notes: "same request"}
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	ids := make(chan string, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			value, callErr := s.AddPurchaseLine(purchase.ID, input, "purchase-line-concurrent-001")
+			if callErr != nil {
+				errs <- callErr
+				return
+			}
+			if len(value.Lines) != 2 {
+				errs <- errors.New("concurrent retry returned duplicate or missing lines")
+				return
+			}
+			ids <- value.Lines[1].ID
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(ids)
+	for callErr := range errs {
+		t.Error(callErr)
+	}
+	first := ""
+	for id := range ids {
+		if first == "" {
+			first = id
+		} else if first != id {
+			t.Errorf("concurrent retry IDs differ: %s and %s", first, id)
+		}
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM purchase_lines WHERE purchase_id=?", purchase.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("purchase line count=%d, want 2", count)
+	}
+}

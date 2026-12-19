@@ -47,7 +47,8 @@ func TestCatalogueToolsListAndAddServices(t *testing.T) {
 	var d struct{ ID string }
 	json.Unmarshal([]byte(text), &d)
 
-	text, isErr = call(t, s, 5, "add_services", map[string]any{"id": d.ID, "services": []map[string]any{{"serviceId": found[0].ID, "qty": 3}}})
+	serviceArgs := map[string]any{"id": d.ID, "idempotencyKey": "mcp-service-retry-001", "services": []map[string]any{{"serviceId": found[0].ID, "qty": 3}}}
+	text, isErr = call(t, s, 5, "add_services", serviceArgs)
 	if isErr || !strings.Contains(text, `"serviceCode":"REM-01"`) {
 		t.Fatalf("add_services: %v %s", isErr, text)
 	}
@@ -58,14 +59,27 @@ func TestCatalogueToolsListAndAddServices(t *testing.T) {
 	if out.TotalCents != 3*found[0].PriceCents {
 		t.Fatalf("total %d, want %d", out.TotalCents, 3*found[0].PriceCents)
 	}
+	text, isErr = call(t, s, 6, "add_services", serviceArgs)
+	if isErr || !strings.Contains(text, "\"serviceCode\":\"REM-01\"") {
+		t.Fatalf("add_services retry: %v %s", isErr, text)
+	}
+	var replay struct {
+		Lines []any `json:"lines"`
+	}
+	if err := json.Unmarshal([]byte(text), &replay); err != nil {
+		t.Fatal(err)
+	}
+	if len(replay.Lines) != 1 {
+		t.Fatalf("MCP retry appended duplicate service lines: %d", len(replay.Lines))
+	}
 
 	// failures are readable results, not protocol errors
-	text, isErr = call(t, s, 6, "add_services", map[string]any{"id": d.ID, "services": []map[string]any{{"serviceId": "svc-nope"}}})
+	text, isErr = call(t, s, 7, "add_services", map[string]any{"id": d.ID, "idempotencyKey": "mcp-service-invalid-002", "services": []map[string]any{{"serviceId": "svc-nope"}}})
 	if !isErr || !strings.Contains(text, "VALIDATION_FAILED") {
 		t.Fatalf("unknown service: %v %s", isErr, text)
 	}
 	// the audit log records the write
-	text, _ = call(t, s, 7, "get_audit_log", map[string]any{})
+	text, _ = call(t, s, 8, "get_audit_log", map[string]any{})
 	if !strings.Contains(text, "add_services") {
 		t.Fatalf("add_services not audited: %s", text)
 	}

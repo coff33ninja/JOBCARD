@@ -77,7 +77,9 @@ func TestPurchaseOrderHTTPWorkflow(t *testing.T) {
 		t.Fatalf("purchase detail=%+v", detail)
 	}
 
-	addedLineResponse := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/lines", `{"description":"USB-C charger","quantity":1,"unitCostCents":5000,"markupPercent":8}`, jsonHdr)
+	linePayload := "{\"description\":\"USB-C charger\",\"quantity\":1,\"unitCostCents\":5000,\"markupPercent\":8,\"notes\":\"\"}"
+	lineHeaders := map[string]string{"Content-Type": "application/json", "Idempotency-Key": "purchase-line-http-retry-001"}
+	addedLineResponse := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/lines", linePayload, lineHeaders)
 	if addedLineResponse.StatusCode != http.StatusCreated {
 		t.Fatalf("add purchase line status=%d", addedLineResponse.StatusCode)
 	}
@@ -90,6 +92,20 @@ func TestPurchaseOrderHTTPWorkflow(t *testing.T) {
 		t.Fatalf("purchase after line add=%+v", withLine)
 	}
 	newLine := withLine.Lines[2]
+	retryLineResponse := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/lines", linePayload, lineHeaders)
+	var retryPurchase core.Purchase
+	if err := json.NewDecoder(retryLineResponse.Body).Decode(&retryPurchase); err != nil {
+		t.Fatal(err)
+	}
+	retryLineResponse.Body.Close()
+	if retryLineResponse.StatusCode != http.StatusCreated || len(retryPurchase.Lines) != 3 || retryPurchase.Lines[2].ID != newLine.ID {
+		t.Fatalf("purchase line retry duplicated: status=%d purchase=%+v", retryLineResponse.StatusCode, retryPurchase)
+	}
+	changedLineResponse := do(t, http.MethodPost, base+"/purchases/"+purchase.ID+"/lines", "{\"description\":\"USB-C adapter\",\"quantity\":2,\"unitCostCents\":5000,\"markupPercent\":8,\"notes\":\"\"}", lineHeaders)
+	if changedLineResponse.StatusCode != http.StatusConflict {
+		t.Fatalf("changed purchase line key status=%d", changedLineResponse.StatusCode)
+	}
+	changedLineResponse.Body.Close()
 	updatedLine := do(t, http.MethodPut, base+"/purchases/"+purchase.ID+"/lines/"+newLine.ID, `{"description":"USB-C charger 65W","quantity":2,"unitCostCents":6000,"markupPercent":9}`, jsonHdr)
 	if updatedLine.StatusCode != http.StatusOK {
 		t.Fatalf("update purchase line status=%d", updatedLine.StatusCode)

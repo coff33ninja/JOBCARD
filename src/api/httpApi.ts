@@ -791,8 +791,10 @@ export class HttpApi implements ApiClient {
     return this.request('/stock/purchases/' + encodeURIComponent(id) + '/status', { method: 'POST', body: JSON.stringify({ status }) }, PurchaseSchema);
   }
 
-  async addPurchaseLine(id: string, input: PurchaseLineInput): Promise<Purchase> {
-    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/lines', { method: 'POST', body: JSON.stringify(input) }, PurchaseSchema);
+  async addPurchaseLine(id: string, input: PurchaseLineInput, idempotencyKey?: string): Promise<Purchase> {
+    return this.request('/stock/purchases/' + encodeURIComponent(id) + '/lines', {
+      method: 'POST', ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}), body: JSON.stringify(input),
+    }, PurchaseSchema);
   }
 
   async updatePurchaseLine(id: string, lineId: string, input: PurchaseLineInput): Promise<Purchase> {
@@ -1003,9 +1005,10 @@ export class HttpApi implements ApiClient {
     return this.request(`/services/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, CatalogueServiceSchema);
   }
 
-  async addServices(documentId: string, services: ServiceSelection[]): Promise<Doc> {
-    return this.request(`/documents/${encodeURIComponent(documentId)}/services`, {
+  async addServices(documentId: string, services: ServiceSelection[], idempotencyKey?: string): Promise<Doc> {
+    return this.request('/documents/' + encodeURIComponent(documentId) + '/services', {
       method: 'POST',
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
       body: JSON.stringify({ services }),
     }, DocSchema);
   }

@@ -76,9 +76,32 @@ func scopeFromNames(names []string) string {
 // AddServicesToDocument appends catalogue services to an unissued draft in one transaction:
 // priced lines (with a snapshot of the catalogue price) and, for quotations and job cards, work items,
 // scope, exclusions and turnaround. Invoices only get lines and notes. Nothing is issued or paid.
-func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection) (domain.Doc, error) {
+func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection, idempotencyKey string) (domain.Doc, error) {
 	if len(selections) == 0 || len(selections) > 50 {
 		return domain.Doc{}, invalid("Select between 1 and 50 services", map[string]string{"services": "Select between 1 and 50 services"})
+	}
+	normalized := make([]ServiceSelection, len(selections))
+	for i, selection := range selections {
+		selection.ServiceID = strings.TrimSpace(selection.ServiceID)
+		if selection.Qty == 0 {
+			selection.Qty = 1
+		}
+		if selection.ServiceID == "" || math.IsNaN(selection.Qty) || math.IsInf(selection.Qty, 0) || selection.Qty <= 0 || selection.Qty > 999 {
+			return domain.Doc{}, invalid("Invalid service selection", map[string]string{"services": "Each service needs an ID and a finite quantity greater than 0 and no more than 999"})
+		}
+		normalized[i] = selection
+	}
+	selections = normalized
+	key, err := optionalIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return domain.Doc{}, err
+	}
+	fingerprint := ""
+	if key != "" {
+		fingerprint, err = appendOperationFingerprint("document_services_add", id, selections)
+		if err != nil {
+			return domain.Doc{}, err
+		}
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -86,6 +109,22 @@ func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection
 	}
 	defer tx.Rollback()
 
+	if key != "" {
+		resourceID, found, err := findAppendOperationIdempotency(tx, "document_services_add", key, fingerprint)
+		if err != nil {
+			return domain.Doc{}, err
+		}
+		if found {
+			if resourceID != id {
+				return domain.Doc{}, appErr(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different document")
+			}
+			d, err := s.getDoc(tx, id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return domain.Doc{}, appErr(http.StatusConflict, "IDEMPOTENCY_TARGET_DELETED", "The document updated by this Idempotency-Key no longer exists; use a new key")
+			}
+			return d, err
+		}
+	}
 	d, err := s.getDoc(tx, id)
 	if err != nil {
 		return d, err
@@ -198,6 +237,11 @@ func (s *Service) AddServicesToDocument(id string, selections []ServiceSelection
 	d.UpdatedAt = nowISO()
 	if err := updateDoc(tx, &d); err != nil {
 		return d, err
+	}
+	if key != "" {
+		if err := recordAppendOperationIdempotency(tx, "document_services_add", key, fingerprint, id); err != nil {
+			return d, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return d, err

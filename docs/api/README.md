@@ -71,6 +71,7 @@ These routes support contract metadata CRUD/status, a dedicated Contracts screen
 - [GET /documents](documents/list.md) — List and filter document register
 - [GET /documents/archived](documents/archived.md) — List archived drafts
 - [GET /documents/{id}](documents/get.md) — Get document by ID
+- [POST /documents/{id}/services](documents/services-add.md) — Add catalogue services to a draft with idempotent retries
 - [POST /documents](documents/create.md) — Create draft document
 - [PUT /documents/{id}](documents/update.md) — Update draft document
 - [POST /documents/{id}/archive](documents/archive.md) — Archive an unissued draft

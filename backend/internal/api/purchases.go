@@ -94,7 +94,7 @@ func (s *Server) addPurchaseLine(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	value, err := s.Svc.AddPurchaseLine(r.PathValue("id"), input)
+	value, err := s.Svc.AddPurchaseLine(r.PathValue("id"), input, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeErr(w, err)
 		return

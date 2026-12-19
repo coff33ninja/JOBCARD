@@ -71,6 +71,29 @@ func TestContractDocumentUploadListAndPrivateDownload(t *testing.T) {
 	if doc.ContractID != contract.ID || doc.Kind != "signed_contract" || doc.MimeType != "application/pdf" || doc.SizeBytes != int64(len(pdf)) {
 		t.Fatalf("unexpected metadata: %+v", doc)
 	}
+	var retryBody bytes.Buffer
+	retryWriter := multipart.NewWriter(&retryBody)
+	_ = retryWriter.WriteField("kind", "signed_contract")
+	retryPart, err := retryWriter.CreateFormFile("file", "same-content-different-name.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = retryPart.Write(pdf)
+	_ = retryWriter.Close()
+	retryRequest, _ := http.NewRequest(http.MethodPost, base+"/contracts/"+contract.ID+"/documents", &retryBody)
+	retryRequest.Header.Set("Content-Type", retryWriter.FormDataContentType())
+	retryResponse, err := http.DefaultClient.Do(retryRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retriedDoc core.ContractDocument
+	if err := json.NewDecoder(retryResponse.Body).Decode(&retriedDoc); err != nil {
+		t.Fatal(err)
+	}
+	retryResponse.Body.Close()
+	if retryResponse.StatusCode != http.StatusOK || retriedDoc.ID != doc.ID {
+		t.Fatalf("identical contract upload retry status/id=%d/%s want %s", retryResponse.StatusCode, retriedDoc.ID, doc.ID)
+	}
 	encoded, _ := json.Marshal(doc)
 	if strings.Contains(string(encoded), "storage_path") || strings.Contains(string(encoded), "attachments") {
 		t.Fatal("private storage path leaked in API metadata")
@@ -204,6 +227,19 @@ func TestContractDocumentDownloadRejectsCorruptedStoredBytes(t *testing.T) {
 	download := do(t, http.MethodGet, ts.URL+"/api/v1/contract-documents/"+doc.ID+"/file", "", nil)
 	if download.StatusCode != http.StatusConflict {
 		t.Fatalf("corrupt attachment status = %d, want 409", download.StatusCode)
+	}
+	var retryBody bytes.Buffer
+	retryWriter := multipart.NewWriter(&retryBody)
+	_ = retryWriter.WriteField("kind", "other")
+	retryPart, _ := retryWriter.CreateFormFile("file", "agreement-retry.pdf")
+	_, _ = retryPart.Write(pdf)
+	_ = retryWriter.Close()
+	retryRequest := httptest.NewRequest(http.MethodPost, ts.URL+"/api/v1/contracts/"+contract.ID+"/documents", &retryBody)
+	retryRequest.Header.Set("Content-Type", retryWriter.FormDataContentType())
+	retryRecorder := httptest.NewRecorder()
+	ts.Config.Handler.ServeHTTP(retryRecorder, retryRequest)
+	if retryRecorder.Code != http.StatusConflict || !strings.Contains(retryRecorder.Body.String(), "ATTACHMENT_INTEGRITY_FAILED") {
+		t.Fatalf("corrupt duplicate retry status/body=%d/%s", retryRecorder.Code, retryRecorder.Body.String())
 	}
 }
 

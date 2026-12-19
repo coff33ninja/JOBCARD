@@ -144,10 +144,10 @@ The broad Worker route intercepted the homepage before the request reached the t
 
 ## Current KUSANAGI process and data isolation
 
-The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v40.exe. The effective command-line shape is:
+The JobCard process is started with the experimental profile. Since 2026-12-19 the Startup shortcut targets the rebuilt executable at %LOCALAPPDATA%\JobCard-Experiments\jobcard-v41-final.exe. The effective command-line shape is:
 
 ```powershell
-& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v40.exe" --addr 127.0.0.1:8080 `
+& "$env:LOCALAPPDATA\JobCard-Experiments\jobcard-v41-final.exe" --addr 127.0.0.1:8080 `
   --data-dir "$env:LOCALAPPDATA\JobCard-Experiments\Data" `
   --clients-dir "$env:LOCALAPPDATA\JobCard-Experiments\Clients" `
   --templates-dir "$env:LOCALAPPDATA\JobCard-Experiments\Templates" `
@@ -160,7 +160,7 @@ The Startup-folder shortcut is:
 
 This starts the server in the interactive Windows user session. It is not a Windows service. If the user logs out or the process exits, the origin can become unavailable even while the Cloudflare Tunnel reports healthy. Confirm the shortcut target and arguments before changing it.
 
-The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to the new v40 executable in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
+The repository-local backend\jobcard.exe remains in use by two already-running --mcp child processes and was intentionally not overwritten while those processes held it open. The Startup shortcut now points to jobcard-v41-final.exe in the experimental profile. Restart the MCP hosts before retiring or replacing the repository-local binary.
 
 Experimental directories:
 
@@ -300,3 +300,20 @@ Related decision: [ADR-0001: Cloudflare Access and loopback hosting](../adr/0001
 - The Cloudflare POST test used key cloudflare-contract-retry-20261219-01 and produced exactly one contract (contract-80abe56f0870), one contract_created audit event and one retry-ledger row. Both E2E test contracts were confirmed to have one row in each of those three records; foreign_key_check returned no violations.
 - The existing Cloudflare Tunnel and ingress were not edited. The tunnel continued forwarding ideagazm.dpdns.org to http://127.0.0.1:8080.
 - The separate production profile %APPDATA%\JobCard and its G:\My Drive\BUSINESS folders were not opened or modified.
+
+
+## 2026-12-19 append-operation idempotency v41 deployment
+
+- The experimental profile was backed up through the application's backup manager before v41 was launched. Archive: C:\Users\coff3\AppData\Roaming\JobCardLauncher\Backups\jobcard-20261219-103535.593341500.zip. It contains 12 entries; ZIP CRC verification returned ok. Size: 1,391,621 bytes. SHA-256: eaf1bc8dba616ceafd54ec57e046f9ce0fc72bad906d1df04d47dca008ab4002.
+- Rebuilt executable: %LOCALAPPDATA%\JobCard-Experiments\jobcard-v41-final.exe, 27,621,376 bytes. SHA-256: D824A957D7D197A1BB07E7AC6746AD3AE040104271B09542C7C5E469F040424B.
+- The Startup shortcut targets jobcard-v41-final.exe. Its existing arguments and working directory were preserved. The interactive origin on 127.0.0.1:8080 is running the v41 executable; the existing Cloudflare Tunnel/ingress was not edited.
+- Migration 41, append_operation_idempotency, is applied to the experimental database. SQLite integrity_check returned ok and foreign_key_check returned no violations.
+- Local EGO Browser purchase-line retry acceptance: purchase purchase-9c8ad6103644. The first POST committed, then the browser response was deliberately dropped. The next Save reused the exact same key. Database evidence: one Retry-safe USB-C adapter line, one append ledger record and one purchase_line_added audit event.
+- Authenticated Cloudflare purchase-line acceptance: first POST 201, identical retry 201 with the same line ID purchase-line-b80423f203c8, changed quantity with the same key 409 IDEMPOTENCY_KEY_REUSED.
+- Local EGO Browser service-picker acceptance: document doc-9fb3ca3be9e7. The first service-add response was deliberately dropped after commit. The second Add reused key document-services-9d1aa235-17ff-4bb2-aacd-3ed1436affb5. Database evidence: one service line, one work item, one service_usage_event and one append ledger row for the UI operation.
+- Authenticated Cloudflare service-picker acceptance: first POST 200, identical retry 200 with unchanged line count, changed quantity with the same key 409 IDEMPOTENCY_KEY_REUSED.
+- Combined database checks after both local and Cloudflare acceptance: the test purchase has one line for each test request, two retry records and two purchase_line_added audit events; the test quotation has two service lines, two work items, two usage events and two retry records. SQLite integrity_check returned ok.
+- Contract document uploads were also changed to return the existing verified document for identical contract/kind/content retries. The existing private-path, byte-integrity and range-download protections remain in place. Authenticated Cloudflare acceptance returned 201 for the first upload and 200 with the same document ID doc-c59ac80f7ae8486f0b4072b2 for the identical retry; SQLite contains exactly one matching contract/kind/content record.
+- Final validation after the contract-document deduplication and v41 append-ledger changes passed: go test -count=1 ./..., go vet ./..., bun run typecheck, bun test (104 passed, 0 failed), docs/api/docs.test.ts and git diff --check. The current rebuilt v41-final executable was built after this validation. The v41-final executable's --check-integrity scan reported zero findings; SQLite integrity_check returned ok and foreign_key_check returned no violations.
+
+- The first-pass write-route classification and remaining lifecycle retry work are documented in docs/security/api-write-idempotency-audit.md. The broader API idempotency TODO remains open pending route-specific repeated-state transition assertions.

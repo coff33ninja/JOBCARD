@@ -111,6 +111,7 @@ export const PurchasesView: React.FC = () => {
   const [headerForm, setHeaderForm] = useState({ supplierInvoiceNumber: '', expectedDate: '', notes: '' });
   const [lineForm, setLineForm] = useState<PurchaseLineInput>(emptyLine());
   const [editingLineId, setEditingLineId] = useState('');
+  const purchaseLineAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [receiveQuantities, setReceiveQuantities] = useState<Record<string, string>>({});
   const [receiveKey, setReceiveKey] = useState(() => keyFor('receipt'));
   const [shipmentForm, setShipmentForm] = useState<PurchaseShipmentInput>(emptyShipment());
@@ -364,9 +365,17 @@ export const PurchasesView: React.FC = () => {
     if (!selected) return;
     setSaving(true); setError(''); setNotice('');
     try {
-      const updated = editingLineId
-        ? await api.updatePurchaseLine(selected.id, editingLineId, lineForm)
-        : await api.addPurchaseLine(selected.id, lineForm);
+      let updated: Purchase;
+      if (editingLineId) {
+        updated = await api.updatePurchaseLine(selected.id, editingLineId, lineForm);
+      } else {
+        const fingerprint = JSON.stringify({ purchaseId: selected.id, input: lineForm });
+        if (!purchaseLineAttemptRef.current || purchaseLineAttemptRef.current.fingerprint !== fingerprint) {
+          purchaseLineAttemptRef.current = { fingerprint, key: keyFor('purchase-line') };
+        }
+        updated = await api.addPurchaseLine(selected.id, lineForm, purchaseLineAttemptRef.current.key);
+        purchaseLineAttemptRef.current = null;
+      }
       setPurchases((current) => current.map((item) => item.id === updated.id ? updated : item));
       setEditingLineId(''); setLineForm(emptyLine());
       await loadDetails(updated);
@@ -921,7 +930,7 @@ export const PurchasesView: React.FC = () => {
                     <label><span className={label}>Weight (g)</span><input type="number" min="0" step="1" className={field} value={lineForm.weightGrams ?? 0} onChange={(event) => setLineForm({ ...lineForm, weightGrams: Math.max(0, Number.parseInt(event.target.value, 10) || 0) })} /></label>
                     <label><span className={label}>Markup</span><select className={field} value={lineForm.markupPercent} onChange={(event) => setLineForm({ ...lineForm, markupPercent: Number(event.target.value) })}><option value={8}>8%</option><option value={9}>9%</option><option value={10}>10%</option></select></label>
                   </div>
-                  <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => { setEditingLineId(''); setLineForm(emptyLine()); }} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Reset</button><button type="button" onClick={() => void saveLine()} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{editingLineId ? 'Save line' : 'Add line'}</button></div>
+                  <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => { setEditingLineId(''); setLineForm(emptyLine()); purchaseLineAttemptRef.current = null; }} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Reset</button><button type="button" onClick={() => void saveLine()} disabled={saving} className="rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{editingLineId ? 'Save line' : 'Add line'}</button></div>
                 </div>}
               </section>
 

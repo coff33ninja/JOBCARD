@@ -689,6 +689,37 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     });
     await assert.rejects(() => api.setFollowUp(quote.id, '2000-01-01'), expectError(400, 'INVALID_DOCUMENT_TYPE'));
   });
+  test('[' + name + '] Purchase-line append and catalogue-service append retries are idempotent', async () => {
+    const api = createClient();
+    const supplier = await api.createSupplier({ name: name + ' Append Retry Supplier', contactPerson: '', phone: '', email: '', website: '', accountNumber: '', vatNumber: '', address: '', paymentTermsDays: 30, leadTimeDays: 0, notes: '' });
+    const purchase = await api.createPurchase({
+      supplierId: supplier.id, supplierInvoiceNumber: '', orderDate: '2026-12-19',
+      expectedDate: null, notes: '', lines: [{ description: 'Existing line', quantity: 1, unitCostCents: 1000, markupPercent: 8, notes: '' }],
+    }, 'append-retry-purchase-001');
+    const lineInput = { description: 'USB-C adapter', quantity: 2, unitCostCents: 2500, markupPercent: 9, weightGrams: 80, notes: 'Retry safe' };
+    const firstPurchase = await api.addPurchaseLine(purchase.id, lineInput, 'append-purchase-line-001');
+    const retryPurchase = await api.addPurchaseLine(purchase.id, lineInput, 'append-purchase-line-001');
+    assert.equal(firstPurchase.lines.length, 2);
+    assert.equal(retryPurchase.lines.length, 2);
+    assert.equal(retryPurchase.lines[1].id, firstPurchase.lines[1].id);
+    await assert.rejects(() => api.addPurchaseLine(purchase.id, { ...lineInput, quantity: 3 }, 'append-purchase-line-001'),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'IDEMPOTENCY_KEY_REUSED');
+
+    const clients = await api.listClients();
+    const quote = await api.createDraft({ type: 'quotation', clientId: clients[0].id, reference: 'Service append retry' });
+    const service = (await api.listServices()).find((item) => item.code === 'REM-01');
+    assert.ok(service);
+    const selections = [{ serviceId: service.id, qty: 2 }];
+    const firstDocument = await api.addServices(quote.id, selections, 'append-document-services-001');
+    const retryDocument = await api.addServices(quote.id, selections, 'append-document-services-001');
+    assert.equal(firstDocument.lines.length, 1);
+    assert.equal(retryDocument.lines.length, 1);
+    assert.equal(retryDocument.lines[0].serviceCode, firstDocument.lines[0].serviceCode);
+    await assert.rejects(() => api.addServices(quote.id, [{ serviceId: service.id, qty: 3 }], 'append-document-services-001'),
+      (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'IDEMPOTENCY_KEY_REUSED');
+    await api.archiveDraft(quote.id);
+  });
+
   test(`[${name}] Service catalogue listing and document selection`, async () => {
     const api = createClient();
     const services = await api.listServices();
@@ -707,11 +738,14 @@ function runApiContractSuite(name: string, createClient: () => ApiClient) {
     try {
       const quote = await api.createDraft({ type: 'quotation', clientId: clients[0].id, reference: 'Catalogue contract test' });
       quoteId = quote.id;
-      const updatedQuote = await api.addServices(quote.id, [
+      const serviceSelections = [
         { serviceId: fixed.id, qty: 2 },
         { serviceId: from.id, qty: 1 },
         { serviceId: custom.id, qty: 1 },
-      ]);
+      ];
+      const updatedQuote = await api.addServices(quote.id, serviceSelections, 'catalogue-selection-retry-001');
+      const retriedQuote = await api.addServices(quote.id, serviceSelections, 'catalogue-selection-retry-001');
+      assert.equal(retriedQuote.lines.length, updatedQuote.lines.length);
       assert.equal(updatedQuote.lines.length, 2);
       assert.ok(updatedQuote.workItems.length >= 3);
       assert.equal(updatedQuote.lines[0].serviceCode, 'REM-01');

@@ -214,6 +214,11 @@ var schemaMigrations = []schemaMigration{
 		Name:    "contract_creation_idempotency",
 		Apply:   migrateContractCreationIdempotency,
 	},
+	{
+		Version: 41,
+		Name:    "append_operation_idempotency",
+		Apply:   migrateAppendOperationIdempotency,
+	},
 }
 
 func migrateDatabase(db *sql.DB) error {
@@ -3871,4 +3876,20 @@ BEGIN SELECT RAISE(ABORT, 'contract creation idempotency records are immutable')
 		return fmt.Errorf("create contract creation idempotency storage: %w", err)
 	}
 	return nil
+}
+
+func migrateAppendOperationIdempotency(q queryer) error {
+	_, err := q.Exec("CREATE TABLE IF NOT EXISTS append_operation_idempotency(\n" +
+		" operation TEXT NOT NULL CHECK(operation IN ('purchase_line_add','document_services_add')),\n" +
+		" idempotency_key TEXT NOT NULL,\n" +
+		" request_fingerprint TEXT NOT NULL CHECK(length(request_fingerprint)=64),\n" +
+		" resource_id TEXT NOT NULL,\n" +
+		" created_at TEXT NOT NULL,\n" +
+		" PRIMARY KEY(operation,idempotency_key)\n" +
+		");\n" +
+		"CREATE INDEX IF NOT EXISTS idx_append_operation_idempotency_resource ON append_operation_idempotency(operation,resource_id);\n" +
+		"CREATE TRIGGER IF NOT EXISTS append_operation_idempotency_validate_insert BEFORE INSERT ON append_operation_idempotency WHEN NEW.operation NOT IN ('purchase_line_add','document_services_add') OR NEW.idempotency_key IS NULL OR length(trim(NEW.idempotency_key))<8 OR length(NEW.idempotency_key)>128 OR NEW.request_fingerprint IS NULL OR length(NEW.request_fingerprint)<>64 OR NEW.resource_id IS NULL OR trim(NEW.resource_id)='' OR NEW.created_at IS NULL OR trim(NEW.created_at)='' BEGIN SELECT RAISE(ABORT,'invalid append operation idempotency record'); END;\n" +
+		"CREATE TRIGGER IF NOT EXISTS append_operation_idempotency_prevent_update BEFORE UPDATE ON append_operation_idempotency BEGIN SELECT RAISE(ABORT,'append operation idempotency records are immutable'); END;\n" +
+		"CREATE TRIGGER IF NOT EXISTS append_operation_idempotency_prevent_delete BEFORE DELETE ON append_operation_idempotency BEGIN SELECT RAISE(ABORT,'append operation idempotency records are retained'); END;")
+	return err
 }

@@ -645,6 +645,14 @@ export const ENDPOINTS: EndpointDefinition[] = [
   },
   {
     method: 'POST',
+    path: '/documents/:id/services',
+    clientMethod: 'addServices',
+    mcpTool: 'add_services',
+    doc: 'docs/api/documents/services-add.md',
+    summary: 'Append catalogue services to a draft with retry-safe idempotency',
+  },
+  {
+    method: 'POST',
     path: '/documents',
     clientMethod: 'createDraft',
     mcpTool: 'create_draft',

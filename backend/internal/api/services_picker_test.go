@@ -52,7 +52,9 @@ func TestAddServicesEndpoint(t *testing.T) {
 		t.Fatal("catalogue search returned nothing")
 	}
 
-	res := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf(`{"services":[{"serviceId":%q,"qty":2}]}`, svcs[0].ID), jsonHdr)
+	servicePayload := fmt.Sprintf("{\"services\":[{\"serviceId\":%q,\"qty\":2}]}", svcs[0].ID)
+	serviceHeaders := map[string]string{"Content-Type": "application/json", "Idempotency-Key": "document-service-http-retry-001"}
+	res := do(t, "POST", api+"/documents/"+quote.ID+"/services", servicePayload, serviceHeaders)
 	if res.StatusCode != 200 {
 		b, _ := io.ReadAll(res.Body)
 		t.Fatalf("status %d: %s", res.StatusCode, b)
@@ -76,6 +78,22 @@ func TestAddServicesEndpoint(t *testing.T) {
 	if doc.TotalCents != 2**svcs[0].PriceCents || len(doc.WorkItems) != 1 {
 		t.Fatalf("total %d work items %d", doc.TotalCents, len(doc.WorkItems))
 	}
+	retryResponse := do(t, "POST", api+"/documents/"+quote.ID+"/services", servicePayload, serviceHeaders)
+	var retryDoc struct {
+		Lines []struct {
+			Description string
+			Qty         float64
+		}
+	}
+	decodeBody(t, retryResponse, &retryDoc)
+	if retryResponse.StatusCode != http.StatusOK || len(retryDoc.Lines) != 1 || retryDoc.Lines[0].Qty != 2 {
+		t.Fatalf("service picker retry duplicated lines: status=%d lines=%+v", retryResponse.StatusCode, retryDoc.Lines)
+	}
+	changedResponse := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf("{\"services\":[{\"serviceId\":%q,\"qty\":3}]}", svcs[0].ID), serviceHeaders)
+	if changedResponse.StatusCode != http.StatusConflict {
+		t.Fatalf("changed service picker key status=%d", changedResponse.StatusCode)
+	}
+	changedResponse.Body.Close()
 
 	var errBody struct{ Error struct{ Code string } }
 	if r := do(t, "POST", api+"/documents/"+quote.ID+"/services", `{"services":[]}`, jsonHdr); r.StatusCode != 400 {
@@ -113,7 +131,8 @@ func TestServiceUsageEndpointReflectsDraftSelections(t *testing.T) {
 		t.Fatal("service missing")
 	}
 	for _, qty := range []int{2, 1} {
-		res := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf(`{"services":[{"serviceId":%q,"qty":%d}]}`, services[0].ID, qty), jsonHdr)
+		headers := map[string]string{"Content-Type": "application/json", "Idempotency-Key": fmt.Sprintf("service-usage-http-%d", qty)}
+		res := do(t, "POST", api+"/documents/"+quote.ID+"/services", fmt.Sprintf("{\"services\":[{\"serviceId\":%q,\"qty\":%d}]}", services[0].ID, qty), headers)
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("add service status=%d", res.StatusCode)
 		}

@@ -96,6 +96,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const [pendingRevisionInput, setPendingRevisionInput] = useState<Partial<CreateDraftInput> | null>(null);
   const draftCreationAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const quotationRevisionAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const serviceAdditionAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const withQuotationRevisionIdempotency = (input: Partial<CreateDraftInput>): Partial<CreateDraftInput> => {
     const fingerprint = JSON.stringify(input);
@@ -376,7 +377,12 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         target = await api.createDraft(withDraftCreationIdempotency(draftInput));
         setExistingDoc(target);
       }
-      const updated = await api.addServices(target.id, selections);
+      const fingerprint = JSON.stringify({ documentId: target.id, selections: selections.map((item) => ({ serviceId: item.serviceId.trim(), qty: item.qty || 1 })) });
+      if (!serviceAdditionAttemptRef.current || serviceAdditionAttemptRef.current.fingerprint !== fingerprint) {
+        serviceAdditionAttemptRef.current = { fingerprint, key: 'document-services-' + crypto.randomUUID() };
+      }
+      const updated = await api.addServices(target.id, selections, serviceAdditionAttemptRef.current.key);
+      serviceAdditionAttemptRef.current = null;
       setExistingDoc(updated);
       setLines(updated.lines || []);
       setWorkItems(updated.workItems || []);
