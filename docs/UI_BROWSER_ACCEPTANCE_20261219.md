@@ -173,6 +173,18 @@ A follow-up browser interaction exposed a stacking defect in the desktop disclos
 The temporary Vite server on port 3001 was stopped after browser acceptance. The running v49 executable on port 8080 and Cloudflare Tunnel configuration were not changed. The new frontend bundle is built in backend/cmd/jobcard/dist but has not yet been deployed in a replacement executable. Full screen-reader acceptance, broader keyboard traversal, Escape behavior and per-control validation/loading/failure checks remain open.
 
 
+### v49 read-only dashboard, register and approvals action checks (2026-12-19)
+
+Against the existing v49 loopback application and synthetic JobCard-Experiments dataset:
+- Dashboard View overdue documents navigated to Document Register and applied the Overdue status filter. The synthetic dataset currently has zero overdue matches (0 of 11); the filter state and empty-state message were consistent.
+- Register Reset filters cleared the Overdue status, client selection and search query, restoring all 11 synthetic documents.
+- Dashboard year selection changed to 2025 and updated the displayed invoiced-year heading to INVOICED (2025).
+- Approvals Refresh completed without an error or mutation; the queue correctly remained in its empty state (No pending approvals).
+- A 24-Tab keyboard traversal sample was recorded for each of the nine primary screens at 1440px. Focus remained on visible elements; screens with fewer than 24 sequential targets naturally returned focus to the document body after their available controls. This is a sampling pass, not a full keyboard sign-off.
+
+All actions above were read-only or local view/filter changes. No business records were created, edited, approved or deleted. Evidence scripts and raw EGO output are under C:\Temp (jobcard-readonly-action-smoke, jobcard-overdue-shortcut-verify, jobcard-filter-reset-year and jobcard-primary-keyboard-audit).
+
+
 ## 2026-12-19 reasoned customer-document cancellation acceptance
 
 An isolated v48 executable was built from the current source and launched on 127.0.0.1:18100 with fresh Data, Clients and Templates directories under C:\Temp\JOBCARD-CANCEL-20261219. No configured profile, production database, public listener, Cloudflare Tunnel or existing v47 process was changed.
